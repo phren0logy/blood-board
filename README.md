@@ -22,7 +22,10 @@ root=$(mktemp -d)
 ./bboard "$root" ready
 ./bboard "$root" next --limit 2
 ./bboard "$root" plan --limit 2
+./bboard "$root" recommend --limit 2
 ./bboard "$root" summary
+./bboard "$root" health
+./bboard "$root" changes --since 0
 ./bboard "$root" claim A fox
 ./bboard "$root" claim B owl
 ./bboard "$root" handoff A fox 1 briefs/colors
@@ -67,16 +70,24 @@ title, scopes and prerequisites as `add`. On a fresh board, try this sequence.
 ideas=$(mktemp -d)
 ./bboard "$ideas" add A "Mix ink" inks
 ./bboard "$ideas" propose B "Print a kite" paper --scope press --after A
+./bboard "$ideas" discover D "Trim kite tail" ribbon --from B --after A
 ./bboard "$ideas" propose C "Fold a boat" paper
 ./bboard "$ideas" proposals
-./bboard "$ideas" promote B "Use the new ink" --if-revision 3
+./bboard "$ideas" promote B "Use the new ink" --if-revision 4
+./bboard "$ideas" promote D "Cut ribbon cleanly" --if-revision 5
 ./bboard "$ideas" proposals
-./bboard "$ideas" decline C "Save paper for the kite" --if-revision 4
+./bboard "$ideas" decline C "Save paper for the kite" --if-revision 6
+./bboard "$ideas" changes --since 0
 ./bboard "$ideas" summary
 ```
 
 `proposals` returns JSON with the board `revision` and pending `tasks` in
-creation order. Both decisions require a nonblank reason and that revision.
+creation order. Use `discover ID TITLE SCOPE --from EXISTING_ID` (with
+optional `--scope LABEL` and `--after ID`) when existing work uncovers a
+follow-up idea. `--from` records durable `origin` provenance distinct from
+`--after` prerequisites, refuses unknown IDs, and stays attached through
+`proposals`, `promote`, `show`, `history`, snapshots, replay and `changes`.
+Both `promote` and `decline` require a nonblank reason and the current revision.
 After any change, read the queue again before deciding. A stale or repeated
 decision fails without a write. The reason stays in the journal and appears
 in `note` until a claim clears it.
@@ -131,6 +142,12 @@ Older versions cannot replay the new actions.
   three-worker target. Fewer IDs mean this greedy plan fell short. Its
   size is a lower bound on the maximum because an older `paint` task can
   exclude both `paint/red` and `paint/blue`. No setting is saved.
+* `recommend [--limit N] [--only ID]...` applies the same prerequisite,
+  held-scope and slash-overlap checks as `plan`, ranking independent
+  claimable tasks by how many direct `ready` dependents completing each task
+  would actually make claimable right now. Creation order breaks ties. JSON
+  includes `revision`, `selected`, `picks` (with `frees_count`, `frees` and
+  `reason`) and `blocked` alternatives.
 * Use `bboard DIRECTORY claim ID SESSION --if-revision N` to enforce the
   plan's overlap rules against working, blocked and review tasks. Pass the
   unsigned decimal board `revision` from the plan. For example, if the
@@ -154,6 +171,18 @@ Older versions cannot replay the new actions.
   scope holds already appear in `waiting` and are excluded from ready.
   The snapshot and JSON `alert` warn at zero or one compatible choice.
   Otherwise `alert` is empty.
+* `health` returns read-only JSON explaining whether claimable work is
+  available, separating `unclaimed_choices` (`independent_choices` and
+  `conflicting_choices`) from `ready` tasks in `blocked_prerequisites` and
+  `blocked_scopes`, alongside `pending_proposals`, `outstanding_review`,
+  `missing_handoffs` and `claims_needing_attention`. `observability` marks
+  `worker_capacity` and `agent_liveness` as `unknown` without inventing live
+  agent telemetry.
+* `changes --since REVISION` returns a read-only ordered journal delta after
+  `REVISION` with `since`, the current `revision` cursor and compact transition
+  entries (`revision`, `id`, `action`, `from_lane`, `lane`, `session`,
+  `assignment` and `origin` when present). Use `0` for the full journal or the
+  current revision for an empty check; future or malformed revisions fail.
 * `active` returns all unfinished tasks as a JSON array. `list` summarizes
   them for people. `show ID` returns one task and `json` includes the
   revision and all tasks, including completed work.

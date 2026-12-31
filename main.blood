@@ -9,9 +9,13 @@ Usage: bboard DIRECTORY ACTION [ARGUMENTS]
   plan --limit N [--only ID]...
                             Advisory JSON batch with slash overlap checks
                             Repeat --only to restrict candidates in creation order
+  recommend [--limit N] [--only ID]...
+                            Independent claimable tasks ranked by freed direct dependents
   reserve --lead NAME TARGET available|held (--empty | --only ID [--only ID]...) [--sample ID]...
                             Repeat --lead for independent plans at one revision
   summary                   JSON counts, task IDs and reasons by status
+  health                    JSON availability, blocked work, review, claims and unknown liveness
+  changes --since REVISION  Ordered journal delta after REVISION with current revision cursor
   proposals                 JSON revision and pending tasks in creation order
   history [--search TERM] [--page N]
                             Completed tasks newest first, 25 per page
@@ -38,6 +42,8 @@ Usage: bboard DIRECTORY ACTION [ARGUMENTS]
   add ID TITLE SCOPE [--scope LABEL]... [--after ID]...
   propose ID TITLE SCOPE [--scope LABEL]... [--after ID]...
                             Record an idea without assigning work or holding scopes.
+  discover ID TITLE SCOPE --from EXISTING_ID [--scope LABEL]... [--after ID]...
+                            Propose follow-up work with durable origin distinct from --after.
   promote ID REASON --if-revision N
   decline ID REASON --if-revision N
                             Use the revision from proposals. Promotion enters Ready.
@@ -80,10 +86,10 @@ priv fn parse_command(args: Vec<str>) -> Option<Command> {
     if args.len() < 2 || args[0].is_empty() { return .None }
     let action = args[1].clone()
     let count: u64 = match action {
-        "summary" | "proposals" | "ready" | "active" | "list" | "json" | "html" | "markdown" | "enable-view" => 2
+        "summary" | "health" | "proposals" | "ready" | "active" | "list" | "json" | "html" | "markdown" | "enable-view" => 2
         "show" => 3
         "claim" | "promote" | "decline" => 4
-        "add" | "propose" => args.len()
+        "add" | "propose" | "discover" => args.len()
         "resume" => 5
         "handoff" | "block" | "replace" | "submit" | "return" | "done" => 6
         _ => return .None
@@ -91,23 +97,29 @@ priv fn parse_command(args: Vec<str>) -> Option<Command> {
     if args.len() != count { return .None }
     let cmd = Command { action: action.clone(), id: "", session: "", assignment: 0, value: "", scope: "" }
     if count >= 3 { cmd.id = args[2].clone() }
-    if action == "add" || action == "propose" {
+    if action == "add" || action == "propose" || action == "discover" {
         if count < 5 { return .None }
         cmd.value = args[3].clone()
         cmd.scope = args[4].clone()
-        if count > 5 {
+        if action == "discover" || count > 5 {
             let plan = Plan { scopes: [args[4].clone()], prerequisites: [] }
+            let saw_from = false
             let i: u64 = 5
             while i < count {
                 if i + 1 == count { return .None }
                 match args[i] {
                     "--scope" => plan.scopes.push(args[i + 1].clone())
                     "--after" => plan.prerequisites.push(args[i + 1].clone())
+                    "--from" if action == "discover" && !saw_from => {
+                        saw_from = true
+                        plan.origin = args[i + 1].clone()
+                    }
                     _ => return .None
                 }
                 i += 2
             }
-            cmd.action = "${action}-plan"
+            if action == "discover" && !saw_from { return .None }
+            cmd.action = if action == "discover" { "discover" } else { "${action}-plan" }
             cmd.scope = std.json.encode(plan)
         }
     } else if proposal_decision(action) {
@@ -201,6 +213,51 @@ priv fn run_cli(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys
             return output("{\"observed\":true}")?
         }
     }
+    if args.len() >= 2 && args[1] == "recommend" {
+        let usage = "Use recommend [--limit N] [--only ID]... with a positive integer N and valid task IDs."
+        if args[0].is_empty() { return reject("Invalid recommend arguments", usage) }
+        let limit: Option<u64> = .None
+        let only: Vec<str> = []
+        let i: u64 = 2
+        while i < args.len() {
+            if i + 1 == args.len() { return reject("Invalid recommend arguments", usage) }
+            if args[i] == "--limit" && limit.is_none() {
+                if args[i + 1].starts_with("+") { return reject("Invalid limit", usage) }
+                let n = std.num.parse_u64(args[i + 1]) ?? 0
+                if n == 0 { return reject("Invalid limit", usage) }
+                limit = .Some(n)
+            } else if args[i] == "--only" {
+                if !valid_token(args[i + 1]) {
+                    return reject("Expected --only followed by a valid task ID", usage)
+                }
+                if !only.contains(args[i + 1]) { only.push(args[i + 1].clone()) }
+            } else {
+                return reject("Invalid recommend arguments", usage)
+            }
+            i += 2
+        }
+        let board = load_board(args[0])?
+        for id in only {
+            if task_index(board, id) == board.tasks.len() {
+                return reject("Unknown task ID for --only: $id", "Run bboard DIRECTORY json to check task IDs.")
+            }
+        }
+        return output(std.json.encode(recommend_candidates(board, limit ?? board.tasks.len(), only)))?
+    }
+    if args.len() >= 2 && args[1] == "changes" {
+        let usage = "Use changes --since REVISION with an unsigned decimal board revision."
+        if args.len() != 4 || args[0].is_empty() || args[2] != "--since" || args[3].starts_with("+") {
+            return reject("Invalid changes arguments", usage)
+        }
+        let parsed_since: Option<u64> = try std.num.parse_u64(args[3])
+        let .Some(since) = parsed_since else {
+            return reject("Invalid board revision", usage)
+        }
+        let .Some(delta) = load_changes(args[0], since)? else {
+            return reject("Revision $since is ahead of this board", "Run bboard DIRECTORY summary or json to check the current revision.")
+        }
+        return output(std.json.encode(delta))?
+    }
     if args.len() >= 2 && (args[1] == "next" || args[1] == "plan") {
         let usage = "Run bboard DIRECTORY ${args[1]} --limit N with a positive decimal integer."
         if args.len() < 4 || args[0].is_empty() || args[2] != "--limit" || args[3].starts_with("+") ||
@@ -257,12 +314,16 @@ priv fn run_cli(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys
         parse_command(args)
     }
     let .Some(cmd) = parsed else {
+        if args.len() >= 2 && args[1] == "discover" {
+            return reject("Invalid discover arguments", "Use discover ID TITLE SCOPE --from EXISTING_ID [--scope LABEL]... [--after ID]...")
+        }
         return reject("Invalid command, arguments or assignment number", "Run bboard --help for usage. N must be an unsigned integer.")
     }
     let root = args[0].clone()
     let b = replay(root, mut completed)?
     match cmd.action {
         "summary" => output(std.json.encode(coordinator_summary(b)))?
+        "health" => output(std.json.encode(board_health(b)))?
         "proposals" => output(std.json.encode(Board {
             revision: b.revision, tasks: b.tasks.filter { t => t.lane == "proposed" }
         }))?
@@ -285,6 +346,9 @@ priv fn run_cli(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys
                     }
                     if expected.is_some() {
                         return reject(reason, "Rerun bboard DIRECTORY plan --limit 1 and check the task and revision before retrying.")
+                    }
+                    if cmd.action == "discover" {
+                        return reject(reason, "Run bboard DIRECTORY json to check existing task IDs before retrying discover.")
                     }
                     reject(reason, "Check bboard DIRECTORY show ID and bboard DIRECTORY active before issuing a new command.")
                 }
@@ -664,6 +728,78 @@ test "plan only validates every ID and reads a reopened board without changes" {
             assert run_cli([root.clone(), "next", "--limit", "1", "--only", "red"])? == 1
             assert std.sys.Stdio.Capture.stdout_text()?.is_empty()
             assert load_board(root)? == before
+        }
+    }
+}
+
+test "CLI walkthrough covers discover recommend health and changes across reopen" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let root = dir.join("workshop")?
+        provide { std.sys.Stdio.Capture } {
+            assert run_cli([root.clone(), "changes", "--since", "1"])? == 1
+            assert run_cli([root.clone(), "changes", "--since", "+0"])? == 1
+            assert run_cli([root.clone(), "changes", "--since", "0"])? == 0
+            let empty_delta = std.json.decode<Changes>(std.sys.Stdio.Capture.stdout_text()?)?
+            assert empty_delta.revision == 0 && empty_delta.changes.is_empty()
+            assert run_cli([root.clone(), "recommend", "--limit", "0"])? == 1
+            assert run_cli([root.clone(), "recommend", "--only", "absent"])? == 1
+            assert run_cli([root.clone(), "health"])? == 0
+            assert !std.sys.Fs.exists(root)?
+
+            assert run_cli([root.clone(), "add", "wide", "Paint wall", "paint"])? == 0
+            assert run_cli([root.clone(), "add", "red", "Mix red", "paint/red"])? == 0
+            assert run_cli([root.clone(), "add", "coat", "Apply red", "trim", "--after", "red"])? == 0
+            assert run_cli([root.clone(), "discover", "glaze", "Seal trim", "seal"])? == 1
+            assert run_cli([root.clone(), "discover", "glaze", "Seal trim", "seal", "--from", "missing"])? == 1
+            assert run_cli([root.clone(), "discover", "glaze", "Seal trim", "paint/blue", "--from", "red"])? == 0
+            assert run_cli([root.clone(), "promote", "glaze", "Independent follow-up", "--if-revision", "4"])? == 0
+
+            std.sys.Stdio.Capture.clear_stdout()
+            assert run_cli([root.clone(), "recommend", "--limit", "2"])? == 0
+            let rec = std.json.decode<Recommendation>(std.sys.Stdio.Capture.stdout_text()?)?
+            assert rec.revision == 5 && rec.selected == ["red", "glaze"]
+            assert rec.picks[0].frees == ["coat"] && rec.picks[0].frees_count == 1
+            assert rec.blocked.len() == 2 && rec.blocked[0].id == "wide" && rec.blocked[1].id == "coat"
+
+            assert run_cli([root.clone(), "claim", "red", "fox", "--if-revision", "5"])? == 0
+            assert run_cli([root.clone(), "claim", "glaze", "owl", "--if-revision", "6"])? == 0
+            assert run_cli([root.clone(), "handoff", "glaze", "owl", "1", "secret-brief"])? == 0
+            assert run_cli([root.clone(), "submit", "glaze", "owl", "1", "patch-1"])? == 0
+
+            std.sys.Stdio.Capture.clear_stdout()
+            assert run_cli([root.clone(), "health"])? == 0
+            let health_text = std.sys.Stdio.Capture.stdout_text()?
+            assert !health_text.contains("secret-brief")
+            let h = std.json.decode<Health>(health_text)?
+            assert h.availability == "none_available"
+            assert h.blocked_scopes.len() == 1 && h.blocked_scopes[0].id == "wide"
+            assert h.blocked_prerequisites.len() == 1 && h.blocked_prerequisites[0].id == "coat"
+            assert h.outstanding_review == ["glaze"] && h.missing_handoffs == ["red"]
+            assert h.observability.worker_capacity == "unknown" && h.observability.agent_liveness == "unknown"
+
+            std.sys.Stdio.Capture.clear_stdout()
+            assert run_cli([root.clone(), "changes", "--since", "3"])? == 0
+            let delta_text = std.sys.Stdio.Capture.stdout_text()?
+            assert !delta_text.contains("secret-brief")
+            let delta = std.json.decode<Changes>(delta_text)?
+            assert delta.since == 3 && delta.revision == 9 && delta.changes.len() == 6
+            assert delta.changes[0].action == "discover" && delta.changes[0].origin == "red" && delta.changes[0].lane == "proposed"
+            assert delta.changes[1].action == "promote" && delta.changes[1].origin == "red" && delta.changes[1].from_lane == "proposed" && delta.changes[1].lane == "ready"
+            assert delta.changes[5].action == "submit" && delta.changes[5].origin == "red" && delta.changes[5].lane == "review"
+
+            std.sys.Stdio.Capture.clear_stdout()
+            assert run_cli([root.clone(), "changes", "--since", "9"])? == 0
+            assert std.json.decode<Changes>(std.sys.Stdio.Capture.stdout_text()?)?.changes.is_empty()
+            assert run_cli([root.clone(), "changes", "--since", "10"])? == 1
+
+            std.sys.Stdio.Capture.clear_stdout()
+            assert run_cli([root.clone(), "show", "glaze"])? == 0
+            let shown = std.json.decode<Task>(std.sys.Stdio.Capture.stdout_text()?)?
+            assert shown.origin == "red" && shown.prerequisites.is_empty()
+            let reopened = load_board(root)?
+            assert reopened.revision == 9 && reopened.tasks[3].origin == "red"
         }
     }
 }

@@ -33,6 +33,43 @@ test "proposal promotion preserves eligibility and grants no assignment" {
     b = accepted(b, claim)
     assert b.tasks[1].assignment == 1 && b.tasks[1].note.is_empty()
     assert wait_reason(b, b.tasks[3]) == "waiting for prerequisite kite"
+
+    let disc = Command {
+        action: "discover", id: "trim", session: "", assignment: 0, value: "Trim kite tail",
+        scope: std.json.encode(Plan { scopes: ["ribbon"], prerequisites: [], origin: "kite" }),
+    }
+    assert refused(b, Command {
+        scope: std.json.encode(Plan { scopes: ["ribbon"], prerequisites: [], origin: "missing" }),
+        ..disc.clone()
+    })
+    assert refused(b, Command {
+        scope: std.json.encode(Plan { scopes: ["ribbon"], prerequisites: [], origin: "bad/id" }),
+        ..disc.clone()
+    })
+    assert refused(b, Command {
+        action: "propose-plan",
+        ..disc.clone()
+    })
+    let before_disc = b.clone()
+    b = accepted(b, disc)
+    let discovered = b.tasks[4].clone()
+    assert discovered.lane == "proposed" && discovered.origin == "kite" && discovered.prerequisites.is_empty()
+    assert !std.json.encode(b.tasks[0]).contains("\"origin\"")
+    assert std.json.encode(discovered).contains("\"origin\":\"kite\"")
+    assert record_change(before_disc, disc, b).origin == "kite"
+    let promote_disc = request("promote", "trim", "", 0, "Independent tail trim")
+    let before_prom = b.clone()
+    b = accepted(b, promote_disc)
+    assert record_change(before_prom, promote_disc, b).origin == "kite"
+    assert claimable(b, b.tasks[4])
+    b = accepted(b, request("claim", "trim", "jay", 0, ""))
+    b = accepted(b, request("submit", "trim", "jay", 1, "patch-trim"))
+    b = accepted(b, request("done", "trim", "jay", 1, "commit-trim"))
+    assert b.tasks[4].origin == "kite"
+    assert render_html(b).contains("Origin</span> <bdi>kite</bdi>")
+    assert render_markdown(b).contains("Origin kite")
+    let page = history_page(b, [4], HistoryQuery { page: 1, search: "" })
+    assert page.tasks[0].origin == "kite"
 }
 
 test "proposal decisions reject invalid fields and cannot strand dependents" {

@@ -199,3 +199,302 @@ priv fn scan_plan(board: Board, limit: u64, only: Vec<str>, mut report: Readines
     }
     batch
 }
+
+@derive(Eq, std.Json)
+pub struct Pick {
+    pub id: str
+    pub frees_count: u64
+    pub frees: Vec<str>
+    pub reason: str
+}
+
+@derive(std.Json)
+pub struct Recommendation {
+    pub revision: u64
+    pub selected: Vec<str> = []
+    pub picks: Vec<Pick> = []
+    pub blocked: Vec<Attention> = []
+}
+
+priv struct RankedCandidate {
+    index: u64
+    frees: Vec<str>
+    still_blocked: u64
+}
+
+// Count only direct ready dependents whose remaining prerequisites are already done
+// and whose scopes are not currently held under guarded-plan overlap rules.
+priv fn freed_dependents(board: Board, id: str) -> (Vec<str>, u64) {
+    let frees: Vec<str> = []
+    let still_blocked: u64 = 0
+    for dep in board.tasks {
+        if dep.lane != "ready" || !dep.prerequisites.contains(id) { continue }
+        let others_done = for pre in dep.prerequisites {
+            if pre == id { continue }
+            let pi = task_index(board, pre)
+            if pi == board.tasks.len() || board.tasks[pi].lane != "done" {
+                break false
+            }
+        } else { true }
+        if others_done && held_conflict(board, dep).is_empty() &&
+            dep.assignment < std.u64.MAX && board.revision < std.u64.MAX {
+            frees.push(dep.id.clone())
+        } else {
+            still_blocked += 1
+        }
+    }
+    (frees, still_blocked)
+}
+
+priv fn pick_reason(frees: Vec<str>, still_blocked: u64) -> str {
+    let base = if frees.len() == 1 {
+        "ready to claim; frees 1 direct dependent: ${frees[0]}"
+    } else if frees.len() > 1 {
+        "ready to claim; frees ${frees.len()} direct dependents: ${std.text.join(frees, ", ")}"
+    } else {
+        "ready to claim; frees 0 direct dependents"
+    }
+    if still_blocked == 0 { return base }
+    let suffix = if still_blocked == 1 {
+        "1 direct dependent still blocked by other prerequisites or held scopes"
+    } else {
+        "$still_blocked direct dependents still blocked by other prerequisites or held scopes"
+    }
+    "$base ($suffix)"
+}
+
+pub fn recommend_candidates(board: Board, limit: u64, only: Vec<str>) -> Recommendation {
+    let result = Recommendation { revision: board.revision }
+    let blocked_reasons = Vec.filled(board.tasks.len(), "")
+    let candidates: Vec<RankedCandidate> = []
+    for i in 0..board.tasks.len() {
+        let task = board.tasks[i]
+        if !only.is_empty() && !only.contains(task.id) { continue }
+        if task.lane != "ready" {
+            if !only.is_empty() { blocked_reasons[i] = "lane ${task.lane}" }
+            continue
+        }
+        let reason = wait_reason(board, task)
+        if reason.is_empty() { reason = held_conflict(board, task) }
+        if !reason.is_empty() {
+            blocked_reasons[i] = move reason
+        } else {
+            let (frees, still_blocked) = freed_dependents(board, task.id)
+            candidates.push(RankedCandidate { index: i, frees, still_blocked })
+        }
+    }
+    candidates.sort_by { a, b =>
+        if a.frees.len() > b.frees.len() { .Less }
+        else if a.frees.len() < b.frees.len() { .Greater }
+        else if a.index < b.index { .Less }
+        else if a.index > b.index { .Greater }
+        else { .Equal }
+    }
+    let chosen: Vec<u64> = []
+    for cand in candidates {
+        let task = board.tasks[cand.index]
+        let conflict = ""
+        for prev in chosen {
+            conflict = planning_conflict(task, board.tasks[prev], "recommended")
+            if !conflict.is_empty() { break }
+        }
+        if !conflict.is_empty() {
+            blocked_reasons[cand.index] = move conflict
+        } else if result.picks.len() < limit {
+            chosen.push(cand.index)
+            result.selected.push(task.id.clone())
+            result.picks.push(Pick {
+                id: task.id.clone(), frees_count: cand.frees.len(),
+                frees: cand.frees.clone(), reason: pick_reason(cand.frees, cand.still_blocked),
+            })
+        }
+    }
+    for i in 0..board.tasks.len() {
+        if !blocked_reasons[i].is_empty() {
+            result.blocked.push(Attention { id: board.tasks[i].id.clone(), reason: blocked_reasons[i].clone() })
+        }
+    }
+    result
+}
+
+@derive(std.Json)
+pub struct ClaimAttention {
+    pub id: str
+    pub lane: str
+    pub session: str
+    pub assignment: u64
+    pub has_handoff: bool
+    pub reasons: Vec<str>
+}
+
+@derive(Eq, std.Json)
+pub struct Observability {
+    pub worker_capacity: str
+    pub agent_liveness: str
+    pub note: str
+}
+
+@derive(Copy, std.Json)
+pub struct HealthCounts {
+    pub total: u64
+    pub unclaimed_choices: u64
+    pub independent_choices: u64
+    pub conflicting_choices: u64
+    pub blocked_prerequisites: u64
+    pub blocked_scopes: u64
+    pub working: u64
+    pub blocked: u64
+    pub outstanding_review: u64
+    pub missing_handoffs: u64
+    pub proposed: u64
+    pub done: u64
+    pub declined: u64
+}
+
+@derive(std.Json)
+pub struct Health {
+    pub revision: u64
+    pub availability: str
+    pub summary: str
+    pub next: str
+    pub counts: HealthCounts
+    pub unclaimed_choices: Vec<str>
+    pub independent_choices: Vec<str>
+    pub conflicting_choices: Vec<Attention>
+    pub blocked_prerequisites: Vec<Attention>
+    pub blocked_scopes: Vec<Attention>
+    pub pending_proposals: Vec<str>
+    pub outstanding_review: Vec<str>
+    pub missing_handoffs: Vec<str>
+    pub claims_needing_attention: Vec<ClaimAttention>
+    pub observability: Observability
+}
+
+pub fn board_health(board: Board) -> Health {
+    let unclaimed: Vec<str> = []
+    let blocked_prereqs: Vec<Attention> = []
+    let blocked_scopes: Vec<Attention> = []
+    let pending_proposals: Vec<str> = []
+    let outstanding_review: Vec<str> = []
+    let missing_handoffs: Vec<str> = []
+    let claims_attention: Vec<ClaimAttention> = []
+    let working: u64 = 0
+    let blocked: u64 = 0
+    let done: u64 = 0
+    let declined: u64 = 0
+    for task in board.tasks {
+        match task.lane {
+            "ready" => {
+                let reason = wait_reason(board, task)
+                if reason.is_empty() { reason = held_conflict(board, task) }
+                if reason.is_empty() {
+                    unclaimed.push(task.id.clone())
+                } else if reason.starts_with("waiting for prerequisite ") {
+                    blocked_prereqs.push(Attention { id: task.id.clone(), reason })
+                } else {
+                    blocked_scopes.push(Attention { id: task.id.clone(), reason })
+                }
+            }
+            "working" | "blocked" | "review" => {
+                let reasons: Vec<str> = []
+                if task.lane == "working" { working += 1 }
+                if task.lane == "blocked" {
+                    blocked += 1
+                    reasons.push("blocked: ${task.note}")
+                }
+                if task.lane == "review" {
+                    outstanding_review.push(task.id.clone())
+                    reasons.push("awaiting review")
+                }
+                let has_handoff = !task.handoff.is_empty()
+                if !has_handoff {
+                    missing_handoffs.push(task.id.clone())
+                    reasons.push("missing handoff")
+                }
+                if !reasons.is_empty() {
+                    claims_attention.push(ClaimAttention {
+                        id: task.id.clone(), lane: task.lane.clone(),
+                        session: task.session.clone(), assignment: task.assignment,
+                        has_handoff, reasons,
+                    })
+                }
+            }
+            "proposed" => pending_proposals.push(task.id.clone())
+            "done" => done += 1
+            "declined" => declined += 1
+            _ => ()
+        }
+    }
+    let rec = recommend_candidates(board, board.tasks.len(), [])
+    let conflicting: Vec<Attention> = []
+    for item in rec.blocked {
+        if unclaimed.contains(item.id) {
+            conflicting.push(Attention { id: item.id.clone(), reason: item.reason.clone() })
+        }
+    }
+    let independent = rec.selected
+    let availability = if board.tasks.is_empty() {
+        "empty"
+    } else if !independent.is_empty() {
+        if independent.len() == 1 { "single_choice" } else { "available" }
+    } else if working == 0 && blocked == 0 && outstanding_review.is_empty() &&
+        blocked_prereqs.is_empty() && blocked_scopes.is_empty() && pending_proposals.is_empty() {
+        "complete"
+    } else {
+        "none_available"
+    }
+    let summary = if availability == "empty" {
+        "No tasks recorded yet."
+    } else if availability == "complete" {
+        "No available work: all recorded tasks are done or declined."
+    } else if availability == "none_available" {
+        let parts: Vec<str> = []
+        if !blocked_prereqs.is_empty() { parts.push("${blocked_prereqs.len()} ready waiting on prerequisites") }
+        if !blocked_scopes.is_empty() { parts.push("${blocked_scopes.len()} ready blocked by held scopes") }
+        if working > 0 { parts.push("$working working") }
+        if blocked > 0 { parts.push("$blocked blocked") }
+        if !outstanding_review.is_empty() { parts.push("${outstanding_review.len()} awaiting review") }
+        if !pending_proposals.is_empty() { parts.push("${pending_proposals.len()} pending proposals") }
+        "No claimable work available: ${std.text.join(parts, ", ")}."
+    } else {
+        "${independent.len()} independent claimable of ${unclaimed.len()} unclaimed choices (${conflicting.len()} conflicting, ${blocked_prereqs.len()} waiting on prerequisites, ${blocked_scopes.len()} blocked by held scopes, ${outstanding_review.len()} awaiting review)."
+    }
+    let next = if availability == "empty" {
+        "Add or propose tasks to start."
+    } else if availability == "complete" {
+        "All recorded tasks are closed; add or propose new work if needed."
+    } else if !independent.is_empty() {
+        if !claims_attention.is_empty() {
+            "Run recommend to claim available work, and inspect claims_needing_attention with show or active."
+        } else {
+            "Run recommend or plan, then claim with --if-revision ${board.revision}."
+        }
+    } else if !outstanding_review.is_empty() {
+        "Verify review submissions and record done or return to free held scopes and dependents."
+    } else if blocked > 0 {
+        "Resolve blocked claims and resume or replace them, or add independent tasks."
+    } else if !pending_proposals.is_empty() && working == 0 {
+        "Review pending ideas with proposals, then promote or decline with --if-revision ${board.revision}."
+    } else {
+        "Wait for working claims to submit and land, review proposals, or add independent tasks."
+    }
+    let counts = HealthCounts {
+        total: board.tasks.len(), unclaimed_choices: unclaimed.len(),
+        independent_choices: independent.len(), conflicting_choices: conflicting.len(),
+        blocked_prerequisites: blocked_prereqs.len(), blocked_scopes: blocked_scopes.len(),
+        working, blocked, outstanding_review: outstanding_review.len(),
+        missing_handoffs: missing_handoffs.len(), proposed: pending_proposals.len(),
+        done, declined,
+    }
+    Health {
+        revision: board.revision, availability, summary, next, counts,
+        unclaimed_choices: unclaimed, independent_choices: independent,
+        conflicting_choices: conflicting, blocked_prerequisites: blocked_prereqs,
+        blocked_scopes, pending_proposals, outstanding_review, missing_handoffs,
+        claims_needing_attention: claims_attention,
+        observability: Observability {
+            worker_capacity: "unknown", agent_liveness: "unknown",
+            note: "The board records claims and evidence only; worker capacity and live agent liveness are unknown.",
+        },
+    }
+}

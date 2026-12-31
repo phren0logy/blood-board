@@ -293,3 +293,77 @@ test "candidate plan filters proposals but checks the whole board" {
     assert held.selected.is_empty() && held.skipped.len() == 3
     for skip in held.skipped { assert skip.reason.contains("working task wide") }
 }
+
+test "recommend ranks by direct dependents actually freed and breaks ties by creation order" {
+    let b = Board { revision: 0, tasks: [] }
+    b = accepted(b, add_task("wide", "paint"))
+    b = accepted(b, add_task("tie_old", "docs"))
+    b = accepted(b, add_task("red", "paint/red"))
+    b = accepted(b, add_task("tie_new", "samples"))
+    b = accepted(b, add_task("held_work", "press"))
+    b = accepted(b, request("claim", "held_work", "owl", 0, ""))
+    b = accepted(b, add_task("partial", "clay"))
+    b = accepted(b, planned("dep_r1", ["glaze"], ["red"]))
+    b = accepted(b, planned("dep_r2", ["trim"], ["red"]))
+    b = accepted(b, Command { action: "propose-plan", ..planned("dep_prop", ["kite"], ["red"]) })
+    b = accepted(b, planned("dep_old", ["guide"], ["tie_old"]))
+    b = accepted(b, planned("dep_new", ["demo"], ["tie_new"]))
+    b = accepted(b, planned("dep_joint", ["kiln"], ["partial", "red"]))
+    b = accepted(b, planned("dep_held_scope", ["press/plate"], ["partial"]))
+
+    let full = recommend_candidates(b, b.tasks.len(), [])
+    assert full.selected == ["red", "tie_old", "tie_new", "partial"]
+    assert full.picks[0].id == "red" && full.picks[0].frees_count == 2 && full.picks[0].frees == ["dep_r1", "dep_r2"]
+    assert full.picks[1].id == "tie_old" && full.picks[1].frees_count == 1
+    assert full.picks[2].id == "tie_new" && full.picks[2].frees_count == 1
+    assert full.picks[3].id == "partial" && full.picks[3].frees_count == 0
+    assert full.picks[3].reason.contains("2 direct dependents still blocked")
+    assert full.blocked[0].id == "wide" && full.blocked[0].reason.contains("recommended task red")
+    for id in full.selected {
+        assert decide_live(b, request("claim", id, "fox", 0, ""), .Some(full.revision)) is .Applied(_)
+    }
+
+    let shortlist = recommend_candidates(b, 1, ["tie_new", "tie_old", "held_work"])
+    assert shortlist.selected == ["tie_old"]
+    assert shortlist.blocked.len() == 1 && shortlist.blocked[0].id == "held_work"
+    assert shortlist.blocked[0].reason == "lane working"
+}
+
+test "health explains lack of work unclaimed choices claims attention and unknown liveness" {
+    let empty = board_health(Board { revision: 0, tasks: [] })
+    assert empty.availability == "empty"
+    assert empty.observability.worker_capacity == "unknown" && empty.observability.agent_liveness == "unknown"
+
+    let b = Board { revision: 0, tasks: [] }
+    b = accepted(b, add_task("work", "paint"))
+    b = accepted(b, request("claim", "work", "fox", 0, ""))
+    b = accepted(b, add_task("paused", "clay"))
+    b = accepted(b, request("claim", "paused", "owl", 0, ""))
+    b = accepted(b, request("handoff", "paused", "owl", 1, "private-notes"))
+    b = accepted(b, request("block", "paused", "owl", 1, "kiln cooling"))
+    b = accepted(b, add_task("rev", "ink"))
+    b = accepted(b, request("claim", "rev", "bee", 0, ""))
+    b = accepted(b, request("submit", "rev", "bee", 1, "proof-1"))
+    b = accepted(b, add_task("sub", "paint/red"))
+    b = accepted(b, planned("after_work", ["box"], ["work"]))
+    b = accepted(b, Command { action: "propose", ..add_task("idea", "sky") })
+
+    let starved = board_health(b)
+    assert starved.availability == "none_available"
+    assert starved.summary.contains("1 ready waiting on prerequisites")
+    assert starved.summary.contains("1 ready blocked by held scopes")
+    assert starved.summary.contains("1 awaiting review")
+    assert starved.blocked_scopes[0].id == "sub" && starved.blocked_prerequisites[0].id == "after_work"
+    assert starved.outstanding_review == ["rev"] && starved.pending_proposals == ["idea"]
+    assert starved.missing_handoffs == ["work", "rev"]
+    assert starved.claims_needing_attention.len() == 3
+    assert !std.json.encode(starved).contains("private-notes")
+
+    b = accepted(b, add_task("choice_a", "wood"))
+    b = accepted(b, add_task("choice_b", "wood/oak"))
+    let single = board_health(b)
+    assert single.availability == "single_choice"
+    assert single.unclaimed_choices == ["choice_a", "choice_b"]
+    assert single.independent_choices == ["choice_a"]
+    assert single.conflicting_choices.len() == 1 && single.conflicting_choices[0].id == "choice_b"
+}

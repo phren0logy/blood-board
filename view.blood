@@ -78,6 +78,7 @@ priv fn view_card(mut out: str, task: Task, waiting: str, html: bool) {
         if show_submission { out.push(" · Submitted ${view_text(task.submission, false)}") }
         out.push(" · Scope ${view_text(task.scope, false)}")
         if !prerequisites.is_empty() { out.push(" · Prerequisites ${view_text(prerequisites, false)}") }
+        if !task.origin.is_empty() { out.push(" · Origin ${view_text(task.origin, false)}") }
         out.push("\n")
         return
     }
@@ -87,6 +88,7 @@ priv fn view_card(mut out: str, task: Task, waiting: str, html: bool) {
     if show_submission { view_field(mut out, "Submitted", task.submission, html) }
     view_field(mut out, "Scope", task.scope, html)
     view_field(mut out, "Prerequisites", prerequisites, html)
+    view_field(mut out, "Origin", task.origin, html)
     if task.lane == "blocked" { view_field(mut out, "Next", "Resolve the blocker, then resume.", html) }
     if task.lane == "review" { view_field(mut out, "Next", "Verify the submission, then record a landing or return for changes.", html) }
     if html { out.push(if done { "</details>" } else { "</article>" }) }

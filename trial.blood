@@ -241,7 +241,7 @@ priv fn run_trial(args: Vec<str>, window: ActivityWindow) -> u8
         facts.insert("${args[2]}:${args[4]}", Evidence {})
     }
     let completed: Vec<u64> = []
-    let b = replay_with(args[0], mut completed) { c => collect_evidence(mut facts, c) }?
+    let b = replay_with(args[0], mut completed) { _, c, _ => collect_evidence(mut facts, c) }?
     for t in rows {
         let .Ok(e) = try facts.get("${t.id}:${t.assignment}") else { fail std.Malformed { at: 0 } }
         if !e.granted { fail std.Malformed { at: 0 } }

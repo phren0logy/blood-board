@@ -34,6 +34,8 @@ priv struct HistoryEntry {
     pub scope: str
     pub scopes: Vec<str>
     pub prerequisites: Vec<str>
+    @std.Json(omit_empty)
+    pub origin: str = ""
     pub session: str
     pub assignment: u64
     pub submission: str
@@ -64,6 +66,7 @@ priv fn history_page(board: Board, completed: Vec<u64>, query: HistoryQuery) -> 
         tasks.push(HistoryEntry {
             id: t.id.clone(), title: t.title.clone(), scope: t.scope.clone(),
             scopes: t.scopes.clone(), prerequisites: t.prerequisites.clone(),
+            origin: t.origin.clone(),
             session: t.session.clone(), assignment: t.assignment,
             submission: if t.submission == t.handoff { "" } else { t.submission.clone() },
             landing: t.landing.clone()

@@ -34,11 +34,11 @@ pub fn load_board(root: str) -> Board needs { std.sys.Fs } fails { std.sys.IoErr
 
 // Tasks are append-only. Their indices stay valid across later decisions.
 priv fn replay(root: str, mut completed: Vec<u64>) -> Board needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
-    replay_with(root, mut completed) { _ => () }?
+    replay_with(root, mut completed) { _, _, _ => () }?
 }
 
 // Only validated decisions reach the observer. It cannot change replay.
-priv fn replay_with(root: str, mut completed: Vec<u64>, visit: Command -> ())
+priv fn replay_with(root: str, mut completed: Vec<u64>, visit: (Board, Command, Board) -> ())
     -> Board needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
     let board = Board { revision: 0, tasks: [] }
     if root.is_empty() { fail std.Malformed { at: 0 } }
@@ -64,7 +64,7 @@ priv fn replay_with(root: str, mut completed: Vec<u64>, visit: Command -> ())
         let _ = receipts.remove("${RECEIPT}$revision")
         let command = read_command(std.path.join(root, name))?
         let .Applied(next) = decide(board, command) else { fail std.Malformed { at: revision } }
-        visit(command)
+        visit(board, command, next)
         if command.action == "done" { completed.push(task_index(next, command.id)) }
         board = next
     }
@@ -127,4 +127,53 @@ pub fn save_board(root: str, before: Board, command: Command, after: Board) -> b
     if !publish_record(root, after.revision, text)? { return false }
     acknowledge(root, after.revision)?
     true
+}
+
+@derive(Eq, std.Json)
+pub struct Change {
+    pub revision: u64
+    pub id: str
+    pub action: str
+    pub from_lane: str
+    pub lane: str
+    pub session: str
+    pub assignment: u64
+    @std.Json(omit_empty)
+    pub origin: str = ""
+}
+
+@derive(Eq, std.Json)
+pub struct Changes {
+    pub since: u64
+    pub revision: u64
+    pub changes: Vec<Change> = []
+}
+
+pub fn record_change(before: Board, command: Command, after: Board) -> Change {
+    let old = task_index(before, command.id)
+    let from_lane = if old < before.tasks.len() { before.tasks[old].lane.clone() } else { "" }
+    let task = after.tasks[task_index(after, command.id)]
+    let action = match command.action {
+        "add-plan" => "add"
+        "propose-plan" => "propose"
+        other => other.clone()
+    }
+    Change {
+        revision: after.revision, id: task.id.clone(), action,
+        from_lane, lane: task.lane.clone(), session: task.session.clone(),
+        assignment: task.assignment, origin: task.origin.clone(),
+    }
+}
+
+priv fn load_changes(root: str, since: u64) -> Option<Changes>
+    needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let delta: Vec<Change> = []
+    let completed: Vec<u64> = []
+    let board = replay_with(root, mut completed) { before, command, after =>
+        if after.revision > since {
+            delta.push(record_change(before, command, after))
+        }
+    }?
+    if since > board.revision { return .None }
+    .Some(Changes { since, revision: board.revision, changes: delta })
 }
