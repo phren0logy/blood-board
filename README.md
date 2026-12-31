@@ -5,12 +5,18 @@ Give it a list of tasks, the files each task may change and what needs to
 finish first. It suggests which tasks can run together and records who
 took each one, what they submitted and what made it into the project.
 
+In this example of the [offline view](docs/views-and-recovery.md#automatic-html-view),
+one agent draws a coastline while another writes a guide. A third agent
+needs the updated map to label the towns. Once the coordinator marks
+the coastline done, that agent can edit the map while work on the guide
+continues.
+
 <picture>
   <source media="(prefers-reduced-motion: reduce)" srcset="docs/media/board.png">
-  <img src="docs/media/board.gif" width="960" alt="One agent adds tea to the menu while another fixes the guide. Adding cake waits until the first menu edit is done.">
+  <img src="docs/media/board.gif" width="960" alt="BloodBoard links the two edits to map.svg. Once the coastline is done, the town labels move from Waiting to Ready to In progress.">
 </picture>
 
-[Open the silent GIF (12 seconds)](docs/media/board.gif?raw=true) · [Still image](docs/media/board.png)
+[Watch the silent walkthrough (20 seconds)](docs/media/board.gif?raw=true) · [See why the labels wait](docs/media/board.png)
 
 One coordinator, human or agent, writes to the board and starts the agents.
 BloodBoard can only spot overlaps in the work you describe. Each agent
