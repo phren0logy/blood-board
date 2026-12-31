@@ -46,7 +46,7 @@ priv fn allowed(options: Vec<str>, s: str) -> bool { options.contains(s) }
 
 priv fn model_code(s: str) -> bool {
     allowed(["sol", "astra", "gpt-6.2-sol", "gpt-6.3-sol", "gpt-6.3-astra", "gpt-5.5", "gpt-5.4",
-        "gpt-5.4-mini", "gpt-5.3-codex", "other", "unknown"], s)
+        "gpt-5.4-mini", "gpt-5.3-codex", "gemini-4-neon", "gemini-4-carbon", "other", "unknown"], s)
 }
 
 priv fn effort_code(s: str) -> bool {

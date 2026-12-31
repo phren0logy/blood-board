@@ -398,7 +398,7 @@ time and assignment identity. Omitted optional fields default to `unknown`.
 | pred, observed | 1 for a known pattern, 2 for interacting rules, 3 for ambiguity or a new invariant |
 | size, actual_size | S for one deliverable, M for two or three, L for four or more |
 | arm | light, usual, sol, astra, strong, protected |
-| model | sol, astra, gpt-6.2-sol, gpt-6.3-sol, gpt-6.3-astra, gpt-5.5, gpt-5.4, gpt-5.4-mini, gpt-5.3-codex, other |
+| model | sol, astra, gpt-6.2-sol, gpt-6.3-sol, gpt-6.3-astra, gpt-5.5, gpt-5.4, gpt-5.4-mini, gpt-5.3-codex, gemini-4-neon, gemini-4-carbon, other |
 | effort | none, minimal, low, medium, high, xhigh, max |
 | actual | Up to eight confirmed model/effort pairs in order, joined by + |
 | escalated, failed | yes, no |
