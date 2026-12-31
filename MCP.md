@@ -34,7 +34,18 @@ in a text block.
 | --- | --- | --- |
 | `board_summary` | None | CLI summary with blocked reasons blanked |
 | `board_plan` | Positive integer `limit`, optional nonempty array `only` of IDs | CLI plan with selected IDs and first skip reasons |
-| `board_proposals` | None | Pending IDs, titles, scopes and prerequisites in creation order |
+| `board_recommend` | Optional positive integer `limit` and optional nonempty array `only` of IDs | Compatible picks ranked by direct dependents freed, with reasons and blocked alternatives |
+| `board_health` | None | CLI availability, counts, choices, blockers, pending proposals, review and handoff status. Claims needing attention include only `id`, `lane`, `assignment` and `has_handoff` |
+| `board_changes` | Nonnegative integer `since` | Ordered transitions after `since`, with the current `revision` and no sessions |
+| `board_proposals` | None | Pending IDs, titles, scopes, prerequisites and any `origin` in creation order |
+
+Recommendations default to all compatible picks. Neither planning tool claims
+work. Health reports worker capacity and agent liveness as unknown.
+
+Start `board_changes` with `{"since":0}` for the full history. Pass the returned
+`revision` as the next `since`. The current revision returns an empty `changes`
+array and a future revision fails. Each transition includes `revision`, `id`,
+`action`, `from_lane`, `lane`, `assignment` and any `origin`.
 
 Use `bboard DIRECTORY mcp --write` **only for the coordinator**. Anyone who
 controls stdin can act as that coordinator; session labels check assignment
@@ -51,12 +62,17 @@ actions. Integers must be unsigned 64-bit decimal; extra arguments fail.
 | Name | Additional arguments |
 | --- | --- |
 | `board_propose` | `title`, nonempty array `scopes`, optional nonempty array `prerequisites` |
+| `board_discover` | Same as `board_propose` plus `origin`, an existing task ID |
 | `board_promote`, `board_decline` | `reason` |
 | `board_claim` | `session` |
 | `board_block`, `board_return` | `session`, `assignment`, `reason` |
 | `board_resume` | `session`, `assignment` |
 | `board_submit` | `session`, `assignment`, `reference` |
 | `board_done` | `session`, `assignment`, independently verified `evidence` |
+
+`board_discover` records a pending follow-up. Its `origin` corresponds to CLI
+`--from` and adds no prerequisite. Check [journal compatibility](docs/proposals.md#journal-compatibility)
+before using it.
 
 A successful write returns the saved `revision`, `id`, `lane`, `assignment` and
 any refresh `warning`. Every `board_claim` enforces held slash-overlap checks,

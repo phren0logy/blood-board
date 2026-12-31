@@ -13,10 +13,14 @@ priv fn board_tools(write: bool) -> Vec<BoardTool> {
     let tools = [
         BoardTool { action: "summary", description: "Counts, IDs and readiness at one revision. Block notes omitted." },
         BoardTool { action: "plan", description: "Plan up to limit compatible tasks, optionally restricted to only these IDs. Does not claim.", fields: ["limit", "only"] },
-        BoardTool { action: "proposals", description: "Pending IDs, titles, scopes and prerequisites at one revision." }
+        BoardTool { action: "proposals", description: "Pending IDs, titles, scopes, prerequisites and any origin at one revision." },
+        BoardTool { action: "recommend", description: "Rank compatible tasks by direct dependents freed. Optionally restrict IDs or limit picks. Does not claim.", fields: ["limit", "only"] },
+        BoardTool { action: "health", description: "Report available work, blockers and claims needing attention without private claim details." },
+        BoardTool { action: "changes", description: "Return ordered transitions after since and the current revision. Use zero for all transitions.", fields: ["since"] }
     ]
     if write {
         tools.push(BoardTool { action: "propose", description: "Record an idea for review without assigning work.", fields: ["title", "scopes", "prerequisites"], write: true })
+        tools.push(BoardTool { action: "discover", description: "Propose follow-up work from an existing origin ID. Origin adds no prerequisite.", fields: ["origin", "title", "scopes", "prerequisites"], write: true })
         tools.push(BoardTool { action: "promote", description: "Accept a pending idea into Ready.", fields: ["reason"], write: true })
         tools.push(BoardTool { action: "decline", description: "Permanently decline a pending idea.", fields: ["reason"], write: true })
         tools.push(BoardTool { action: "claim", description: "Claim a ready task with overlap checks. Replan before another claim.", fields: ["session"], write: true })
@@ -35,8 +39,8 @@ priv fn board_tools(write: bool) -> Vec<BoardTool> {
     tools
 }
 
-priv fn optional_field(key: str) -> bool {
-    key == "only" || key == "prerequisites"
+priv fn optional_field(tool: BoardTool, key: str) -> bool {
+    key == "only" || key == "prerequisites" || (tool.action == "recommend" && key == "limit")
 }
 
 priv fn tool_schema(tool: BoardTool) -> str {
@@ -45,11 +49,12 @@ priv fn tool_schema(tool: BoardTool) -> str {
     for key in tool.fields {
         let schema = match key {
             "revision" | "assignment" | "limit" => r#"{"type":"integer","minimum":1}"#
+            "since" => r#"{"type":"integer","minimum":0}"#
             "only" | "prerequisites" | "scopes" => r#"{"type":"array","items":{"type":"string"},"minItems":1}"#
             _ => r#"{"type":"string"}"#
         }
         properties.push("\"$key\":$schema")
-        if !optional_field(key) { required.push(key.clone()) }
+        if !optional_field(tool, key) { required.push(key.clone()) }
     }
     let fields = std.text.join(properties, ",")
     let input = "{\"type\":\"object\",\"properties\":{$fields},\"required\":${std.json.encode(required)},\"additionalProperties\":false}"
@@ -61,10 +66,11 @@ priv fn valid_arguments(tool: BoardTool, args: std.json.DocNode) -> bool {
     if !rpc_fields(args, tool.fields) { return false }
     for key in tool.fields {
         let .Some(value) = args.get(key) else {
-            if optional_field(key) { continue }
+            if optional_field(tool, key) { continue }
             return false
         }
         match key {
+            "since" => if value.as_u64().is_none() { return false }
             "revision" | "assignment" | "limit" => {
                 if (value.as_u64() ?? 0) == 0 { return false }
             }
@@ -98,10 +104,13 @@ priv fn tool_command(tool: BoardTool, args: std.json.DocNode) -> Command {
         assignment: rpc_number(args, "assignment"), scope: "", value: rpc_text(args, "reason")
     }
     match tool.action {
-        "propose" => {
-            cmd.action = "propose-plan"
+        "propose" | "discover" => {
+            if tool.action == "propose" { cmd.action = "propose-plan" }
             cmd.value = rpc_text(args, "title")
-            cmd.scope = std.json.encode(Plan { scopes: rpc_strings(args, "scopes"), prerequisites: rpc_strings(args, "prerequisites") })
+            cmd.scope = std.json.encode(Plan {
+                scopes: rpc_strings(args, "scopes"), prerequisites: rpc_strings(args, "prerequisites"),
+                origin: rpc_text(args, "origin")
+            })
         }
         "submit" => cmd.value = rpc_text(args, "reference")
         "done" => cmd.value = rpc_text(args, "evidence")
@@ -116,6 +125,74 @@ priv struct Idea {
     pub title: str
     pub scopes: Vec<str>
     pub prerequisites: Vec<str>
+    @std.Json(omit_empty)
+    pub origin: str = ""
+}
+
+// CLI claim reasons can contain a blocked note. Select public fields before
+// encoding either MCP representation, including for historical assignments.
+@derive(std.Json)
+priv struct PublicClaim {
+    pub id: str
+    pub lane: str
+    pub assignment: u64
+    pub has_handoff: bool
+}
+
+@derive(std.Json)
+priv struct PublicHealth {
+    pub revision: u64
+    pub availability: str
+    pub summary: str
+    pub next: str
+    pub counts: HealthCounts
+    pub unclaimed_choices: Vec<str>
+    pub independent_choices: Vec<str>
+    pub conflicting_choices: Vec<Attention>
+    pub blocked_prerequisites: Vec<Attention>
+    pub blocked_scopes: Vec<Attention>
+    pub pending_proposals: Vec<str>
+    pub outstanding_review: Vec<str>
+    pub missing_handoffs: Vec<str>
+    pub claims_needing_attention: Vec<PublicClaim>
+    pub observability: Observability
+}
+
+priv fn public_health(move report: Health) -> PublicHealth {
+    let claims = [PublicClaim {
+        id: item.id.clone(), lane: item.lane.clone(),
+        assignment: item.assignment, has_handoff: item.has_handoff
+    } for item in report.claims_needing_attention]
+    PublicHealth {
+        revision: report.revision, availability: report.availability, summary: report.summary,
+        next: report.next, counts: report.counts, unclaimed_choices: report.unclaimed_choices,
+        independent_choices: report.independent_choices, conflicting_choices: report.conflicting_choices,
+        blocked_prerequisites: report.blocked_prerequisites, blocked_scopes: report.blocked_scopes,
+        pending_proposals: report.pending_proposals, outstanding_review: report.outstanding_review,
+        missing_handoffs: report.missing_handoffs, claims_needing_attention: claims,
+        observability: report.observability
+    }
+}
+
+@derive(std.Json)
+priv struct PublicChange {
+    pub revision: u64
+    pub id: str
+    pub action: str
+    pub from_lane: str
+    pub lane: str
+    pub assignment: u64
+    @std.Json(omit_empty)
+    pub origin: str = ""
+}
+
+priv fn public_changes(delta: Changes) -> str {
+    let changes = [PublicChange {
+        revision: item.revision, id: item.id.clone(), action: item.action.clone(),
+        from_lane: item.from_lane.clone(), lane: item.lane.clone(),
+        assignment: item.assignment, origin: item.origin.clone()
+    } for item in delta.changes]
+    "{\"since\":${delta.since},\"revision\":${delta.revision},\"changes\":${std.json.encode(changes)}}"
 }
 
 priv fn planning_read(b: Board, action: str, args: std.json.DocNode) -> str {
@@ -130,17 +207,20 @@ priv fn planning_read(b: Board, action: str, args: std.json.DocNode) -> str {
             for task in b.tasks {
                 if task.lane == "proposed" {
                     ideas.push(Idea { id: task.id.clone(), title: task.title.clone(),
-                        scopes: task.scopes.clone(), prerequisites: task.prerequisites.clone() })
+                        scopes: task.scopes.clone(), prerequisites: task.prerequisites.clone(), origin: task.origin.clone() })
                 }
             }
             tool_result("{\"revision\":${b.revision},\"tasks\":${std.json.encode(ideas)}}")
         }
-        "plan" => {
+        "health" => tool_result(std.json.encode(public_health(board_health(b))))
+        "plan" | "recommend" => {
             let only = rpc_strings(args, "only")
             for id in only {
                 if task_index(b, id) == b.tasks.len() { return tool_failure("Unknown task ID in only") }
             }
-            tool_result(std.json.encode(plan_candidates(b, rpc_number(args, "limit"), only)))
+            let limit = if args.get("limit").is_some() { rpc_number(args, "limit") } else { b.tasks.len() }
+            if action == "recommend" { return tool_result(std.json.encode(recommend_candidates(b, limit, only))) }
+            tool_result(std.json.encode(plan_candidates(b, limit, only)))
         }
         _ => tool_failure("Unsupported read")
     }
@@ -159,6 +239,13 @@ priv fn board_call(server: BoardServer, tool: BoardTool, args: std.json.DocNode)
     needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, std.Malformed } {
     if std.sys.Fs.lstat(server.root)?.file_id() != .Some(server.identity) {
         return tool_failure("Board directory changed. Stop and check the board.")
+    }
+    if tool.action == "changes" {
+        let .Some(delta) = load_changes(server.root, rpc_number(args, "since"))? else {
+            return tool_failure("Revision ahead of board. Check board_summary for the current revision.")
+        }
+        if delta.revision == 0 { return tool_failure("Existing journal required") }
+        return tool_result(public_changes(delta))
     }
     let completed: Vec<u64> = []
     let b = replay(server.root, mut completed)?

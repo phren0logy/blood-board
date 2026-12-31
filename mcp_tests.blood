@@ -46,10 +46,10 @@ test "MCP defaults to read only and supports handshake and stateless tools" {
         let list = std.json.Cursor.new(replies[3])
         assert list.field("id")?.as_i64()? == -1
         let tools = list.field("result")?.field("tools")?
-        assert tools.decode<std.json.Value>()?.len() == 3
+        assert tools.decode<std.json.Value>()?.len() == 6
         assert tools.index(1)?.field("name")?.as_str()? == "board_plan"
-        assert tools.index(1)?.field("annotations")?.field("readOnlyHint")?.as_bool()?
-        assert !replies[3].contains("board_claim")
+        for i in 0..6 { assert tools.index(i)?.field("annotations")?.field("readOnlyHint")?.as_bool()? }
+        assert !replies[3].contains("board_claim") && !replies[3].contains("board_discover")
         let summary = std.json.Cursor.new(replies[4])
         assert summary.field("id")?.as_str()? == "a\"b"
         assert std.json.encode(summary.field("result")?.field("structuredContent")?.decode<Summary>()?) == std.json.encode(coordinator_summary(before))
@@ -162,8 +162,8 @@ test "MCP opt in writes replay with CLI proposal and assignment decisions" {
         let replies = exchange(root, input, true)?
         assert replies.len() == 13
         let tools = std.json.Cursor.new(replies[1]).field("result")?.field("tools")?
-        assert tools.decode<std.json.Value>()?.len() == 12
-        for i in 3..12 {
+        assert tools.decode<std.json.Value>()?.len() == 16
+        for i in 6..16 {
             let tool = tools.index(i)?
             assert !tool.field("annotations")?.field("readOnlyHint")?.as_bool()?
             assert tool.field("inputSchema")?.field("required")?.decode<Vec<str>>()?.contains("revision")
@@ -176,12 +176,67 @@ test "MCP opt in writes replay with CLI proposal and assignment decisions" {
         assert b.tasks[1].scopes == ["blue", "gray"] && claimable(b, b.tasks[1])
         assert std.sys.Fs.read_text(dir.join(VIEW_FILE)?)?.contains("landed")
         assert std.sys.Fs.read_text(dir.join(ACTIVITY_FILE)?)?.contains("\tink\tdone")
+        let history = exchange(root, call_frame("changes", r#"{"since":6}"#))?[0]
+        assert history.contains("submit") && history.contains("done")
+        for private_text in ["fox", "draft", "adjust", "patch", "landed", root.clone()] {
+            assert !history.contains(private_text)
+        }
         provide { std.sys.Stdio.Capture } {
             assert run_cli([root.clone(), "propose", "snow", "Chill", "ice"])? == 0
         }
         let decline = call_frame("decline", r#"{"revision":11,"id":"snow","reason":"later"}"#)
         assert exchange(root, decline, true)?[0].contains("declined")
         assert load_board(root)?.revision == 12
+    }
+}
+
+@target(os: "linux")
+test "MCP ranks work and reopens discovered proposals with a strict changes cursor" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let root = dir.path()
+        provide { std.sys.Stdio.Capture } {
+            assert run_cli([root.clone(), "add", "foil", "Trim", "silver"])? == 0
+            assert run_cli([root.clone(), "add", "ink", "Mix", "blue"])? == 0
+            assert run_cli([root.clone(), "add", "print", "Press", "paper", "--after", "ink"])? == 0
+        }
+        let before = load_board(root)?
+        let discover = call_frame("discover", r#"{"revision":3,"id":"stamp","title":"Seal","scopes":["wax"],"origin":"print","prerequisites":["foil"]}"#)
+        let input = call_frame("recommend", "{}")
+        input.push(call_frame("recommend", r#"{"limit":1,"only":["foil"]}"#))
+        input.push(call_frame("recommend", r#"{"only":["missing"]}"#))
+        input.push(call_frame("recommend", r#"{"limit":0}"#))
+        input.push(discover)
+        let reads = exchange(root, input)?
+        let ranked = std.json.Cursor.new(reads[0]).field("result")?.field("structuredContent")?
+        assert ranked.field("selected")?.decode<Vec<str>>()? == ["ink", "foil"]
+        assert ranked.field("picks")?.index(0)?.field("frees")?.decode<Vec<str>>()? == ["print"]
+        let limited = std.json.Cursor.new(reads[1]).field("result")?.field("structuredContent")?
+        assert limited.field("selected")?.decode<Vec<str>>()? == ["foil"]
+        assert reads[2].contains("Unknown task") && reads[3].contains("Invalid arguments")
+        assert reads[4].contains("-32602") && load_board(root)? == before
+
+        let unknown = discover.replace("print", "missing")
+        let writes = exchange(root, "$unknown$discover$discover", true)?
+        assert writes[0].contains("unknown origin") && writes[1].contains("proposed") && writes[2].contains("stale board revision")
+        let poll = call_frame("proposals", "{}")
+        for cursor in ["3", "4", "5", "-1", "3.0", "null", "18446744073709551616"] {
+            poll.push(call_frame("changes", "{\"since\":$cursor}"))
+        }
+        poll.push(call_frame("changes", "{}"))
+        let replies = exchange(root, poll)?
+        let idea = std.json.Cursor.new(replies[0]).field("result")?.field("structuredContent")?.field("tasks")?.index(0)?
+        assert idea.field("origin")?.as_str()? == "print" && idea.field("prerequisites")?.decode<Vec<str>>()? == ["foil"]
+        let delta = std.json.Cursor.new(replies[1]).field("result")?.field("structuredContent")?
+        assert delta.field("since")?.as_u64()? == 3 && delta.field("revision")?.as_u64()? == 4
+        let changes = delta.field("changes")?
+        assert changes.decode<std.json.Value>()?.len() == 1
+        assert changes.index(0)?.field("action")?.as_str()? == "discover" && changes.index(0)?.field("origin")?.as_str()? == "print"
+        assert replies[2].contains(r#""changes":[]"#)
+        assert replies.len() == 9
+        for i in 3..replies.len() { assert std.json.Cursor.new(replies[i]).field("result")?.field("isError")?.as_bool()? }
+        assert load_board(root)?.revision == 4
     }
 }
 
@@ -207,18 +262,28 @@ test "MCP stale ownership revision and overlap refusals preserve private state" 
         let log = std.sys.Fs.read_text(dir.join(ACTIVITY_FILE)?)?
         let input = call_frame("summary", "{}")
         input.push(call_frame("plan", r#"{"limit":1}"#))
+        input.push(call_frame("health", "{}"))
+        input.push(call_frame("recommend", "{}"))
+        input.push(call_frame("changes", r#"{"since":0}"#))
         input.push(call_frame("resume", r#"{"revision":5,"id":"ink","session":"owl","assignment":2}"#))
         input.push(call_frame("resume", r#"{"revision":6,"id":"ink","session":"fox","assignment":2}"#))
         input.push(call_frame("resume", r#"{"revision":6,"id":"ink","session":"owl","assignment":1}"#))
         input.push(call_frame("claim", r#"{"revision":6,"id":"red","session":"fox"}"#))
         let replies = exchange(root, input, true)?
-        assert replies.len() == 6
+        assert replies.len() == 9
         let output = std.text.join(replies, "")
-        assert !output.contains("hidden-") && !output.contains(root) && !output.contains("owl")
-        assert replies[2].contains("stale board revision")
-        assert replies[3].contains("does not own")
-        assert replies[4].contains("stale assignment")
-        assert replies[5].contains("overlaps")
+        assert !output.contains("hidden-") && !output.contains(root) && !output.contains("owl") && !output.contains("fox")
+        let reports = std.text.join(replies.slice(2, 5), "")
+        assert !reports.contains("session") && !reports.contains("blocked:") && !reports.contains("reasons")
+        let health = std.json.Cursor.new(replies[2]).field("result")?.field("structuredContent")?
+        assert health.field("claims_needing_attention")?.index(0)?.field("lane")?.as_str()? == "blocked"
+        assert health.field("counts")?.field("blocked_scopes")?.as_u64()? == 1
+        assert replies[3].contains("overlaps")
+        assert replies[4].contains("replace") && replies[4].contains("block")
+        assert replies[5].contains("stale board revision")
+        assert replies[6].contains("does not own")
+        assert replies[7].contains("stale assignment")
+        assert replies[8].contains("overlaps")
         assert load_board(root)? == before
         assert std.sys.Fs.list(root)?.len() == count
         assert std.sys.Fs.read_text(dir.join(VIEW_FILE)?)? == "unchanged"
