@@ -1,0 +1,162 @@
+namespace board
+
+priv const HELP: str = """
+Usage: board DIRECTORY ACTION [ARGUMENTS]
+
+  ready                     JSON tasks available to claim
+  active                    JSON unfinished tasks
+  list                      Human summary of unfinished tasks
+  show ID                   JSON task, including completed work
+  json                      Full board with revision
+  html | markdown           Write a snapshot to stdout
+
+  add ID TITLE SCOPE
+  claim ID SESSION
+  block ID SESSION N REASON
+  resume ID SESSION N
+  replace ID SESSION N NEW_SESSION
+  submit ID SESSION N REFERENCE
+  return ID SESSION N REASON
+  done ID SESSION N EVIDENCE
+
+Use the assignment number N from the latest claim or replacement.
+Changes print the saved task as JSON. Errors go to stderr as JSON.
+"""
+
+@derive(std.Json)
+priv struct CliError {
+    pub error: str
+    pub next: str
+}
+
+priv fn reject(reason: str, next: str) -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln(std.json.encode(CliError { error: reason.clone(), next: next.clone() }))
+    1
+}
+
+priv fn output(s: str) -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out(s)?
+    if !s.is_empty() && !s.ends_with("\n") {
+        std.sys.Stdio.write_out("\n")?
+    }
+    0
+}
+
+// Keep operands literal (including leading dashes) and report usage errors as JSON.
+priv fn parse_command(args: Vec<str>) -> Option<Command> {
+    if args.len() < 2 || args[0].is_empty() { return .None }
+    let action = args[1].clone()
+    let count: u64 = match action {
+        "ready" | "active" | "list" | "json" | "html" | "markdown" => 2
+        "show" => 3
+        "claim" => 4
+        "add" | "resume" => 5
+        "block" | "replace" | "submit" | "return" | "done" => 6
+        _ => return .None
+    }
+    if args.len() != count { return .None }
+    let cmd = Command { action: action.clone(), id: "", session: "", assignment: 0, value: "", scope: "" }
+    if count >= 3 { cmd.id = args[2].clone() }
+    if action == "add" {
+        cmd.value = args[3].clone()
+        cmd.scope = args[4].clone()
+    } else if count >= 4 {
+        cmd.session = args[3].clone()
+        if count >= 5 {
+            cmd.assignment = std.num.parse_u64(args[4]) catch { std.Malformed { .. } | std.Overflow { .. } => return .None }
+        }
+        if count == 6 { cmd.value = args[5].clone() }
+    }
+    .Some(cmd)
+}
+
+priv fn claimable(b: Board, t: Task) -> bool {
+    let probe = Command { action: "claim", id: t.id.clone(), session: "probe", assignment: 0, value: "", scope: "" }
+    decide(b, probe) is .Applied(_)
+}
+
+priv fn summary(b: Board) -> str {
+    let lines = ""
+    for t in b.tasks {
+        if t.lane == "done" { continue }
+        lines.push("${t.id}\t${t.lane}\t${t.scope}\t${t.title}")
+        if !t.session.is_empty() { lines.push("\t${t.session} #${t.assignment}") }
+        if !t.note.is_empty() { lines.push("\t${t.note}") }
+        lines.push("\n")
+    }
+    lines
+}
+
+priv fn show_task(b: Board, id: str) -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    for t in b.tasks {
+        if t.id == id { return output(std.json.encode(t))? }
+    }
+    reject("Task not found", "Run board DIRECTORY json to check task IDs.")
+}
+
+priv fn run_cli(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    if args.len() == 1 && (args[0] == "--help" || args[0] == "-h" || args[0] == "help") {
+        return output(HELP)?
+    }
+    let .Some(cmd) = parse_command(args) else {
+        return reject("Invalid command, arguments or assignment number", "Run board --help for usage. N must be an unsigned integer.")
+    }
+    let root = args[0].clone()
+    let b = load_board(root)?
+    match cmd.action {
+        "list" => output(summary(b))?
+        "show" => show_task(b, cmd.id)?
+        "json" => output(std.json.encode(b))?
+        "html" => output(render_html(b))?
+        "markdown" => output(render_markdown(b))?
+        "active" => output(std.json.encode(b.tasks.filter { t => t.lane != "done" }))?
+        "ready" => output(std.json.encode(b.tasks.filter { t => claimable(b, t) }))?
+        _ => {
+            match decide(b, cmd) {
+                .Refused(reason) => reject(reason, "Check board DIRECTORY show ID and board DIRECTORY active before issuing a new command.")
+                .Applied(after) => {
+                    if !save_board(root, b, cmd, after)? {
+                        return reject("Board changed before save", "Reload with board DIRECTORY json and reconcile the change before continuing.")
+                    }
+                    show_task(after, cmd.id)?
+                }
+            }
+        }
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        run_cli(std.os.args()) catch {
+            std.Malformed { .. } => reject("Invalid board data", "Inspect the decision records and restore a verified backup before writing.")
+            std.sys.IoError { path, .. } => reject("I/O failed at $path", "Check access and inspect board DIRECTORY json before repeating any write.")
+        }
+    }
+}
+
+test "CLI maps positional operands to command fields" {
+    assert parse_command(["root", "add", "a", "Map keys", "keys"]) == .Some(Command {
+        action: "add", id: "a", value: "Map keys", scope: "keys", session: "", assignment: 0
+    })
+    assert parse_command(["root", "claim", "a", "fox"]) == .Some(Command {
+        action: "claim", id: "a", value: "", scope: "", session: "fox", assignment: 0
+    })
+    assert parse_command(["root", "resume", "a", "fox", "2"]) == .Some(Command {
+        action: "resume", id: "a", value: "", scope: "", session: "fox", assignment: 2
+    })
+    for action in ["replace", "block", "submit", "return", "done"] {
+        assert parse_command(["root", action.clone(), "a", "fox", "2", "owl"]) == .Some(Command {
+            action: action.clone(), id: "a", value: "owl", scope: "", session: "fox", assignment: 2
+        })
+    }
+}
+
+test "CLI rejects incomplete, extra and overflowing arguments" {
+    assert parse_command([]).is_none()
+    assert parse_command(["root", "list", "a"]).is_none()
+    assert parse_command(["root", "show"]).is_none()
+    assert parse_command(["root", "claim", "a"]).is_none()
+    assert parse_command(["root", "submit", "a", "fox", "1"]).is_none()
+    assert parse_command(["root", "resume", "a", "fox", "1x"]).is_none()
+    assert parse_command(["root", "resume", "a", "fox", "18446744073709551616"]).is_none()
+}
