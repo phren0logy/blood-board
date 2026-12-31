@@ -43,6 +43,7 @@ full `structuredContent`. Writes and errors always retain their text.
 | `board_changes` | Nonnegative integer `since` | Ordered transitions after `since`, with the current `revision` and no sessions |
 | `board_proposals` | None | Pending IDs, titles, scopes, prerequisites and any `origin` in creation order |
 | `board_reserve` | Nonempty array `leads` of `{name, target, status, candidates}` (`status` is `available` or `held`, `candidates` may be empty) | Independent lead plans, cross-lead `competition`, one disjoint `joint` allocation and per-lead `two_batch` shortfall (`shared`, `waiting`, `held`) at one revision; held leads select nothing; no sample or trial inputs |
+| `board_wake` | Nonnegative integer `since`, optional nonempty array `only` of IDs | Dry-run launcher wake check (`status`: `wake` or `quiet`, `next_cursor`, `wakes` with `id`, `role`, `reason`, `dedupe_key`, `revision_guard`). Quiet when repeated with acknowledged cursor; `since: 0` catches open reviews on restart; never triggers reassignment |
 
 For a short overview call `board_capabilities` with `{"limit":3}`. The
 `capabilities` array follows first appearance in task order. Each entry

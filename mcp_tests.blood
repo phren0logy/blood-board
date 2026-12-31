@@ -46,11 +46,12 @@ test "MCP defaults to read only and supports handshake and stateless tools" {
         let list = std.json.Cursor.new(replies[3])
         assert list.field("id")?.as_i64()? == -1
         let tools = list.field("result")?.field("tools")?
-        assert tools.decode<std.json.Value>()?.len() == 8
+        assert tools.decode<std.json.Value>()?.len() == 9
         assert tools.index(1)?.field("name")?.as_str()? == "board_plan"
         assert tools.index(6)?.field("name")?.as_str()? == "board_reserve"
         assert tools.index(7)?.field("name")?.as_str()? == "board_capabilities"
-        for i in 0..8 { assert tools.index(i)?.field("annotations")?.field("readOnlyHint")?.as_bool()? }
+        assert tools.index(8)?.field("name")?.as_str()? == "board_wake"
+        for i in 0..9 { assert tools.index(i)?.field("annotations")?.field("readOnlyHint")?.as_bool()? }
         assert !replies[3].contains("board_claim") && !replies[3].contains("board_discover")
         let summary = std.json.Cursor.new(replies[4])
         assert summary.field("id")?.as_str()? == "a\"b"
@@ -168,8 +169,8 @@ test "MCP opt in writes replay with CLI proposal and assignment decisions" {
         let replies = exchange(root, input, true)?
         assert replies.len() == 13
         let tools = std.json.Cursor.new(replies[1]).field("result")?.field("tools")?
-        assert tools.decode<std.json.Value>()?.len() == 18
-        for i in 8..18 {
+        assert tools.decode<std.json.Value>()?.len() == 19
+        for i in 9..19 {
             let tool = tools.index(i)?
             assert !tool.field("annotations")?.field("readOnlyHint")?.as_bool()?
             assert tool.field("inputSchema")?.field("required")?.decode<Vec<str>>()?.contains("revision")
@@ -561,6 +562,39 @@ test "MCP health exposes distinct sessions, handoff checks, and explicit stale o
             let cli_h = std.json.decode<Health>(std.sys.Stdio.Capture.stdout_text()?)?
             assert cli_h.sessions.distinct_sessions == 2
             assert cli_h.handoff_check.old_open_observations.len() == 1
+        }
+    }
+}
+
+test "MCP wake reports missed completion and stays quiet after acknowledged cursor without private data" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let root = dir.join("wake")?
+        provide { std.sys.Stdio.Capture } {
+            assert run_cli([root.clone(), "add", "hull", "Build hull", "hull"])? == 0
+            assert run_cli([root.clone(), "add", "paint", "Paint hull", "paint", "--after", "hull"])? == 0
+            assert run_cli([root.clone(), "claim", "hull", "fox"])? == 0
+            assert run_cli([root.clone(), "handoff", "hull", "fox", "1", "hidden-brief"])? == 0
+            assert run_cli([root.clone(), "submit", "hull", "fox", "1", "hidden-patch"])? == 0
+            assert run_cli([root.clone(), "done", "hull", "fox", "1", "hidden-land"])? == 0
+        }
+        let input = call_frame("wake", r#"{"since":3,"only":["hull","paint"]}"#)
+        input.push(call_frame("wake", r#"{"since":6,"only":["hull","paint"]}"#))
+        input.push(call_frame("wake", r#"{"since":99}"#))
+        let replies = exchange(root, input)?
+        assert replies.len() == 3
+        let wake = std.json.Cursor.new(replies[0]).field("result")?.field("structuredContent")?
+        assert wake.field("status")?.as_str()? == "wake"
+        assert wake.field("next_cursor")?.as_u64()? == 6
+        assert wake.field("wakes")?.index(0)?.field("id")?.as_str()? == "paint"
+        assert wake.field("wakes")?.index(0)?.field("role")?.as_str()? == "worker"
+        assert wake.field("wakes")?.index(0)?.field("dedupe_key")?.as_str()? == "claim:paint:a0"
+        let quiet = std.json.Cursor.new(replies[1]).field("result")?.field("structuredContent")?
+        assert quiet.field("status")?.as_str()? == "quiet"
+        assert replies[2].contains("future_revision")
+        for secret in ["fox", "hidden-", root.clone()] {
+            assert !replies[0].contains(secret) && !replies[1].contains(secret)
         }
     }
 }

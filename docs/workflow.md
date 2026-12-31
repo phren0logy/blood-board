@@ -124,6 +124,15 @@ overlapping paths or shared interfaces a common label, even across checkouts.
   (`revision`, `id`, `action`, `from_lane`, `lane`, `session`, `assignment`,
   plus `origin` when present). Pass `0` for the full journal or the current
   revision for an empty check; future or malformed revisions fail.
+* `wake --since REVISION [--only ID]...` runs a deterministic dry-run recovery
+  check for an external launcher without waking a planner. It compares the
+  board at `REVISION` against the current board and emits `status: "wake"` with
+  role-targeted signals (`reviewer` for `unhandled_submission`, `worker` for
+  `newly_eligible_claim`), stable `dedupe_key` (`review:ID:aN` or
+  `claim:ID:aN`), and `revision_guard`. Repeating with `next_cursor` returns
+  `status: "quiet"` when state is unchanged; passing `--since 0` on restart
+  catches any open submission in `review`. Blocked claims, shared sessions, old
+  observations, empty queues, and unknown authority never trigger reassignment.
 * `active` returns unfinished tasks as a JSON array; `list` formats them for
   people; `show ID` returns one task (plus linked `capability`, `evidence_level`,
   `evidence`, `limitation`, `context_updates` and `context_revision` when

@@ -27,6 +27,8 @@ Quick workflow (prefer bounded plan/recommend and changes --since N for routine 
                             Show available work, distinct session counts, handoff checks and reviews
                             With N writers, show two-batch shortfall; with --as-of and --stale-after, flag old open observations
   changes --since REVISION  Ordered journal delta after REVISION with current revision cursor
+  wake --since REVISION [--only ID]...
+                            Dry-run wake check for newly eligible claims or unhandled submissions since REVISION
   proposals                 JSON revision and pending tasks in creation order
   capabilities [--capability NAME]
                             Group cards by optional capability with evidence levels and limitations
@@ -198,6 +200,7 @@ priv fn run_cli(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys
     if args.len() >= 2 && !args[0].is_empty() {
         if args[1] == "mcp" { return mcp_cli(args) }
         if args[1] == "reserve" { return reserve_cli(args)? }
+        if args[1] == "wake" { return wake_cli(args)? }
         if args[1] == "capabilities" || args[1] == "context" { return capabilities_cli(args)? }
         if args[1] == "health" && args.len() > 2 {
             let usage = "Use health [--writers N] [--as-of YYYY-MM-DDTHH:MM:SSZ --stale-after SECONDS]."

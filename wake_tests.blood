@@ -1,0 +1,87 @@
+namespace board
+
+test "wake detects missed completion and unhandled review, stays quiet after ack, and guards restart" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let root = dir.join("harbor")?
+        provide { std.sys.Stdio.Capture } {
+            assert run_cli([root.clone(), "add", "hull", "Build hull", "hull"])? == 0
+            assert run_cli([root.clone(), "add", "paint", "Paint hull", "paint", "--after", "hull"])? == 0
+            assert run_cli([root.clone(), "add", "other", "Unrelated", "other"])? == 0
+            assert run_cli([root.clone(), "claim", "hull", "fox"])? == 0
+            // Launcher acknowledges revision 4 while hull is working and paint waits on hull.
+            std.sys.Stdio.Capture.clear_stdout()
+            assert run_cli([root.clone(), "wake", "--since", "4", "--only", "hull", "--only", "paint"])? == 0
+            let quiet0 = std.json.decode<WakeReport>(std.sys.Stdio.Capture.stdout_text()?)?
+            assert quiet0.status == "quiet" && quiet0.wakes.is_empty() && quiet0.next_cursor == 4
+
+            // hull submits (rev 5): wakes reviewer with stable dedupe_key.
+            assert run_cli([root.clone(), "submit", "hull", "fox", "1", "patch-hull"])? == 0
+            std.sys.Stdio.Capture.clear_stdout()
+            assert run_cli([root.clone(), "wake", "--since", "4", "--only", "hull", "--only", "paint"])? == 0
+            let rev_wake = std.json.decode<WakeReport>(std.sys.Stdio.Capture.stdout_text()?)?
+            assert rev_wake.status == "wake" && rev_wake.next_cursor == 5 && rev_wake.wakes.len() == 1
+            assert rev_wake.wakes[0].id == "hull" && rev_wake.wakes[0].role == "reviewer"
+            assert rev_wake.wakes[0].reason == "unhandled_submission" && rev_wake.wakes[0].dedupe_key == "review:hull:a1"
+            assert rev_wake.wakes[0].revision_guard == 5
+
+            // Repeating with acknowledged cursor 5 is quiet while unchanged.
+            std.sys.Stdio.Capture.clear_stdout()
+            assert run_cli([root.clone(), "wake", "--since", "5", "--only", "hull", "--only", "paint"])? == 0
+            let quiet_rev = std.json.decode<WakeReport>(std.sys.Stdio.Capture.stdout_text()?)?
+            assert quiet_rev.status == "quiet" && quiet_rev.wakes.is_empty()
+
+            // Cold restart (--since 0) still catches the unhandled submission in review.
+            std.sys.Stdio.Capture.clear_stdout()
+            assert run_cli([root.clone(), "wake", "--since", "0", "--only", "hull", "--only", "paint"])? == 0
+            let restart = std.json.decode<WakeReport>(std.sys.Stdio.Capture.stdout_text()?)?
+            assert restart.status == "wake" && restart.wakes.len() == 1
+            assert restart.wakes[0].dedupe_key == "review:hull:a1"
+
+            // Missed completion: hull lands done (rev 6), making paint newly eligible.
+            // Launcher still checks from cursor 4 (missed both rev 5 and rev 6).
+            assert run_cli([root.clone(), "done", "hull", "fox", "1", "commit-hull"])? == 0
+            std.sys.Stdio.Capture.clear_stdout()
+            assert run_cli([root.clone(), "wake", "--since", "4", "--only", "hull", "--only", "paint"])? == 0
+            let missed = std.json.decode<WakeReport>(std.sys.Stdio.Capture.stdout_text()?)?
+            assert missed.status == "wake" && missed.revision == 6 && missed.next_cursor == 6
+            assert missed.wakes.len() == 1
+            assert missed.wakes[0].id == "paint" && missed.wakes[0].role == "worker"
+            assert missed.wakes[0].reason == "newly_eligible_claim"
+            assert missed.wakes[0].dedupe_key == "claim:paint:a0" && missed.wakes[0].revision_guard == 6
+
+            // Repeat with acknowledged cursor 6: quiet!
+            std.sys.Stdio.Capture.clear_stdout()
+            assert run_cli([root.clone(), "wake", "--since", "6", "--only", "hull", "--only", "paint"])? == 0
+            let after_ack = std.json.decode<WakeReport>(std.sys.Stdio.Capture.stdout_text()?)?
+            assert after_ack.status == "quiet" && after_ack.wakes.is_empty() && after_ack.next_cursor == 6
+        }
+    }
+}
+
+test "wake never triggers reassignment for blocked claims, shared sessions, old observations, or empty queues" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let root = dir.join("quiet")?
+        provide { std.sys.Stdio.Capture } {
+            assert run_cli([root.clone(), "add", "a", "One", "one"])? == 0
+            assert run_cli([root.clone(), "add", "b", "Two", "two"])? == 0
+            assert run_cli([root.clone(), "claim", "a", "fox"])? == 0
+            assert run_cli([root.clone(), "claim", "b", "fox"])? == 0
+            assert run_cli([root.clone(), "block", "a", "fox", "1", "waiting on hardware"])? == 0
+        }
+        std.sys.write_text(std.path.join(root, ACTIVITY_FILE),
+            "$ACTIVITY_HEADER\n2030-01-01T00:00:00Z\tagent1\ta\tcoding\n")?
+        provide { std.sys.Stdio.Capture } {
+            std.sys.Stdio.Capture.clear_stdout()
+            assert run_cli([root.clone(), "wake", "--since", "0"])? == 0
+            let r = std.json.decode<WakeReport>(std.sys.Stdio.Capture.stdout_text()?)?
+            assert r.status == "quiet" && r.wakes.is_empty()
+            assert r.advisory_only == ["a", "b"]
+            assert run_cli([root.clone(), "wake", "--since", "99"])? == 1
+            assert run_cli([root.clone(), "wake", "--since", "0", "--only", "missing"])? == 1
+        }
+    }
+}

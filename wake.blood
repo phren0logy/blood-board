@@ -1,0 +1,154 @@
+namespace board
+
+// Typed deterministic wake decision for an external launcher.
+// Reuses replay_with, plan_candidates, and board_health without a daemon,
+// automatic reassignment, or planner wake-up on unchanged/advisory state.
+@derive(Copy, Eq)
+priv enum WakeKind {
+    Quiet
+    Wake
+}
+
+@derive(Eq, std.Json)
+pub struct WakeSignal {
+    pub id: str
+    pub role: str
+    pub reason: str
+    pub assignment: u64 = 0
+    pub revision_guard: u64
+    pub dedupe_key: str
+    pub summary: str
+}
+
+@derive(Eq, std.Json)
+pub struct WakeReport {
+    pub status: str
+    pub since: u64
+    pub revision: u64
+    pub next_cursor: u64
+    pub wakes: Vec<WakeSignal> = []
+    pub advisory_only: Vec<str> = []
+    pub note: str = "Dry-run wake check only; grants no claim and never triggers reassignment for blocked claims, shared sessions, old observations, empty queues, or unknown authority."
+}
+
+priv fn wake_decide(prev: Board, now: Board, since: u64, only: Vec<str>) -> WakeReport {
+    let wakes: Vec<WakeSignal> = []
+    let health = board_health(now)
+
+    // 1. Unhandled submissions currently in review that were not already in
+    //    review at the same assignment at cursor `since` (since == 0 catches
+    //    all open reviews on launcher restart).
+    for id in health.outstanding_review {
+        if !only.is_empty() && !only.contains(id) { continue }
+        let idx = task_index(now, id)
+        if idx == now.tasks.len() { continue }
+        let task = now.tasks[idx]
+        let prev_idx = task_index(prev, id)
+        let already_in_review = prev_idx < prev.tasks.len() &&
+            prev.tasks[prev_idx].lane == "review" &&
+            prev.tasks[prev_idx].assignment == task.assignment
+        if !already_in_review {
+            wakes.push(WakeSignal {
+                id: task.id.clone(),
+                role: "reviewer",
+                reason: "unhandled_submission",
+                assignment: task.assignment,
+                revision_guard: now.revision,
+                dedupe_key: "review:${task.id}:a${task.assignment}",
+                summary: "Task ${task.id} (assignment ${task.assignment}) awaits review at revision ${now.revision}; verify and record done or return."
+            })
+        }
+    }
+
+    // 2. Newly eligible claims within allowed scope that are compatible now
+    //    but were not compatible at cursor `since`.
+    let now_plan = plan_candidates(now, now.tasks.len(), only).selected
+    let prev_plan: Vec<str> = if since == 0 {
+        []
+    } else if only.is_empty() {
+        plan_candidates(prev, prev.tasks.len(), []).selected
+    } else {
+        let prev_only = [id.clone() for id in only if task_index(prev, id) < prev.tasks.len()]
+        if prev_only.is_empty() { [] } else { plan_candidates(prev, prev.tasks.len(), prev_only).selected }
+    }
+    for id in now_plan {
+        if prev_plan.contains(id) { continue }
+        let idx = task_index(now, id)
+        if idx == now.tasks.len() { continue }
+        let task = now.tasks[idx]
+        wakes.push(WakeSignal {
+            id: task.id.clone(),
+            role: "worker",
+            reason: "newly_eligible_claim",
+            assignment: task.assignment,
+            revision_guard: now.revision,
+            dedupe_key: "claim:${task.id}:a${task.assignment}",
+            summary: "Task ${task.id} is newly eligible to claim at revision ${now.revision}; claim with --if-revision ${now.revision}."
+        })
+    }
+
+    // Informational-only conditions never produce a wake or reassignment.
+    let advisory_only: Vec<str> = []
+    for item in health.handoff_check.items {
+        if !only.is_empty() && !only.contains(item.id) { continue }
+        if item.lane == "blocked" || item.reasons.contains("shared_session") {
+            if !advisory_only.contains(item.id) { advisory_only.push(item.id.clone()) }
+        }
+    }
+
+    let kind = if wakes.is_empty() { WakeKind.Quiet } else { WakeKind.Wake }
+    let status = match kind {
+        .Quiet => "quiet"
+        .Wake => "wake"
+    }
+    WakeReport {
+        status, since, revision: now.revision, next_cursor: now.revision,
+        wakes, advisory_only
+    }
+}
+
+priv fn load_wake(root: str, since: u64, only: Vec<str>) -> Option<WakeReport>
+    needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let completed: Vec<u64> = []
+    let snapshot = Board { revision: 0, tasks: [] }
+    let now = replay_with(root, mut completed) { _, _, after =>
+        if after.revision == since { snapshot = after.clone() }
+    }?
+    if since > now.revision { return .None }
+    .Some(wake_decide(snapshot, now, since, only))
+}
+
+priv fn wake_cli(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    let usage = "Use wake --since REVISION [--only ID]... with a nonnegative unsigned decimal revision."
+    let since: Option<u64> = .None
+    let only: Vec<str> = []
+    let i: u64 = 2
+    while i < args.len() {
+        if i + 1 >= args.len() { return reject("Invalid wake arguments", usage) }
+        let flag = args[i]
+        let val = args[i + 1]
+        if flag == "--since" && since.is_none() {
+            if val.starts_with("+") { return reject("Invalid revision cursor", usage) }
+            let parsed: Option<u64> = try std.num.parse_u64(val)
+            let .Some(n) = parsed else { return reject("Invalid revision cursor", usage) }
+            since = .Some(n)
+        } else if flag == "--only" {
+            if !valid_token(val) { return reject("Invalid task ID in --only", usage) }
+            if !only.contains(val) { only.push(val.clone()) }
+        } else {
+            return reject("Invalid wake arguments", usage)
+        }
+        i += 2
+    }
+    let .Some(cursor) = since else { return reject("Missing --since revision", usage) }
+    let b = load_board(args[0])?
+    for id in only {
+        if task_index(b, id) == b.tasks.len() {
+            return reject("Unknown task ID in --only", "Check task IDs with summary or json.")
+        }
+    }
+    let .Some(report) = load_wake(args[0], cursor, only)? else {
+        return reject("Revision ahead of board", "Check summary for the current revision.")
+    }
+    output(std.json.encode(report))?
+}
