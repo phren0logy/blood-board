@@ -17,7 +17,8 @@ priv fn board_tools(write: bool) -> Vec<BoardTool> {
         BoardTool { action: "recommend", description: "Rank compatible tasks by direct dependents freed. Optionally restrict IDs or limit picks. Does not claim.", fields: ["limit", "only"] },
         BoardTool { action: "health", description: "Show available work, blockers and reviews that could unblock tasks. Supply writers to check for two batches of compatible choices. Waiting tasks still require completed prerequisites.", fields: ["writers"] },
         BoardTool { action: "changes", description: "Return ordered transitions after since and the current revision. Use zero for all transitions.", fields: ["since"] },
-        BoardTool { action: "reserve", description: "Compare lead candidate lists, cross-lead conflicts, one disjoint joint allocation and per-lead two-batch shortfall at one revision. Held leads select nothing. Does not claim or read trial files.", fields: ["leads"] }
+        BoardTool { action: "reserve", description: "Compare lead candidate lists, cross-lead conflicts, one disjoint joint allocation and per-lead two-batch shortfall at one revision. Held leads select nothing. Does not claim or read trial files.", fields: ["leads"] },
+        BoardTool { action: "capabilities", description: "Capability names and lane and evidence counts. Offset starts at 0. Default 10 groups, maximum 25. Context may change without a journal revision. Counts do not establish completion.", fields: ["offset", "limit"] }
     ]
     if write {
         tools.push(BoardTool { action: "propose", description: "Record an idea for review without assigning work.", fields: ["title", "scopes", "prerequisites"], write: true })
@@ -41,7 +42,7 @@ priv fn board_tools(write: bool) -> Vec<BoardTool> {
 }
 
 priv fn optional_field(tool: BoardTool, key: str) -> bool {
-    key == "only" || key == "prerequisites" || key == "writers" || (tool.action == "recommend" && key == "limit")
+    key == "only" || key == "prerequisites" || key == "writers" || key == "offset" || ((tool.action == "recommend" || tool.action == "capabilities") && key == "limit")
 }
 
 priv fn tool_schema(tool: BoardTool) -> str {
@@ -50,8 +51,9 @@ priv fn tool_schema(tool: BoardTool) -> str {
     for key in tool.fields {
         let schema = match key {
             "writers" => r#"{"type":"integer","minimum":1,"maximum":9223372036854775807}"#
+            "limit" if tool.action == "capabilities" => r#"{"type":"integer","minimum":1,"maximum":25}"#
             "revision" | "assignment" | "limit" => r#"{"type":"integer","minimum":1}"#
-            "since" => r#"{"type":"integer","minimum":0}"#
+            "since" | "offset" => r#"{"type":"integer","minimum":0}"#
             "only" | "prerequisites" | "scopes" => r#"{"type":"array","items":{"type":"string"},"minItems":1}"#
             "leads" => r#"{"type":"array","minItems":1,"items":{"type":"object","properties":{"name":{"type":"string"},"target":{"type":"integer","minimum":1},"status":{"type":"string","enum":["available","held"]},"candidates":{"type":"array","items":{"type":"string"}}},"required":["name","target","status","candidates"],"additionalProperties":false}}"#
             _ => r#"{"type":"string"}"#
@@ -73,13 +75,14 @@ priv fn valid_arguments(tool: BoardTool, args: std.json.DocNode) -> bool {
             return false
         }
         match key {
-            "since" => if value.as_u64().is_none() { return false }
+            "since" | "offset" => if value.as_u64().is_none() { return false }
             "writers" => {
                 let n = value.as_u64() ?? 0
                 if n == 0 || n > std.u64.MAX / 2 { return false }
             }
             "revision" | "assignment" | "limit" => {
-                if (value.as_u64() ?? 0) == 0 { return false }
+                let n = value.as_u64() ?? 0
+                if n == 0 || (tool.action == "capabilities" && n > 25) { return false }
             }
             "only" | "prerequisites" | "scopes" => {
                 if !value.is_array() || value.len() == 0 { return false }
@@ -237,12 +240,36 @@ priv fn public_changes(delta: Changes) -> str {
     "{\"since\":${delta.since},\"revision\":${delta.revision},\"changes\":${std.json.encode(changes)}}"
 }
 
-priv fn planning_read(b: Board, action: str, args: std.json.DocNode) -> str {
+// Never serialize the CLI groups. They include free text and references.
+@derive(std.Json)
+priv struct PublicCapability {
+    pub capability: str
+    pub evidence_counts: EvidenceCounts
+    pub lane_counts: CapabilityLaneCounts
+}
+
+priv fn capability_page(report: CapabilitiesReport, args: std.json.DocNode, compact: bool) -> str {
+    let offset = rpc_number(args, "offset")
+    let limit = if args.get("limit").is_some() { rpc_number(args, "limit") } else { 10 }
+    let total = report.capabilities.len()
+    let groups: Vec<PublicCapability> = []
+    let i = offset
+    while i < total && groups.len() < limit {
+        let group = report.capabilities[i]
+        groups.push(PublicCapability {
+            capability: group.capability.clone(), evidence_counts: group.evidence_counts, lane_counts: group.lane_counts
+        })
+        i += 1
+    }
+    tool_result("{\"revision\":${report.revision},\"offset\":$offset,\"total\":$total,\"ungrouped_count\":${report.ungrouped_count},\"capabilities\":${std.json.encode(groups)}}", compact)
+}
+
+priv fn planning_read(b: Board, action: str, args: std.json.DocNode, compact: bool) -> str {
     match action {
         "summary" => {
             let report = coordinator_summary(b)
             for item in mut report.blocked { item.reason = "" }
-            tool_result(std.json.encode(report))
+            tool_result(std.json.encode(report), compact)
         }
         "proposals" => {
             let ideas: Vec<Idea> = []
@@ -252,26 +279,26 @@ priv fn planning_read(b: Board, action: str, args: std.json.DocNode) -> str {
                         scopes: task.scopes.clone(), prerequisites: task.prerequisites.clone(), origin: task.origin.clone() })
                 }
             }
-            tool_result("{\"revision\":${b.revision},\"tasks\":${std.json.encode(ideas)}}")
+            tool_result("{\"revision\":${b.revision},\"tasks\":${std.json.encode(ideas)}}", compact)
         }
-        "health" => tool_result(std.json.encode(public_health(board_health(b, rpc_number(args, "writers")))))
+        "health" => tool_result(std.json.encode(public_health(board_health(b, rpc_number(args, "writers")))), compact)
         "plan" | "recommend" => {
             let only = rpc_strings(args, "only")
             for id in only {
-                if task_index(b, id) == b.tasks.len() { return tool_failure("Unknown task ID in only") }
+                if task_index(b, id) == b.tasks.len() { return tool_failure("unknown_task", "check_ids", "Unknown task ID in only. Check IDs with board_summary.") }
             }
             let limit = if args.get("limit").is_some() { rpc_number(args, "limit") } else { b.tasks.len() }
-            if action == "recommend" { return tool_result(std.json.encode(recommend_candidates(b, limit, only))) }
-            tool_result(std.json.encode(plan_candidates(b, limit, only)))
+            if action == "recommend" { return tool_result(std.json.encode(recommend_candidates(b, limit, only)), compact) }
+            tool_result(std.json.encode(plan_candidates(b, limit, only)), compact)
         }
         "reserve" => {
-            let .Some(leads) = reserve_leads(args) else { return tool_failure("Invalid arguments. Check the tool schema.") }
+            let .Some(leads) = reserve_leads(args) else { return tool_failure("invalid_arguments", "check_schema", "Invalid arguments. Check the tool schema.") }
             if unknown_reserve_task(b, leads) is .Some(missing) {
-                return tool_failure("Unknown task ID ${missing.id} for lead ${missing.reason}. Check candidate IDs.")
+                return tool_failure("unknown_task", "check_ids", "Unknown task ID ${missing.id} for lead ${missing.reason}. Check candidate IDs.")
             }
-            tool_result(std.json.encode(reserves(b, leads, [])))
+            tool_result(std.json.encode(reserves(b, leads, [])), compact)
         }
-        _ => tool_failure("Unsupported read")
+        _ => tool_failure("unsupported_read", "list_tools", "Unsupported read. Check tools/list.")
     }
 }
 
@@ -284,29 +311,44 @@ priv struct SavedDecision {
     pub warning: str
 }
 
-priv fn board_call(server: BoardServer, tool: BoardTool, args: std.json.DocNode) -> str
+priv fn board_call(server: BoardServer, tool: BoardTool, args: std.json.DocNode, compact: bool) -> str
     needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, std.Malformed } {
     if std.sys.Fs.lstat(server.root)?.file_id() != .Some(server.identity) {
-        return tool_failure("Board directory changed. Stop and check the board.")
+        return tool_failure("board_changed", "stop", "Board directory changed. Stop and check the board.")
     }
     if tool.action == "changes" {
         let .Some(delta) = load_changes(server.root, rpc_number(args, "since"))? else {
-            return tool_failure("Revision ahead of board. Check board_summary for the current revision.")
+            return tool_failure("future_revision", "read_summary", "Revision ahead of board. Check board_summary for the current revision.")
         }
-        if delta.revision == 0 { return tool_failure("Existing journal required") }
-        return tool_result(public_changes(delta))
+        if delta.revision == 0 { return tool_failure("missing_journal", "stop", "Existing journal required. Stop and check the board directory.") }
+        return tool_result(public_changes(delta), compact)
     }
     let completed: Vec<u64> = []
     let b = replay(server.root, mut completed)?
-    if b.revision == 0 { return tool_failure("Existing journal required") }
-    if !tool.write { return planning_read(b, tool.action, args) }
+    if b.revision == 0 { return tool_failure("missing_journal", "stop", "Existing journal required. Stop and check the board directory.") }
+    if tool.action == "capabilities" {
+        let contexts = read_context(server.root) catch {
+            std.sys.IoError { .. } | std.Malformed { .. } =>
+                return tool_failure("context_unavailable", "inspect_context", "Capability context unreadable. No counts returned. Ask the coordinator to check context with the local CLI.")
+        }
+        return capability_page(build_capabilities(b, contexts), args, compact)
+    }
+    if !tool.write { return planning_read(b, tool.action, args, compact) }
     let cmd = tool_command(tool, args)
     match decide_live(b, cmd, .Some(rpc_number(args, "revision"))) {
-        .Refused(reason) => tool_failure(reason)
+        .Refused(reason) => {
+            if rpc_number(args, "revision") != b.revision {
+                return tool_failure("stale_revision", "replan", "$reason. Nothing saved. Run board_plan with a limit and reconsider the change at the returned revision.")
+            }
+            if tool.action == "claim" {
+                return tool_failure("claim_refused", "replan", "$reason. Nothing saved. Check the ID and session and run board_plan again.")
+            }
+            tool_failure("decision_refused", "review_decision", "$reason. Nothing saved. Check board_summary and the requested action. Verify ownership privately with the CLI.")
+        }
         .Applied(after) => {
-            if record_text(cmd).len() > RECORD_LIMIT { return tool_failure("Decision too large") }
+            if record_text(cmd).len() > RECORD_LIMIT { return tool_failure("decision_too_large", "shorten_input", "Decision too large. Shorten the input before resubmitting.") }
             let status = commit_change(server.root, b, cmd, after, mut completed, .Some(server.identity))?
-            if status is .Conflict { return tool_failure("Board busy or changed. Read again before deciding.") }
+            if status is .Conflict { return tool_failure("board_conflict", "replan", "Board busy or changed. Run board_plan again before deciding.") }
             let task = after.tasks[task_index(after, cmd.id)]
             let warning = if status is .StaleView { "Saved. View may be stale. Do not repeat." } else { "" }
             tool_result(std.json.encode(SavedDecision {

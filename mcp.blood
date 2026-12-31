@@ -64,12 +64,14 @@ priv fn rpc_result(id: str, modern: bool, fields: str) -> str {
     "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{$body}}"
 }
 
-priv fn tool_result(json: str) -> str {
+priv fn tool_result(json: str, compact: bool = false) -> str {
+    if compact { return "\"content\":[],\"structuredContent\":$json,\"isError\":false" }
     "\"content\":[{\"type\":\"text\",\"text\":${std.json.encode(json)}}],\"structuredContent\":$json,\"isError\":false"
 }
 
-priv fn tool_failure(message: str) -> str {
-    "\"content\":[{\"type\":\"text\",\"text\":${std.json.encode(message)}}],\"isError\":true"
+priv fn tool_failure(code: str, next_action: str, message: str) -> str {
+    let detail = "{\"code\":${std.json.encode(code)},\"next_action\":${std.json.encode(next_action)}}"
+    "\"content\":[{\"type\":\"text\",\"text\":${std.json.encode(message)}}],\"structuredContent\":$detail,\"isError\":true"
 }
 
 priv fn rpc_call(server: BoardServer, id: str, modern: bool, params: std.json.DocNode, empty: std.json.DocNode)
@@ -82,10 +84,11 @@ priv fn rpc_call(server: BoardServer, id: str, modern: bool, params: std.json.Do
         if name != "board_${tool.action}" { continue }
         let args = params.get("arguments") ?? empty
         if !valid_arguments(tool, args) {
-            return rpc_result(id, modern, tool_failure("Invalid arguments. Check the tool schema."))
+            return rpc_result(id, modern, tool_failure("invalid_arguments", "check_schema", "Invalid arguments. Check the tool schema."))
         }
-        let result = board_call(server, tool, args) catch {
-            std.sys.IoError { .. } | std.Malformed { .. } => tool_failure("Board unavailable. Inspect the journal before repeating any change.")
+        let compact = !tool.write && rpc_text(params.get("_meta") ?? empty, "bloodboard/resultFormat") == "structured"
+        let result = board_call(server, tool, args, compact) catch {
+            std.sys.IoError { .. } | std.Malformed { .. } => tool_failure("board_unavailable", "inspect_journal", "Board unavailable. Inspect the journal before repeating any change.")
         }
         return rpc_result(id, modern, result)
     }
@@ -158,7 +161,7 @@ priv fn rpc_dispatch(server: BoardServer, mut state: StreamState, request: std.j
             state.second = second
             state.calls = 0
         }
-        if state.calls >= 60 { return rpc_result(id, modern, tool_failure("Too many calls. Wait one second.")) }
+        if state.calls >= 60 { return rpc_result(id, modern, tool_failure("rate_limited", "wait_one_second", "Too many calls. Wait one second.")) }
         state.calls += 1
         return rpc_call(server, id, modern, params, empty)
     }

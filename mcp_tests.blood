@@ -46,10 +46,11 @@ test "MCP defaults to read only and supports handshake and stateless tools" {
         let list = std.json.Cursor.new(replies[3])
         assert list.field("id")?.as_i64()? == -1
         let tools = list.field("result")?.field("tools")?
-        assert tools.decode<std.json.Value>()?.len() == 7
+        assert tools.decode<std.json.Value>()?.len() == 8
         assert tools.index(1)?.field("name")?.as_str()? == "board_plan"
         assert tools.index(6)?.field("name")?.as_str()? == "board_reserve"
-        for i in 0..7 { assert tools.index(i)?.field("annotations")?.field("readOnlyHint")?.as_bool()? }
+        assert tools.index(7)?.field("name")?.as_str()? == "board_capabilities"
+        for i in 0..8 { assert tools.index(i)?.field("annotations")?.field("readOnlyHint")?.as_bool()? }
         assert !replies[3].contains("board_claim") && !replies[3].contains("board_discover")
         let summary = std.json.Cursor.new(replies[4])
         assert summary.field("id")?.as_str()? == "a\"b"
@@ -73,6 +74,10 @@ test "MCP defaults to read only and supports handshake and stateless tools" {
         let proposal = std.json.Cursor.new(modern[4]).field("result")?.field("structuredContent")?
         assert proposal.field("tasks")?.index(0)?.field("title")?.as_str()? == before.tasks[1].title
         assert !modern[4].contains("handoff")
+        let compact = exchange(root, plan.replace(META, r#""_meta":{"bloodboard/resultFormat":"structured","io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}"#))?
+        let result = std.json.Cursor.new(compact[0]).field("result")?
+        assert result.field("content")?.decode<std.json.Value>()?.len() == 0
+        assert std.json.encode(result.field("structuredContent")?.decode<Batch>()?) == std.json.encode(plan_batch(before, 2))
         assert load_board(root)? == before
     }
 }
@@ -163,13 +168,17 @@ test "MCP opt in writes replay with CLI proposal and assignment decisions" {
         let replies = exchange(root, input, true)?
         assert replies.len() == 13
         let tools = std.json.Cursor.new(replies[1]).field("result")?.field("tools")?
-        assert tools.decode<std.json.Value>()?.len() == 17
-        for i in 7..17 {
+        assert tools.decode<std.json.Value>()?.len() == 18
+        for i in 8..18 {
             let tool = tools.index(i)?
             assert !tool.field("annotations")?.field("readOnlyHint")?.as_bool()?
             assert tool.field("inputSchema")?.field("required")?.decode<Vec<str>>()?.contains("revision")
         }
         assert replies[3].contains("stale board revision")
+        let stale = std.json.Cursor.new(replies[3]).field("result")?.field("structuredContent")?
+        assert stale.field("code")?.as_str()? == "stale_revision"
+        assert stale.field("next_action")?.as_str()? == "replan"
+        assert replies[3].contains("board_plan")
         assert replies[5].contains("waiting for prerequisite")
         assert std.json.Cursor.new(replies[6]).field("result")?.field("structuredContent")?.field("assignment")?.as_u64()? == 1
         let b = load_board(root)?
@@ -439,5 +448,44 @@ test "MCP reserve reports conflicts and one disjoint joint allocation while excl
         }
         assert replies[replies.len() - 1].contains("Unknown task ID missing for lead sun")
         assert load_board(root)? == before
+    }
+}
+
+test "MCP capabilities page exposes counts without private context" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let root = dir.join("folds")?
+        provide { std.sys.Stdio.Capture } {
+            for id in ["twig", "reef", "pool"] {
+                assert run_cli([root.clone(), "add", id.clone(), "hidden-title", "paper"])? == 0
+            }
+            assert run_cli([root.clone(), "context", "twig", "--capability", "folds", "--evidence-level", "local",
+                "--evidence", "hidden-link", "--limitation", "hidden-note"])? == 0
+            assert run_cli([root.clone(), "context", "reef", "--capability", "waves"])? == 0
+        }
+        let input = call_frame("capabilities", r#"{"limit":1}"#)
+        input.push(call_frame("capabilities", r#"{"offset":1}"#))
+        input.push(call_frame("capabilities", r#"{"limit":26}"#))
+        input.push(call_frame("capabilities", r#"{"limit":0}"#))
+        input.push(call_frame("context", "{}"))
+        let replies = exchange(root, input)?
+        assert replies.len() == 5
+        let first = std.json.Cursor.new(replies[0]).field("result")?.field("structuredContent")?
+        assert first.field("revision")?.as_u64()? == 3
+        assert first.field("ungrouped_count")?.as_u64()? == 1
+        assert first.field("total")?.as_u64()? == 2
+        let group = first.field("capabilities")?.index(0)?
+        assert group.field("capability")?.as_str()? == "folds"
+        assert group.field("evidence_counts")?.field("local")?.as_u64()? == 1
+        assert group.field("lane_counts")?.field("ready")?.as_u64()? == 1
+        assert !replies[0].contains("waves") && replies[1].contains("waves") && !replies[1].contains("folds")
+        assert !std.text.join(replies, "").contains("hidden-") && !replies[0].contains("twig")
+        assert replies[2].contains("invalid_arguments") && replies[3].contains("invalid_arguments")
+        assert replies[4].contains("-32602")
+        std.sys.write_text(std.path.join(root, CONTEXT_FILE), "hidden-damage")?
+        let damaged = exchange(root, call_frame("capabilities", "{}"))?[0]
+        assert damaged.contains("context_unavailable") && !damaged.contains("hidden-damage")
+        assert load_board(root)?.revision == 3
     }
 }
