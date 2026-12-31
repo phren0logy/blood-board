@@ -1,7 +1,8 @@
 # Reserve by lead
 
-Run one read-only `reserve` query to evaluate independent candidate pools for
-all leads at a single journal revision. On a fresh folder with invented tasks:
+Run one read-only `reserve` query to see each lead’s independent options and
+one joint selection at the same journal revision. For example, set `demo` to
+a fresh folder and try these invented tasks.
 
 ```sh
 ./bboard "$demo" add oak Tree wood
@@ -17,8 +18,11 @@ all leads at a single journal revision. On a fresh folder with invented tasks:
   --lead moon 1 available --only wax
 ```
 
-Here `sun` meets its target, `rain` waits for the parent scope and a
-prerequisite, `mist` has no candidates and `moon` competes with `sun` for `wax`.
+Both `sun` and `moon` meet their targets independently, but both count `wax`.
+In `joint`, `moon` gets its only choice, `wax`, and `sun` gets `ink`. That leaves
+one place open for `sun`. Both places for `rain` stay open because `oak` holds
+the parent scope of `bark` and must finish before `leaf`. The empty list for
+`mist` adds one more open place. Overall, two of six places are filled.
 
 ## Rules
 
@@ -26,30 +30,52 @@ prerequisite, `mist` has no candidates and `moon` competes with `sun` for `wax`.
   `available` or `held`. A held lead selects nothing until cleared in a new
   query.
 * Supply `--empty` or repeat `--only ID` per group. Duplicate IDs count once per
-  group; unknown candidate or sample IDs reject the whole query.
-* Every group runs the same greedy scan as `plan` across its full list, even
-  beyond its target, at the shared top-level revision.
-* `shortfall` counts missing choices down to zero. Blockers list the first plan
-  refusal per skipped ready task and the lane of excluded tasks (including
-  pending proposals); recheck after resolving a blocker because others may
-  remain.
-* Competition lists pairs of selected IDs across leads that are identical or
-  have overlapping scopes. Do not sum independent plans. `reserve` grants no
-  ownership and saves no hold.
+  group. Unknown candidate or sample IDs reject the whole query.
+* In `leads`, each available group runs the same greedy scan as `plan` across
+  its full list, even beyond its target, at the shared top-level revision.
+  The independent `shortfall` counts missing choices down to zero.
+* Independent blockers list the first plan refusal per skipped ready task and
+  the lane of excluded tasks, including pending proposals. Recheck after
+  resolving a blocker because others may remain.
+* `competition` lists pairs of independent selections that share a task or
+  overlap in scope across leads. Do not sum independent plans. `reserve`
+  grants no ownership and saves no hold.
+
+## Reading the joint selection
+
+`joint` has one row per lead in query order. For each available lead,
+`selected` stops at its target and `shortfall` counts the places still open.
+Held leads take no tasks and contribute zero open places until cleared.
+Sum the lengths of the joint selections to count distinct tasks. Sum their
+shortfalls to count open places.
+
+The query starts with every listed candidate that passes the current lane,
+claim, prerequisite and held-scope checks. The lead with the fewest remaining
+choices gets the next pick. Ties follow lead order in the query. Each pick
+uses the earliest created task in that pool and removes its ID and overlapping
+scopes from every remaining pool, including that lead’s own. The query repeats
+until every available lead is full or out of choices. This greedy rule can
+miss a better combination.
+
+For an open place, check `next` and `blockers`. A blocked candidate can name
+a current board restriction or a competing selection and its lead. One pick
+can exclude several candidates, so counting blockers can overstate the gap.
+Supply disjoint alternatives or resolve the restriction and rerun `reserve`.
 
 ## Optional estimates
 
+Estimates apply only to the independent results in `leads`.
 Repeat `--sample ID` inside a group only for completed tasks you judge
-comparable to **all** its choices; the board cannot verify that judgment. The
+comparable to **all** its choices. The board cannot verify that judgment. The
 query reads the optional trial file only when `--sample` is given, as a separate
 snapshot outside the journal revision. Missing evidence leaves the estimate
-unknown; a malformed trial file fails the read.
+unknown. A malformed trial file fails the read.
 
 For an available lead with choices, estimates require at least three distinct
 samples in one fully specified launch cohort (no `unknown` or `other` fields),
 where every final landed assignment has a finished trial with `failed=no` and
 positive measured `elapsed_s`. For one serial worker, coverage in seconds is
 `selected * mean(elapsed_s)` and estimated refill demand in tasks per hour is
-`3600 / mean(elapsed_s)`. This estimates continuous-work consumption only—not
-observed arrivals or agent activity—and uses no time from claims, submission
-delays or open activity intervals. No logging is required.
+`3600 / mean(elapsed_s)`. This estimates continuous-work consumption. It
+excludes observed arrivals, agent activity, time from claims, submission
+delays and open activity intervals. No logging is required.

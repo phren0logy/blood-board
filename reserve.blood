@@ -101,10 +101,22 @@ priv struct Competition {
 }
 
 @derive(std.Json)
+priv struct JointReserve {
+    pub lead: str
+    pub status: str
+    pub target: u64
+    pub selected: Vec<str> = []
+    pub shortfall: u64
+    pub blockers: Vec<Attention> = []
+    pub next: str = ""
+}
+
+@derive(std.Json)
 priv struct Reserves {
     pub revision: u64
     pub leads: Vec<Reserve> = []
     pub competition: Vec<Competition> = []
+    pub joint: Vec<JointReserve>
 }
 
 priv fn lead_reserve(b: Board, lead: Lead, rows: Vec<Trial>) -> Reserve {
@@ -132,16 +144,81 @@ priv fn lead_reserve(b: Board, lead: Lead, rows: Vec<Trial>) -> Reserve {
         selected: batch.selected, blockers: batch.skipped, shortfall, next, estimate: forecast }
 }
 
+priv fn reserve_conflict(task: Task, other: Task) -> str {
+    if task.id == other.id { return "same task" }
+    planning_conflict(task, other, "selected")
+}
+
+// An independent plan can skip an alternative behind a task displaced by another lead.
+priv fn joint_candidates(b: Board, lead: Lead, mut blockers: Vec<Attention>) -> Vec<u64> {
+    let pool: Vec<u64> = []
+    if lead.status == "held" { return pool }
+    for i in 0..b.tasks.len() {
+        let task = b.tasks[i]
+        if !lead.candidates.contains(task.id) { continue }
+        let reason = if task.lane != "ready" { "lane ${task.lane}" } else { wait_reason(b, task) }
+        if reason.is_empty() { reason = held_conflict(b, task) }
+        if reason.is_empty() { pool.push(i) }
+        else { blockers.push(Attention { id: task.id.clone(), reason }) }
+    }
+    pool
+}
+
+priv fn joint_reserves(b: Board, leads: Vec<Lead>) -> Vec<JointReserve> {
+    let joint: Vec<JointReserve> = []
+    let pools: Vec<Vec<u64>> = []
+    for lead in leads {
+        let row = JointReserve { lead: lead.name.clone(), status: lead.status.clone(),
+            target: lead.target, shortfall: if lead.status == "held" { 0 } else { lead.target } }
+        pools.push(joint_candidates(b, lead, mut row.blockers))
+        joint.push(row)
+    }
+
+    // Recount after each pick. Query order breaks lead ties, journal order task ties.
+    loop {
+        let pick = pools.len()
+        for i in 0..pools.len() {
+            if joint[i].shortfall == 0 || pools[i].is_empty() { continue }
+            if pick == pools.len() || pools[i].len() < pools[pick].len() { pick = i }
+        }
+        if pick == pools.len() { break }
+        let chosen = pools[pick][0]
+        let task = b.tasks[chosen]
+        joint[pick].selected.push(task.id.clone())
+        joint[pick].shortfall -= 1
+        for i in 0..pools.len() {
+            if joint[i].shortfall == 0 { continue }
+            let remaining: Vec<u64> = []
+            for index in pools[i] {
+                if index == chosen && i == pick { continue }
+                let other = b.tasks[index]
+                let reason = reserve_conflict(other, task)
+                if reason.is_empty() { remaining.push(index) }
+                else {
+                    joint[i].blockers.push(Attention { id: other.id.clone(), reason: "$reason for lead ${leads[pick].name}" })
+                }
+            }
+            pools[i] = move remaining
+        }
+    }
+    for row in mut joint {
+        row.next = if row.status == "held" { "clear lead hold" }
+            else if row.shortfall == 0 { "target met" }
+            else if row.blockers.is_empty() { "supply more candidates" }
+            else { "review blockers or supply disjoint candidates, then replan" }
+    }
+    joint
+}
+
 priv fn reserves(b: Board, leads: Vec<Lead>, rows: Vec<Trial>) -> Reserves {
-    let result = Reserves { revision: b.revision }
+    let result = Reserves { revision: b.revision, joint: joint_reserves(b, leads) }
     for lead in leads {
         let current = lead_reserve(b, lead, rows)
         for prior in result.leads {
             for id in prior.selected {
                 let a = b.tasks[task_index(b, id)]
                 for other in current.selected {
-                    let reason = if id == other { "same task" }
-                        else { planning_conflict(a, b.tasks[task_index(b, other)], "selected") }
+                    let reason = reserve_conflict(a, b.tasks[task_index(b, other)])
                     if !reason.is_empty() {
                         result.competition.push(Competition { lead: prior.lead.clone(), id: id.clone(),
                             other_lead: lead.name.clone(), other_id: other.clone(), reason })

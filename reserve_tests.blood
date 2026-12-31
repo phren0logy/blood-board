@@ -32,6 +32,47 @@ test "reserve independent choices include explicit empty and shared alternatives
     assert r.competition.len() == 2 && r.competition[0].reason.contains("paint/red")
     assert r.competition[1].id == "wax" && r.competition[1].reason == "same task"
     assert r.leads[0].estimate.status == "unknown"
+    assert r.joint.len() == 5 && r.joint[0].selected == ["ink", "wax"]
+    assert r.joint[0].shortfall == 0 && r.joint[0].blockers[0].reason == "lane proposed"
+    assert r.joint[1].shortfall == 2 && r.joint[1].selected.is_empty()
+    assert r.joint[1].blockers[0].reason.contains("wood/bark overlaps wood on working task oak")
+    assert r.joint[1].blockers[1].reason == "waiting for prerequisite oak"
+    assert r.joint[2].shortfall == 1 && r.joint[2].next == "supply more candidates"
+    assert r.joint[3].shortfall == 1 && r.joint[3].selected.is_empty()
+    assert r.joint[3].blockers[0].reason.contains("paint/red overlaps paint on selected task ink for lead a")
+    assert r.joint[3].blockers[1].reason == "same task for lead a"
+    assert r.joint[4].shortfall == 0 && r.joint[4].next == "clear lead hold"
+}
+
+test "reserve joint selection protects scarce choices and reconsiders alternatives on reopen" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let root = dir.join("loom")?
+        provide { std.sys.Stdio.Capture } {
+            assert run_cli([root.clone(), "add", "wide", "Cloth", "weave"])? == 0
+            assert run_cli([root.clone(), "add", "hem", "Edge", "weave/hem"])? == 0
+            assert run_cli([root.clone(), "add", "dye", "Tint", "weave/dye"])? == 0
+            assert run_cli([root.clone(), "add", "pin", "Pin", "kit"])? == 0
+            let before = load_board(root)?
+            let args: Vec<str> = [root.clone(), "reserve",
+                "--lead", "rest", "1", "held", "--only", "pin",
+                "--lead", "swift", "1", "available", "--only", "pin", "--only", "dye", "--only", "wide", "--only", "hem",
+                "--lead", "wren", "1", "available", "--only", "hem", "--only", "hem"]
+            std.sys.Stdio.Capture.clear_stdout()
+            assert run_cli(args)? == 0
+            let first = std.sys.Stdio.Capture.stdout_text()?
+            let r = std.json.decode<Reserves>(first)?
+            assert r.revision == before.revision && r.leads[1].selected == ["wide", "pin"]
+            assert r.joint[0].selected.is_empty() && r.joint[0].status == "held"
+            assert r.joint[1].lead == "swift" && r.joint[1].selected == ["dye"]
+            assert r.joint[2].lead == "wren" && r.joint[2].selected == ["hem"]
+            assert r.joint[1].shortfall == 0 && r.joint[2].shortfall == 0
+            std.sys.Stdio.Capture.clear_stdout()
+            assert run_cli(args)? == 0 && std.sys.Stdio.Capture.stdout_text()? == first
+            assert load_board(root)? == before
+        }
+    }
 }
 
 test "reserve requires explicit lists and unique valid leads" {
