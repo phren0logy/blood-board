@@ -5,6 +5,10 @@ is the only writer. Agents can request work or report results through
 that coordinator. Session IDs distinguish assignments and are not
 passwords. Anyone with write access to the folder can change its files.
 
+Start with the [parallel agent exercise](PARALLEL.md). The normal operator
+is an agent coordinating several writers. A person can check progress
+without approving routine transitions.
+
 ## A short day on the board
 
 1. Add a task with an ID, title and scope. It appears in Ready.
