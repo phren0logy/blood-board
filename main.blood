@@ -5,7 +5,9 @@ Usage: bboard DIRECTORY ACTION [ARGUMENTS]
 
   ready                     JSON tasks available to claim
   next --limit N            Up to N disjoint ready tasks, oldest first (N > 0)
-  plan --limit N            Advisory JSON batch with slash overlap checks
+  plan --limit N [--only ID]...
+                            Advisory JSON batch with slash overlap checks
+                            Repeat --only to restrict candidates in creation order
   summary                   JSON counts, task IDs and reasons by status
   history [--search TERM] [--page N]
                             Completed tasks newest first, 25 per page
@@ -155,13 +157,30 @@ priv fn run_cli(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys
     }
     if args.len() >= 2 && (args[1] == "next" || args[1] == "plan") {
         let usage = "Run bboard DIRECTORY ${args[1]} --limit N with a positive decimal integer."
-        if args.len() != 4 || args[0].is_empty() || args[2] != "--limit" || args[3].starts_with("+") {
+        if args.len() < 4 || args[0].is_empty() || args[2] != "--limit" || args[3].starts_with("+") ||
+            (args[1] == "next" && args.len() != 4) {
             return reject("Invalid ${args[1]} arguments", usage)
         }
         let limit = std.num.parse_u64(args[3]) ?? 0
         if limit == 0 { return reject("Invalid limit", usage) }
+        let only: Vec<str> = []
+        let i: u64 = 4
+        while i < args.len() {
+            if args[i] != "--only" || i + 1 == args.len() || !valid_token(args[i + 1]) {
+                return reject("Expected --only followed by a valid task ID", "Use plan --limit N [--only ID]... with 1-64 ASCII letters, digits, dots, underscores or hyphens per ID.")
+            }
+            only.push(args[i + 1].clone())
+            i += 2
+        }
         let board = load_board(args[0])?
-        if args[1] == "plan" { return output(std.json.encode(plan_batch(board, limit)))? }
+        if args[1] == "plan" {
+            for id in only {
+                if task_index(board, id) == board.tasks.len() {
+                    return reject("Unknown task ID for --only: $id", "Check the task IDs before planning.")
+                }
+            }
+            return output(std.json.encode(plan_candidates(board, limit, only)))?
+        }
         return output(std.json.encode(next_tasks(board, limit)))?
     }
     let completed: Vec<u64> = []
@@ -484,6 +503,33 @@ test "revision claim rejects stale plans after unrelated writes and replays ordi
             assert load_board(root)?.revision == 4
             assert run_cli([root.clone(), "claim", "tail", "bee"])? == 0
             assert load_board(root)?.revision == 5
+        }
+    }
+}
+
+test "plan only validates every ID and reads a reopened board without changes" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let root = dir.join("paper")?
+        provide { std.sys.Stdio.Capture } {
+            assert run_cli([root.clone(), "add", "wide", "Paint", "paint"])? == 0
+            assert run_cli([root.clone(), "add", "red", "Mix", "paint/red"])? == 0
+            assert run_cli([root.clone(), "add", "blue", "Stir", "paint/blue"])? == 0
+            let before = load_board(root)?
+            std.sys.Stdio.Capture.clear_stdout()
+            assert run_cli([root.clone(), "plan", "--limit", "2", "--only", "blue", "--only", "red", "--only", "blue"])? == 0
+            let batch = std.json.decode<Batch>(std.sys.Stdio.Capture.stdout_text()?)?
+            assert batch.selected == ["red", "blue"] && batch.skipped.is_empty()
+            assert batch.revision == before.revision
+            std.sys.Stdio.Capture.clear_stdout()
+            assert run_cli([root.clone(), "plan", "--limit", "1", "--only"])? == 1
+            assert run_cli([root.clone(), "plan", "--limit", "1", "--only", "bad/id"])? == 1
+            assert run_cli([root.clone(), "plan", "--limit", "1", "--only", "red", "--only", "absent"])? == 1
+            assert std.sys.Stdio.Capture.stderr_text()?.contains("Unknown task ID for --only: absent")
+            assert run_cli([root.clone(), "next", "--limit", "1", "--only", "red"])? == 1
+            assert std.sys.Stdio.Capture.stdout_text()?.is_empty()
+            assert load_board(root)? == before
         }
     }
 }

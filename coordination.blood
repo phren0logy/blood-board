@@ -125,7 +125,7 @@ priv struct Readiness {
 
 priv fn readiness(board: Board) -> Readiness {
     let report = Readiness {}
-    let batch = scan_plan(board, board.tasks.len(), mut report)
+    let batch = scan_plan(board, board.tasks.len(), [], mut report)
     report.compatible = batch.selected.len()
     report.alert = match report.compatible {
         0 => "No compatible choices in this plan."
@@ -161,16 +161,21 @@ priv fn planning_reason(board: Board, task: Task, selected: Vec<u64>, mut report
 }
 
 priv fn plan_batch(board: Board, limit: u64) -> Batch {
-    let report = Readiness {}
-    scan_plan(board, limit, mut report)
+    plan_candidates(board, limit, [])
 }
 
-priv fn scan_plan(board: Board, limit: u64, mut report: Readiness) -> Batch {
+priv fn plan_candidates(board: Board, limit: u64, only: Vec<str>) -> Batch {
+    let report = Readiness {}
+    scan_plan(board, limit, only, mut report)
+}
+
+priv fn scan_plan(board: Board, limit: u64, only: Vec<str>, mut report: Readiness) -> Batch {
     let batch = Batch { revision: board.revision }
     let selected: Vec<u64> = []
     for i in 0..board.tasks.len() {
         if selected.len() == limit { break }
         let task = board.tasks[i]
+        if !only.is_empty() && !only.contains(task.id) { continue }
         let reason = wait_reason(board, task)
         report.reasons.push(reason.clone())
         if task.lane != "ready" { continue }

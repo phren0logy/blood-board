@@ -78,6 +78,10 @@ namespace remains `board`. Existing folders need no migration.
   same `contract:ink` label for shared interfaces. Labels starting with
   `contract:` match exactly, even with slashes. The query takes no lock
   and saves nothing.
+  To plan from a shortlist, run `bboard DIRECTORY plan --limit 2 --only B --only A`.
+  Only listed tasks can be selected or skipped. Creation order still wins,
+  repeated IDs count once, and unknown IDs fail the query. Held scopes
+  and prerequisites still count across the whole board.
   To check a minimum of N, run `plan --limit N` and compare the length of
   `selected` with N. For example, three IDs from `plan --limit 3` meet a
   three-worker target. Fewer IDs mean this greedy plan fell short. Its

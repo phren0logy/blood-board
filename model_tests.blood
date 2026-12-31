@@ -267,3 +267,29 @@ test "revision claim checks held scopes in both directions through review" {
     b = accepted(b, request("done", "held", "owl", 1, "printed"))
     assert decide_live(b, request("claim", "parent", "fox", 0, ""), .Some(b.revision)) is .Applied(_)
 }
+
+test "candidate plan filters proposals but checks the whole board" {
+    let b = Board { revision: 0, tasks: [] }
+    b = accepted(b, add_task("wide", "paint"))
+    b = accepted(b, add_task("prep", "paper"))
+    b = accepted(b, add_task("red", "paint/red"))
+    b = accepted(b, planned("blue", ["paint/blue"], ["prep"]))
+    b = accepted(b, add_task("tin", "paint/red/tin"))
+    let only: Vec<str> = ["blue", "tin", "red", "blue"]
+    let waiting = plan_candidates(b, 3, only)
+    assert waiting.selected == ["red"]
+    assert waiting.skipped.len() == 2
+    assert waiting.skipped[0].reason == "waiting for prerequisite prep"
+    assert waiting.skipped[1].reason.contains("proposed task red")
+    b = accepted(b, request("claim", "prep", "owl", 0, ""))
+    b = accepted(b, request("submit", "prep", "owl", 1, "draft"))
+    b = accepted(b, request("done", "prep", "owl", 1, "sealed"))
+    assert plan_batch(b, 2).selected == ["wide"]
+    let pair = plan_candidates(b, 2, only)
+    assert pair.selected == ["red", "blue"]
+    assert pair.revision == b.revision && pair.skipped.is_empty()
+    b = accepted(b, request("claim", "wide", "fox", 0, ""))
+    let held = plan_candidates(b, 2, only)
+    assert held.selected.is_empty() && held.skipped.len() == 3
+    for skip in held.skipped { assert skip.reason.contains("working task wide") }
+}
