@@ -1,10 +1,22 @@
 # BloodBoard
 
-One coordinator assigns tasks to parallel coding agents and records what
-landed. Keep the board in a trusted local folder outside your repositories.
-Only the coordinator writes. Agents report their task ID, session, assignment
-number and patch or revision to that coordinator. Keep secrets and private
-conversations out of board files.
+BloodBoard is a local command-line tool for coordinating coding agents.
+Give it a list of tasks, the files each task may change and what needs to
+finish first. It suggests which tasks can run together and records who
+took each one, what they submitted and what made it into the project.
+
+<picture>
+  <source media="(prefers-reduced-motion: reduce)" srcset="docs/media/board.png">
+  <img src="docs/media/board.gif" width="960" alt="One agent adds tea to the menu while another fixes the guide. Adding cake waits until the first menu edit is done.">
+</picture>
+
+[Open the silent GIF (12 seconds)](docs/media/board.gif?raw=true) · [Still image](docs/media/board.png)
+
+One coordinator, human or agent, writes to the board and starts the agents.
+BloodBoard can only spot overlaps in the work you describe. Each agent
+reports its task ID, session, assignment number and patch or revision to
+the coordinator. Keep the board in a trusted local folder outside your
+repositories. Leave secrets and private conversations out of it.
 
 ## Try it
 
