@@ -38,7 +38,7 @@ priv fn view_field(mut out: str, label: str, value: str, html: bool) {
     }
 }
 
-priv fn view_card(mut out: str, task: Task, waiting: str, html: bool) {
+priv fn view_card(mut out: str, task: Task, waiting: str, html: bool, conflict: str = "") {
     let id = view_text(task.id, html)
     let title = view_text(task.title, html)
     let done = task.lane == "done"
@@ -60,7 +60,12 @@ priv fn view_card(mut out: str, task: Task, waiting: str, html: bool) {
     } else if task.lane == "declined" {
         view_field(mut out, "Reason", task.note, html)
     } else if task.session.is_empty() {
-        out.push(if html { "<strong>Unassigned</strong>" } else { "**Unassigned**\n\n" })
+        if html && waiting.is_empty() && task.lane == "ready" {
+            if conflict.is_empty() { out.push("<strong class='pick'>In this plan</strong> · Unassigned") }
+            else { view_field(mut out, "Outside this plan", conflict, true) }
+        } else {
+            out.push(if html { "<strong>Unassigned</strong>" } else { "**Unassigned**\n\n" })
+        }
     } else {
         let owner = view_text(task.session, html)
         let number = task.assignment
@@ -101,12 +106,13 @@ priv fn view_done(mut body: str, board: Board, completed: Vec<u64>) {
     for offset in 0..count {
         if offset == 5 {
             body.push("<details class='archive'><summary>History (${count - 5})</summary>")
-            body.push("<p>Use browser Find (Ctrl+F or Command+F) to search older tasks.</p>")
-            body.push("<label class='expand'><input type='checkbox'> Expand all pages and task details for Find</label>")
+            body.push("<p>Open a page to browse older landings. Use bboard DIRECTORY history --search TERM to search all completions.</p>")
         }
         if offset >= 5 && (offset - 5) % HISTORY_SIZE == 0 {
             let page = (offset - 5) / HISTORY_SIZE + 1
-            body.push("<details name='history'><summary>Page $page</summary>")
+            let last = std.num.min(offset + HISTORY_SIZE, count)
+            let range = if offset + 1 == last { "Completion $last" } else { "${offset + 1}–$last" }
+            body.push("<details name='history'><summary>Page $page · $range</summary>")
         }
         view_card(mut body, board.tasks[completed[count - 1 - offset]], "", true)
         if offset >= 5 && ((offset - 4) % HISTORY_SIZE == 0 || offset + 1 == count) {
@@ -138,8 +144,11 @@ priv fn snapshot_with_extras(board: Board, html: bool, completed: Vec<u64>, acti
         else { body.push("\n$empty\n") }
     }
     let report = Readiness {}
+    let conflicts = Map.new<str, str>()
     if html {
-        report = readiness(board)
+        let batch = scan_plan(board, total, [], mut report)
+        report.compatible = batch.selected.len()
+        for item in batch.skipped { conflicts.insert(item.id.clone(), item.reason.clone()) }
     } else {
         for task in board.tasks { report.reasons.push(wait_reason(board, task)) }
     }
@@ -166,6 +175,10 @@ priv fn snapshot_with_extras(board: Board, html: bool, completed: Vec<u64>, acti
             body.push("\n## $name ($count)\n")
             if lane == "done" && count > 0 { body.push("\n") }
         } else {
+            if lane == "done" && !capabilities.is_empty() {
+                counts.push("<a class='capabilities' href='#capabilities'>Capabilities</a>")
+                body.push(capabilities)
+            }
             counts.push("<a class='$lane' href='#$lane'><strong>$count</strong> $name</a>")
             body.push("<section id='$lane' class='$lane' tabindex='-1'><h2>$name <span>$count</span></h2>")
         }
@@ -181,22 +194,21 @@ priv fn snapshot_with_extras(board: Board, html: bool, completed: Vec<u64>, acti
                         waiting.push(". Integration candidate. Review and land ${std.text.join(reviews, ", ")} before claiming.")
                     }
                 }
-                view_card(mut body, board.tasks[i], waiting, html)
+                let conflict = conflicts.get(board.tasks[i].id) ?? ""
+                view_card(mut body, board.tasks[i], waiting, html, conflict)
             }
         }
         if html { body.push("</section>") }
     }
     if html {
-        if !capabilities.is_empty() {
-            counts.push("<a class='capabilities' href='#capabilities'><strong>Cap</strong> Capabilities</a>")
-        }
         let links = std.text.join(counts, "")
-        out.push("<p>$summary · Compatible choices ${report.compatible} of ${report.ready} ready")
-        if !report.alert.is_empty() { out.push(" · <strong>${report.alert}</strong>") }
-        out.push("</p><p>Of those ready, ${report.occupied} overlap occupied scopes and ${report.conflicting} conflict with earlier plan selections. ")
-        out.push("The oldest-first plan gives a lower bound. Another order may fit more.</p>")
-        out.push("<nav aria-label='Tasks by status'>$links</nav><p>$note</p>$activity</header><main>")
-        out.push(capabilities)
+        out.push("<p class='meta'>$summary</p></div><div class='signal'><p>Oldest-first plan</p>")
+        out.push("<a href='#ready'><strong>${report.compatible} compatible</strong> of ${report.ready} ready</a></div>")
+        out.push("<details><summary>Held overlaps ${report.occupied} · Plan conflicts ${report.conflicting}</summary>")
+        out.push("<p>Ready cards can still overlap. Another order may fit more. Recheck the plan before each claim.</p><p>$note</p></details>")
+        out.push("<nav aria-label='Tasks by status'>$links</nav>")
+        if !activity.is_empty() { out.push("<details><summary>Recorded activity</summary>$activity</details>") }
+        out.push("</header><main>")
     } else {
         let totals = std.text.join(counts, " · ")
         out.push("$summary\n\n**$totals**\n\n$note\n")
@@ -214,35 +226,55 @@ priv fn view_head() -> str {
 <title>BloodBoard</title>
 <style>
 *{box-sizing:border-box}
-body{margin:auto;max-width:112rem;padding:clamp(1rem,3vw,4rem);background:#f6f6f2;color:#202b31;font:1rem/1.5 system-ui,sans-serif}
-header{display:flex;align-items:baseline;justify-content:space-between;flex-wrap:wrap;margin-bottom:2rem}
-h1{font:normal 2.5rem Georgia,serif;letter-spacing:-.04em;margin:0}
-p,small,aside{color:#536069}
-main{display:grid;grid-template-columns:minmax(0,1fr);gap:1.25rem;align-items:start}
-@media(min-width:48rem){main{grid-template-columns:repeat(6,minmax(0,1fr))}section{grid-column:span 2}section.ready,section.waiting,section.proposed,section.declined{grid-column:span 3}section.ready:nth-last-child(2){grid-column:1/-1}}
-aside{grid-column:1/-1;padding:2rem;text-align:center;background:white;border-radius:.6rem}
-.working{--ink:#225b90}.blocked{--ink:#a03925}.review{--ink:#71458a}.done{--ink:#22664c}.capabilities{--ink:#3d5a58}
-h2,summary{margin:0;padding:.7rem 0;border-top:3px solid;font-size:1rem;font-weight:650;color:var(--ink,#536069)}
-nav{width:100%;display:grid;grid-template-columns:repeat(auto-fit,minmax(min(9rem,100%),1fr));gap:.65rem;margin-top:1rem}
-nav a{background:white;color:var(--ink,#394953);border-top:4px solid;border-radius:.5rem;padding:.7rem 1rem;font-weight:600;text-underline-offset:.2em}
-nav strong{display:block;font-size:2rem;line-height:1.2;font-variant-numeric:tabular-nums}
-nav a:hover,nav a:focus-visible,section:target,summary:focus-visible{outline:3px solid var(--ink,#394953);outline-offset:3px}
+:root{color-scheme:dark;--base:#080b1c;--panel:#111a30;--text:#f4f6ff;--muted:#b3c4de;--line:#344561;--mint:#51ffd0;--ink:var(--muted)}
+body{margin:auto;max-width:100rem;padding:clamp(1rem,3vw,3rem);background:var(--base);color:var(--text);font:1rem/1.5 system-ui,sans-serif;overflow-wrap:anywhere}
+.brand,nav{display:flex;align-items:center;flex-wrap:wrap;gap:.5rem 1rem}
+.brand{justify-content:space-between}
+h1,.signal{font-family:"Arial Narrow",system-ui,sans-serif;font-weight:800;letter-spacing:-.035em}
+h1{font-size:1.25rem;text-transform:uppercase;margin:0}
+h1:before{content:"";display:inline-block;width:.32em;height:.92em;background:var(--mint);box-shadow:.46em 0 var(--mint),.92em 0 var(--mint);transform:skew(-20deg);margin:0 1.5em 0 .2em;vertical-align:-.06em}
+p,small,aside,summary{color:var(--muted)}
+p{margin:.45rem 0 0}
+.meta,small,.signal p{font: .875rem/1.5 ui-monospace,monospace}
+.meta{margin:0}
+.signal{position:relative;isolation:isolate;margin-top:1.25rem;padding:1.3rem;border:1px solid var(--line);border-radius:.6rem;background:linear-gradient(100deg,#102c37,#0c162b);overflow:hidden}
+.signal:after{content:"";position:absolute;z-index:-1;right:5%;top:50%;transform:translateY(-50%);width:16rem;aspect-ratio:1;border-radius:50%;background:radial-gradient(circle,var(--mint) 2%,transparent 2.5%),repeating-radial-gradient(circle,transparent 0 1.4rem,#51ffd04d 1.42rem 1.48rem),conic-gradient(transparent 20deg,#51ffd04d 65deg,var(--mint) 66deg,transparent 67deg)}
+.signal p{margin:0;text-transform:uppercase;letter-spacing:.13em}
+.signal a{font-size:clamp(1.1rem,3vw,2rem);color:var(--text);text-decoration:none}
+.signal strong{color:var(--mint);font-size:1.35em}
+.signal a:hover{text-decoration:underline}
+nav{gap:.5rem;margin:.6rem 0 1rem}
+nav a{display:flex;align-items:center;gap:.5rem;min-height:2.75rem;background:var(--panel);color:var(--ink);border:1px solid var(--line);border-radius:.4rem;padding:.4rem .75rem;font-size:.93rem;font-weight:600;text-decoration:none}
+nav strong,h2 span{font:700 1rem ui-monospace,monospace}
+a:hover,:focus-visible,section:target{outline:3px solid currentColor;outline-offset:3px}
+main{display:grid;grid-template-columns:minmax(0,1fr);gap:1.4rem;align-items:start}
 section{scroll-margin-top:1rem}
-section.done,section.capabilities{grid-column:1/-1}
-details{overflow-wrap:anywhere;border-bottom:1px solid #dedfdb;padding:.5rem 0}
-summary{cursor:pointer;border:0;padding:.2rem 0;font-size:.9rem}
-.archive>summary{font-size:1.1rem}
-.archive details{padding-left:1rem}
-.expand{display:block;margin:.75rem 0}
-@supports not selector(details::details-content){.expand{visibility:hidden;height:0;margin:0}}
-.archive:has(input:checked) details::details-content{content-visibility:visible;display:block}
-span{float:right;font-variant-numeric:tabular-nums}
-article{overflow-wrap:anywhere;background:white;border:1px solid #dedfdb;border-radius:.6rem;padding:1rem;margin-bottom:.8rem;font-size:.9rem;break-inside:avoid}
-small{font: .8rem ui-monospace,monospace}
-h3{margin:.3rem 0 .85rem;font-size:1.08rem;line-height:1.35;letter-spacing:-.015em}
-p{margin:.6rem 0 0}
-p span{float:none;font-weight:600;margin-right:.25rem}
+.working{--ink:#72b8ff}.blocked{--ink:#ff85a2}.review{--ink:#c4a5ff}.ready,.capabilities{--ink:var(--mint)}.waiting{--ink:#ffd166}
+h2{margin:0;padding:.7rem 0;border-top:2px solid;font-size:1rem;color:var(--ink)}
+h2 span{float:right}
+article,aside{background:var(--panel);border:1px solid var(--line);border-radius:.5rem;padding:1rem;margin-bottom:.75rem;break-inside:avoid}
+h3{margin:.2rem 0 .6rem;font-size:1.125rem;line-height:1.3}
+p span{font-weight:600;margin-right:.25rem;color:var(--text)}
+.pick,.blocked article p:first-of-type,.blocked article p:first-of-type span{color:var(--ink)}
 bdi{white-space:pre-wrap}
-.blocked article p:first-of-type{color:var(--ink)}
-</style></head><body><header><h1>BloodBoard</h1>"#
+details{border-bottom:1px solid var(--line);padding:.25rem 0}
+summary{cursor:pointer;padding:.55rem 0;font-size:.94rem}
+summary:hover,details[open]>summary{color:var(--text)}
+.archive>summary{font-weight:700}
+.archive details{padding-left:.8rem}
+@media(min-width:56rem){
+main{grid-template-columns:repeat(6,minmax(0,1fr))}
+section{grid-column:span 2}
+section.ready,section.waiting,section.proposed,section.declined{grid-column:span 3}
+section.ready:not(:has(+.waiting)),section.proposed:not(:has(+.declined)),section.declined:not(.proposed + .declined),section.done,section.capabilities,aside{grid-column:1/-1}
+}
+@media(max-width:55.99rem){
+.signal{padding:.8rem;margin-top:.75rem}
+.signal:after{right:-5rem;opacity:.24}
+nav a{padding:.35rem .55rem;font-size:.875rem}
+section:has(>h2:only-child):not(:target){display:flow-root;margin-bottom:-1rem}
+h2:only-child{padding:.25rem 0;font-size:.9rem}
+}
+@media(forced-colors:active){.signal:after,h1:before{content:none}nav a,.signal a{text-decoration:underline}}
+</style></head><body><header><div class="brand"><h1>BloodBoard</h1>"#
 }

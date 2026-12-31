@@ -192,7 +192,7 @@ test "compatible choices warn when many ready cards share one scope" {
     assert report.counts.conflicting == 63 && report.counts.occupied == 0
     assert report.alert.contains("Only one")
     let page = render_html(b)
-    assert page.contains("Compatible choices 1 of 64 ready") && page.contains(report.alert)
+    assert page.contains("1 compatible</strong> of 64 ready") && page.contains("Plan conflicts 63")
     assert plan_batch(b, 3).selected == ["fold-0"]
 }
 
@@ -210,11 +210,37 @@ test "compatible choices separate occupied scopes from dependencies and proposal
     assert report.waiting[1].reason == "scope already held by task fold"
     assert report.alert.contains("No compatible")
     let page = render_html(b)
-    assert page.contains("Compatible choices 0 of 1 ready") && page.contains(report.alert)
+    assert page.contains("0 compatible</strong> of 1 ready") && page.contains("Held overlaps 1")
     b.tasks.push(Task { scope: "ink", ..view_example("ink", "ready") })
     b.tasks.push(Task { scope: "glue", ..view_example("glue", "ready") })
     let more = coordinator_summary(b)
     assert more.counts.compatible == 2 && more.alert.is_empty()
-    assert !render_html(b).contains(report.alert)
+    assert render_html(b).contains("2 compatible</strong> of 3 ready")
     assert plan_batch(b, 2).selected == ["ink", "glue"]
+}
+
+test "Sonar leads with compatible work and keeps context below the queue" {
+    let board = Board { revision: 9, tasks: [
+        view_example("reef", "working")
+        Task { session: "", assignment: 0, scope: "paper/blue", ..view_example("blue", "ready") }
+        Task { session: "", assignment: 0, scope: "ink", ..view_example("gold", "ready") }
+    ] }
+    let page = snapshot_with_extras(board, true, [], "", "<section id='capabilities'></section>")
+    assert page.contains("1 compatible") && page.contains("2 ready")
+    assert page.contains("In this plan") && page.contains("overlaps paper")
+    assert page.find("id='ready'")? < page.find("id='capabilities'")?
+    assert page.find("href='#capabilities'")? < page.find("id='capabilities'")?
+    assert page.contains("default-src 'none'") && !page.contains("<script")
+}
+
+test "Sonar history uses native pages with bounded completion ranges" {
+    let board = Board { revision: 124, tasks: [] }
+    let completed: Vec<u64> = []
+    for i in 0..31 {
+        board.tasks.push(view_example("shell-$i", "done"))
+        completed.push(i)
+    }
+    let page = view_snapshot(board, true, completed)
+    assert page.contains("Page 1 · 6–30") && page.contains("Page 2 · Completion 31")
+    assert !page.contains("::details-content") && !page.contains("checkbox")
 }
