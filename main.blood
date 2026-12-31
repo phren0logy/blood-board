@@ -29,7 +29,8 @@ Usage: bboard DIRECTORY ACTION [ARGUMENTS]
   enable-activity           Start optional local activity capture
   observe ALIAS ID PHASE    Append an observation without changing the board
   activity [--since UTC] [--until UTC]
-                            Observed phases and handoffs. Without phases, work time is unknown.
+                            Handoffs and open counts by observed agent and job phase.
+                            Open phases prove neither liveness nor CPU use. Without closed agent phases, work time is unknown.
                             UTC seconds YYYY-MM-DDTHH:MM:SSZ, either order
   trial-start ID SESSION N utc=UTC component=C kind=K pred=1|2|3 size=S|M|L
                             arm=A model=M effort=E [risk=R] [why=W]

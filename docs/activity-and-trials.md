@@ -32,6 +32,11 @@ information, without any agent loop or timer.
   excluded from durations; malformed or backwards rows are skipped and counted.
   Disabled, empty or unavailable logs report a distinct status. HTML updates
   totals on the next save, `html` call or `enable-view` refresh.
+* `open_agent_phases` and `open_job_phases` count the last unclosed phase per
+  alias on each timeline in the window. Counts include explicit `unknown`
+  phases and sum to `open_intervals`. Job keys omit `job-`. An open phase
+  may be stale and says nothing about liveness or CPU use. Check `status`
+  before interpreting empty maps.
 * `agent_observations` counts agent phase starts, including waits and idle.
   `closed_agent_intervals` counts those with an observed end. With no closed
   phases, zero `working_seconds` leaves work time unknown. Jobs and automatic

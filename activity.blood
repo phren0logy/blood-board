@@ -20,6 +20,8 @@ priv struct Activity {
     pub wait_seconds: Map<str, u64> = Map.new()
     pub job_seconds: Map<str, u64> = Map.new()
     pub open_intervals: u64 = 0
+    pub open_agent_phases: Map<str, u64> = Map.new()
+    pub open_job_phases: Map<str, u64> = Map.new()
     pub closed_tasks: u64 = 0
     pub matched_landings: u64 = 0
     pub submission_to_landing_seconds: u64 = 0
@@ -228,6 +230,13 @@ priv fn summarize_with(text: str, window: ActivityWindow, visit: (str, str, u64)
         if base != "end" { pending.insert(key.clone(), Observation { at, phase: base.clone() }) }
     }
     report.open_intervals = pending.len()
+    pending.for_each { key, observation =>
+        if key.starts_with("job:") {
+            add_total(mut report.open_job_phases, observation.phase, 1)
+        } else {
+            add_total(mut report.open_agent_phases, observation.phase, 1)
+        }
+    }
     let n = durations.len()
     if n > 0 {
         durations.sort()
@@ -301,14 +310,14 @@ priv fn observe(root: str, event: ActivityEvent) -> bool
     true
 }
 
-priv fn phase_summary(label: str, totals: Map<str, u64>) -> str {
+priv fn phase_summary(label: str, totals: Map<str, u64>, unit: str) -> str {
     if totals.len() == 0 { return "" }
     let parts: Vec<str> = []
     let phases = totals.keys_view().to_vec()
     phases.sort()
     for phase in phases {
-        let seconds = totals.get(phase) ?? 0
-        parts.push("$phase ${seconds}s")
+        let total = totals.get(phase) ?? 0
+        parts.push("$phase $total$unit")
     }
     "<br>$label · ${std.text.join(parts, ", ")}"
 }
@@ -327,9 +336,11 @@ priv fn activity_html(r: Activity) -> str {
     }
     out.push(" · ${r.closed_tasks} closed")
     out.push(" · ${r.open_intervals} open intervals · ${r.skipped_rows} skipped")
-    out.push(phase_summary("Agents", r.agent_seconds))
-    out.push(phase_summary("Waiting", r.wait_seconds))
-    out.push(phase_summary("Jobs", r.job_seconds))
+    out.push(phase_summary("Open agent phases", r.open_agent_phases, ""))
+    out.push(phase_summary("Open job phases", r.open_job_phases, ""))
+    out.push(phase_summary("Agents", r.agent_seconds, "s"))
+    out.push(phase_summary("Waiting", r.wait_seconds, "s"))
+    out.push(phase_summary("Jobs", r.job_seconds, "s"))
     out.push("<br>Submission to landing · ${r.matched_landings} matched · ${r.missing_landings} missing")
     if r.median_seconds is .Some(median) && r.p90_seconds is .Some(p90) {
         out.push(" · total ${r.submission_to_landing_seconds}s · median ${median}s · p90 ${p90}s")
