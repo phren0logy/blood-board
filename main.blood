@@ -6,12 +6,14 @@ Usage: bboard DIRECTORY ACTION [ARGUMENTS]
   ready                     JSON tasks available to claim
   next --limit N            Up to N disjoint ready tasks, oldest first (N > 0)
   summary                   JSON counts, task IDs and reasons by status
+  history [--search TERM] [--page N]
+                            Completed tasks newest first, 25 per page
   active                    Unfinished JSON tasks with private handoffs
   list                      Human summary of unfinished tasks
   show ID                   JSON task, including completed work
   json                      Full board with revision
   html | markdown           Write a snapshot to stdout
-  enable-view               Create or refresh board.html and update it on saves
+  enable-view               Create or refresh bboard.html and update it on saves
 
   add ID TITLE SCOPE [--scope LABEL]... [--after ID]...
   claim ID SESSION
@@ -126,20 +128,28 @@ priv fn run_cli(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails 
         if limit == 0 { return reject("Invalid limit", usage) }
         return output(std.json.encode(next_tasks(load_board(args[0])?, limit)))?
     }
+    let completed: Vec<u64> = []
+    if args.len() >= 2 && args[1] == "history" {
+        let .Some(query) = history_query(args) else {
+            return reject("Invalid history arguments", "Run bboard DIRECTORY history [--search TERM] [--page N] with a positive page number.")
+        }
+        let board = replay(args[0], mut completed)?
+        return output(std.json.encode(history_page(board, completed, query)))?
+    }
     let .Some(cmd) = parse_command(args) else {
         return reject("Invalid command, arguments or assignment number", "Run bboard --help for usage. N must be an unsigned integer.")
     }
     let root = args[0].clone()
-    let b = load_board(root)?
+    let b = replay(root, mut completed)?
     match cmd.action {
         "summary" => output(std.json.encode(coordinator_summary(b)))?
         "list" => output(list_tasks(b))?
         "show" => show_task(b, cmd.id)?
         "json" => output(std.json.encode(b))?
-        "html" => output(render_html(b))?
+        "html" => output(journal_html(b, completed))?
         "enable-view" => {
-            enable_view(root, b)?
-            output("{\"view\":\"board.html\",\"revision\":${b.revision}}")?
+            enable_view(root, b, completed)?
+            output("{\"view\":\"$VIEW_FILE\",\"revision\":${b.revision}}")?
         }
         "markdown" => output(render_markdown(b))?
         "active" => output(std.json.encode(b.tasks.filter { t => t.lane != "done" }))?
@@ -151,9 +161,10 @@ priv fn run_cli(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails 
                     if !save_board(root, b, cmd, after)? {
                         return reject("Board changed before save", "Reload with bboard DIRECTORY json and reconcile the change before continuing.")
                     }
-                    refresh_view(root, after) catch {
+                    if cmd.action == "done" { completed.push(task_index(after, cmd.id)) }
+                    refresh_view(root, after, completed) catch {
                         std.sys.IoError { .. } => std.sys.Stdio.eprintln(std.json.encode(ViewWarning {
-                            warning: "Saved revision ${after.revision}. board.html may be stale.",
+                            warning: "Saved revision ${after.revision}. $VIEW_FILE may be stale.",
                             next: "Do not repeat the change. Check access and run bboard DIRECTORY enable-view.",
                         }))
                     }
@@ -230,17 +241,22 @@ test "snapshot activation and successful changes follow journal replay" {
         let dir = std.r#test.TempDir.new()?
         defer dir.close_quiet()
         let root = dir.join("new")?
-        let page = dir.join("new/board.html")?
+        let page = dir.join("new/bboard.html")?
+        let legacy = dir.join("new/board.html")?
         provide { std.sys.Stdio.Capture } {
             assert run_cli([root.clone(), "add", "kite", "Fold <paper>", "craft"])? == 0
             assert !std.sys.Fs.exists(page)?
             assert run_cli([root.clone(), "enable-view", "elsewhere"])? == 1
             assert !std.sys.Fs.exists(page)?
+            std.sys.write_text(legacy, "previous view")?
+            std.sys.Stdio.Capture.clear_stdout()
             assert run_cli([root.clone(), "enable-view"])? == 0
+            assert std.sys.Stdio.Capture.stdout_text()? == "{\"view\":\"bboard.html\",\"revision\":1}\n"
             assert std.sys.Fs.read_text(page)? == "${render_html(load_board(root)?)}\n"
             assert run_cli([root.clone(), "claim", "kite", "owl"])? == 0
             let saved = load_board(root)?
             assert saved.revision == 2
+            assert std.sys.Fs.read_text(legacy)? == "previous view"
             assert std.sys.Fs.read_text(page)? == "${render_html(saved)}\n"
             std.sys.write_text(page, "stale")?
             assert run_cli([root.clone(), "claim", "kite", "fox"])? == 1
@@ -258,7 +274,7 @@ test "snapshot failure preserves successful JSON and a single decision" {
         let dir = std.r#test.TempDir.new()?
         defer dir.close_quiet()
         let root = dir.join("new")?
-        let page = dir.join("new/board.html")?
+        let page = dir.join("new/bboard.html")?
         provide { std.sys.Stdio.Capture } {
             assert run_cli([root.clone(), "enable-view"])? == 0
             assert std.sys.Fs.read_text(page)? == "${render_html(load_board(root)?)}\n"
@@ -270,6 +286,7 @@ test "snapshot failure preserves successful JSON and a single decision" {
             assert saved.revision == 1
             assert std.sys.Stdio.Capture.stdout_text()? == "${std.json.encode(saved.tasks[0])}\n"
             assert std.sys.Stdio.Capture.stderr_text()?.contains("Do not repeat")
+            assert std.sys.Stdio.Capture.stderr_text()?.contains("bboard.html may be stale")
         }
     }
 }

@@ -95,12 +95,24 @@ can alter the files. Keep secrets and private conversations out of the board.
 ## Automatic HTML view
 
 Run `./bboard "$root" enable-view` once to create or replace
-`$root/board.html` at the current revision and leave an empty
+`$root/bboard.html` at the current revision and leave an empty
 `.board-view` marker in the folder. This works on a new folder too.
 The command prints the filename and revision as JSON and adds no decision.
 While the marker exists, every successful CLI change atomically replaces
 that page using the same renderer as `html`. The destination is fixed.
 Remove the marker to stop updates. The last page remains until you remove it.
+Existing markers still work. Older `board.html` files stay untouched.
+
+Select a status count to jump to its section. In progress means a session
+has claimed the task. The board does not monitor live agent activity.
+Done shows the five most recent completions first, ordered by the journal
+revision that recorded each landing. Expand **History** for older tasks,
+25 per numbered page. Opening a page closes the previous one in browsers
+that support grouped disclosures. Expand any task for its details.
+
+Use browser Find (Ctrl+F or Command+F). All pages are in the file. If Find
+skips closed sections, open History and select **Expand all** where supported,
+or use the CLI search below.
 
 Open the file locally and reload the browser tab to see changes. There is
 no background process. Reads and refused commands leave the page alone.
@@ -110,10 +122,24 @@ with `./bboard "$root" json` if unsure. The journal is authoritative.
 
 If a refresh fails after a save, the change still exits successfully and
 prints the saved task as JSON. A JSON warning goes to stderr. **Do not
-repeat the change.** Check folder access and make sure `board.html` can
+repeat the change.** Check folder access and make sure `bboard.html` can
 be replaced, then rerun `./bboard "$root" enable-view` to refresh manually.
 For a one-time snapshot without enabling updates, use `html` or `markdown`
 as shown above.
+
+## Completed work for agents
+
+```sh
+./bboard "$root" history
+./bboard "$root" history --search paper --page 2
+```
+
+History returns JSON with `page`, `count` on this page, `total` matches and
+`tasks` newest first. Page 1 starts with the latest completion, including
+the five shown above History in HTML. Each page holds up to 25 tasks.
+Pages beyond the last return an empty list. Search matches a literal
+substring of the ID, title, scope or landing, ignoring ASCII letter case
+before pagination. Results omit handoffs and blank any matching submission.
 
 ## Journal recovery
 

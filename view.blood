@@ -2,11 +2,16 @@ namespace board
 
 /// A self-contained snapshot. Only fixed lane names enter markup attributes.
 pub fn render_html(board: Board) -> str {
-    view_snapshot(board, true)
+    view_snapshot(board, true, [])
+}
+
+priv fn journal_html(board: Board, completed: Vec<u64>) -> str {
+    if completed.is_empty() { return render_html(board) }
+    view_snapshot(board, true, completed)
 }
 
 pub fn render_markdown(board: Board) -> str {
-    view_snapshot(board, false)
+    view_snapshot(board, false, [])
 }
 
 // Keep task data in text nodes only. std.text.replace also lets the Markdown
@@ -35,7 +40,7 @@ priv fn view_card(mut out: str, task: Task, waiting: str, html: bool) {
     let id = view_text(task.id, html)
     let title = view_text(task.title, html)
     let done = task.lane == "done"
-    // Board has no completion order. Keep every landing above its disclosure.
+    // Keep every landing above its disclosure.
     if done {
         let landing = view_text(task.landing, html)
         if html {
@@ -83,10 +88,31 @@ priv fn view_card(mut out: str, task: Task, waiting: str, html: bool) {
 }
 
 
-priv fn view_snapshot(board: Board, html: bool) -> str {
+priv fn view_done(mut body: str, board: Board, completed: Vec<u64>) {
+    let count = completed.len()
+    for offset in 0..count {
+        if offset == 5 {
+            body.push("<details class='archive'><summary>History (${count - 5})</summary>")
+            body.push("<p>Use browser Find (Ctrl+F or Command+F) to search older tasks.</p>")
+            body.push("<label class='expand'><input type='checkbox'> Expand all pages and task details for Find</label>")
+        }
+        if offset >= 5 && (offset - 5) % HISTORY_SIZE == 0 {
+            let page = (offset - 5) / HISTORY_SIZE + 1
+            body.push("<details name='history'><summary>Page $page</summary>")
+        }
+        view_card(mut body, board.tasks[completed[count - 1 - offset]], "", true)
+        if offset >= 5 && ((offset - 4) % HISTORY_SIZE == 0 || offset + 1 == count) {
+            body.push("</details>")
+        }
+    }
+    if count > 5 { body.push("</details>") }
+}
+
+priv fn view_snapshot(board: Board, html: bool, completed: Vec<u64>) -> str {
     let revision = board.revision
     let total = board.tasks.len()
     let summary = "Snapshot · Revision $revision · Tasks $total"
+    let note = "In progress shows claimed tasks. This snapshot does not track live agent activity."
     let out = if html { view_head() } else { "# BloodBoard\n\n" }
     let body = ""
     let counts: Vec<str> = []
@@ -97,11 +123,11 @@ priv fn view_snapshot(board: Board, html: bool) -> str {
     }
     let reasons: Vec<str> = []
     for task in board.tasks { reasons.push(wait_reason(board, task)) }
-    for lane in ["blocked", "review", "ready", "working", "waiting", "done"] {
+    for lane in ["working", "blocked", "review", "ready", "waiting", "done"] {
         let name = match lane {
             "ready" => "Ready"
             "waiting" => "Waiting"
-            "working" => "Working"
+            "working" => "In progress"
             "blocked" => "Blocked"
             "review" => "Awaiting review"
             _ => "Done"
@@ -113,19 +139,29 @@ priv fn view_snapshot(board: Board, html: bool) -> str {
         }
         let count = cards.len()
         if lane == "waiting" && count == 0 { continue }
-        counts.push("$name $count")
         if !html {
+            counts.push("$name $count")
             body.push("\n## $name ($count)\n")
             if lane == "done" && count > 0 { body.push("\n") }
         } else {
-            body.push("<section class='$lane'><h2>$name <span>$count</span></h2>")
+            counts.push("<a class='$lane' href='#$lane'><strong>$count</strong> $name</a>")
+            body.push("<section id='$lane' class='$lane' tabindex='-1'><h2>$name <span>$count</span></h2>")
         }
-        for i in cards { view_card(mut body, board.tasks[i], reasons[i], html) }
+        // A bare Board has no chronology. Only journal-backed views rank completions.
+        if html && lane == "done" && !completed.is_empty() {
+            view_done(mut body, board, completed)
+        } else {
+            for i in cards { view_card(mut body, board.tasks[i], reasons[i], html) }
+        }
         if html { body.push("</section>") }
     }
-    let totals = std.text.join(counts, " · ")
-    if html { out.push("<p>$summary</p><strong>$totals</strong></header><main>") }
-    else { out.push("$summary\n\n**$totals**\n") }
+    if html {
+        let links = std.text.join(counts, "")
+        out.push("<p>$summary</p><nav aria-label='Tasks by status'>$links</nav><p>$note</p></header><main>")
+    } else {
+        let totals = std.text.join(counts, " · ")
+        out.push("$summary\n\n**$totals**\n\n$note\n")
+    }
     out.push(body)
     if html { out.push("</main></body></html>") }
     out
@@ -144,14 +180,23 @@ header{display:flex;align-items:baseline;justify-content:space-between;flex-wrap
 h1{font:normal 2.5rem Georgia,serif;letter-spacing:-.04em;margin:0}
 p,small,aside{color:#536069}
 main{display:grid;grid-template-columns:minmax(0,1fr);gap:1.25rem;align-items:start}
-@media(min-width:48rem){main{grid-template-columns:repeat(6,minmax(0,1fr))}section{grid-column:span 2}.blocked,.review,.ready:nth-last-child(3),.working:nth-last-child(2){grid-column:span 3}}
+@media(min-width:48rem){main{grid-template-columns:repeat(6,minmax(0,1fr))}section{grid-column:span 2}section.ready,section.waiting{grid-column:span 3}section.ready:nth-last-child(2){grid-column:1/-1}}
 aside{grid-column:1/-1;padding:2rem;text-align:center;background:white;border-radius:.6rem}
 .working{--ink:#225b90}.blocked{--ink:#a03925}.review{--ink:#71458a}.done{--ink:#22664c}
 h2,summary{margin:0;padding:.7rem 0;border-top:3px solid;font-size:1rem;font-weight:650;color:var(--ink,#536069)}
-header strong{width:100%;margin-top:.8rem;font-variant-numeric:tabular-nums}
-.done{grid-column:1/-1}
+nav{width:100%;display:grid;grid-template-columns:repeat(auto-fit,minmax(min(9rem,100%),1fr));gap:.65rem;margin-top:1rem}
+nav a{background:white;color:var(--ink,#394953);border-top:4px solid;border-radius:.5rem;padding:.7rem 1rem;font-weight:600;text-underline-offset:.2em}
+nav strong{display:block;font-size:2rem;line-height:1.2;font-variant-numeric:tabular-nums}
+nav a:hover,nav a:focus-visible,section:target,summary:focus-visible{outline:3px solid var(--ink,#394953);outline-offset:3px}
+section{scroll-margin-top:1rem}
+section.done{grid-column:1/-1}
 details{overflow-wrap:anywhere;border-bottom:1px solid #dedfdb;padding:.5rem 0}
 summary{cursor:pointer;border:0;padding:.2rem 0;font-size:.9rem}
+.archive>summary{font-size:1.1rem}
+.archive details{padding-left:1rem}
+.expand{display:block;margin:.75rem 0}
+@supports not selector(details::details-content){.expand{visibility:hidden;height:0;margin:0}}
+.archive:has(input:checked) details::details-content{content-visibility:visible;display:block}
 span{float:right;font-variant-numeric:tabular-nums}
 article{overflow-wrap:anywhere;background:white;border:1px solid #dedfdb;border-radius:.6rem;padding:1rem;margin-bottom:.8rem;font-size:.9rem;break-inside:avoid}
 small{font: .8rem ui-monospace,monospace}

@@ -1,0 +1,73 @@
+namespace board
+
+priv const HISTORY_SIZE: u64 = 25
+
+priv struct HistoryQuery {
+    pub page: u64
+    pub search: str
+}
+
+priv fn history_query(args: Vec<str>) -> Option<HistoryQuery> {
+    if args[0].is_empty() { return .None }
+    let page: u64 = 0
+    let search = ""
+    let i: u64 = 2
+    while i < args.len() {
+        if i + 1 == args.len() { return .None }
+        let value = args[i + 1].clone()
+        if args[i] == "--page" && page == 0 && !value.starts_with("+") {
+            page = std.num.parse_u64(value) ?? 0
+            if page == 0 { return .None }
+        } else if args[i] == "--search" && search.is_empty() && !value.trim_view().is_empty() {
+            search = std.text.ascii_lower_str(value)
+        } else { return .None }
+        i += 2
+    }
+    if page == 0 { page = 1 }
+    .Some(HistoryQuery { page, search })
+}
+
+@derive(std.Json)
+priv struct HistoryEntry {
+    pub id: str
+    pub title: str
+    pub scope: str
+    pub scopes: Vec<str>
+    pub prerequisites: Vec<str>
+    pub session: str
+    pub assignment: u64
+    pub submission: str
+    pub landing: str
+}
+
+@derive(std.Json)
+priv struct HistoryPage {
+    pub page: u64
+    pub count: u64
+    pub total: u64
+    pub tasks: Vec<HistoryEntry>
+}
+
+priv fn history_page(board: Board, completed: Vec<u64>, query: HistoryQuery) -> HistoryPage {
+    let tasks: Vec<HistoryEntry> = []
+    let total: u64 = 0
+    for offset in 0..completed.len() {
+        let i = completed[completed.len() - 1 - offset]
+        let t = board.tasks[i]
+        if !query.search.is_empty() && !std.text.ascii_lower_str(t.id).contains(query.search)
+            && !std.text.ascii_lower_str(t.title).contains(query.search)
+            && !std.text.ascii_lower_str(t.scope).contains(query.search)
+            && !std.text.ascii_lower_str(t.landing).contains(query.search) { continue }
+        let page = total / HISTORY_SIZE + 1
+        total += 1
+        if page != query.page { continue }
+        tasks.push(HistoryEntry {
+            id: t.id.clone(), title: t.title.clone(), scope: t.scope.clone(),
+            scopes: t.scopes.clone(), prerequisites: t.prerequisites.clone(),
+            session: t.session.clone(), assignment: t.assignment,
+            submission: if t.submission == t.handoff { "" } else { t.submission.clone() },
+            landing: t.landing.clone()
+        })
+    }
+    HistoryPage { page: query.page, count: tasks.len(), total, tasks }
+}

@@ -1,0 +1,85 @@
+namespace board
+
+test "history ranks journal completions across automatic refresh and reopen" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let root = dir.join("fresh")?
+        let file = dir.join("fresh/bboard.html")?
+        provide { std.sys.Stdio.Capture } {
+            assert run_cli([root.clone(), "enable-view"])? == 0
+            assert !std.sys.Fs.read_text(file)?.contains("History (")
+            for i in 0..6 {
+                assert run_cli([root.clone(), "add", "fold-$i", "Fold sheet", "paper"])? == 0
+            }
+            let order: Vec<u64> = [3, 1, 5, 0, 4, 2]
+            for i in order {
+                assert run_cli([root.clone(), "claim", "fold-$i", "owl"])? == 0
+                assert run_cli([root.clone(), "handoff", "fold-$i", "owl", "1", "private-draft"])? == 0
+                assert run_cli([root.clone(), "submit", "fold-$i", "owl", "1", "private-draft"])? == 0
+                assert run_cli([root.clone(), "done", "fold-$i", "owl", "1", "seal-$i"])? == 0
+                if i == 4 { assert !std.sys.Fs.read_text(file)?.contains("History (") }
+            }
+            let page = std.sys.Fs.read_text(file)?
+            let previous: u64 = 0
+            for part in ["seal-2", "seal-4", "seal-0", "seal-5", "seal-1", "History (1)", "Page 1", "seal-3"] {
+                let at = page.find(part)?
+                assert previous < at
+                previous = at
+            }
+            assert !page.contains("private-draft")
+            assert load_board(root)?.tasks[0].id == "fold-0"
+            std.sys.Stdio.Capture.clear_stdout()
+            assert run_cli([root.clone(), "html"])? == 0
+            assert std.sys.Stdio.Capture.stdout_text()? == page
+            std.sys.Stdio.Capture.clear_stdout()
+            assert run_cli([root.clone(), "history", "--page", "1", "--search", "SEAL"])? == 0
+            let json = std.sys.Stdio.Capture.stdout_text()?
+            assert json.find("seal-2")? < json.find("seal-4")?
+            assert json.find("seal-1")? < json.find("seal-3")?
+            assert !json.contains("private-draft") && !json.contains("handoff")
+        }
+    }
+}
+
+test "history pages hundreds and searches before slicing" {
+    let board = Board { revision: 804, tasks: [] }
+    let completed: Vec<u64> = []
+    for i in 0..201 {
+        let title = if i % 2 == 0 { "Amber" } else { "Blue" }
+        board.tasks.push(Task { title, landing: "seal-$i", ..view_example("fold-$i", "done") })
+        completed.push(i)
+    }
+    let page = view_snapshot(board, true, completed)
+    assert page.contains("History (196)")
+    assert page.split("<details name='history'>").len() == 9
+    assert page.find("seal-196<")? < page.find("Page 1")?
+    assert page.find("Page 1")? < page.find("seal-195<")?
+    assert page.find("seal-171<")? < page.find("Page 2")?
+    assert page.find("Page 2")? < page.find("seal-170<")?
+    assert page.find("Page 8")? < page.find("seal-0<")?
+    assert !page.contains("<script") && !page.contains("display:none")
+    let first = history_page(board, completed, HistoryQuery { page: 1, search: "" })
+    assert first.total == 201 && first.count == 25
+    assert first.tasks[0].id == "fold-200" && first.tasks[24].id == "fold-176"
+    let last = history_page(board, completed, HistoryQuery { page: 9, search: "" })
+    assert last.count == 1 && last.tasks[0].id == "fold-0"
+    let .Some(query) = history_query(["root", "history", "--search", "AMBER", "--page", "2"]) else { assert false; return }
+    let matches = history_page(board, completed, query)
+    assert matches.total == 101 && matches.count == 25 && matches.tasks[0].id == "fold-150"
+    for term in ["fold-200", "paper", "seal-200"] {
+        let result = history_page(board, completed, HistoryQuery { page: 1, search: term.clone() })
+        assert result.tasks[0].id == "fold-200"
+    }
+    assert history_page(board, completed, HistoryQuery { page: std.u64.MAX, search: "" }).count == 0
+}
+
+test "history refuses invalid or repeated options" {
+    for bad in ["", "0", "+1", "-1", "1x", "18446744073709551616"] {
+        assert history_query(["root", "history", "--page", bad.clone()]) is .None
+    }
+    assert history_query(["root", "history", "--page", "1", "--page", "2"]) is .None
+    assert history_query(["root", "history", "--search", " "]) is .None
+    assert history_query(["root", "history", "--search"]) is .None
+    assert history_query(["root", "history", "--other", "1"]) is .None
+}
