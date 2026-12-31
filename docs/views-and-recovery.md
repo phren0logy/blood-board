@@ -14,6 +14,10 @@ untouched.
   that fit together in the oldest-first plan. Ready alternatives can be claimed
   individually but overlap a selected card. Cards that overlap held scopes
   appear in Waiting. Run `./bboard "$root" plan --limit 1` before claiming.
+* When work is waiting on an unfinished prerequisite, the overview links
+  the first such pair. Follow any card’s Prerequisites or Origin links to
+  inspect related work. An origin records where an idea came from and does
+  not by itself block a claim.
 * Use the status links to jump to each lane or to Capabilities when present.
   In progress means someone claimed the task. The snapshot cannot show
   whether they are still working.

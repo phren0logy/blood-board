@@ -66,7 +66,7 @@ test "proposal promotion preserves eligibility and grants no assignment" {
     b = accepted(b, request("submit", "trim", "jay", 1, "patch-trim"))
     b = accepted(b, request("done", "trim", "jay", 1, "commit-trim"))
     assert b.tasks[4].origin == "kite"
-    assert render_html(b).contains("Origin</span> <bdi>kite</bdi>")
+    assert render_html(b).contains("Origin</span> <a href='#task-1'>kite</a>")
     assert render_markdown(b).contains("Origin kite")
     let page = history_page(b, [4], HistoryQuery { page: 1, search: "" })
     assert page.tasks[0].origin == "kite"

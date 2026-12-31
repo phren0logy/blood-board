@@ -114,9 +114,9 @@ test "snapshots keep scope conflicts waiting until release" {
                 assert !text.contains("scope already held")
             }
         } else {
-            assert page.contains("Ready <span>1</span></h2><article><small>B</small>")
+            assert page.contains("Ready <span>1</span></h2><article id='task-1' tabindex='-1'><small>B</small>")
             assert md.contains("## Ready (1)\n\n### B")
-            assert page.contains("Waiting <span>1</span></h2><article><small>C</small>")
+            assert page.contains("Waiting <span>1</span></h2><article id='task-2' tabindex='-1'><small>C</small>")
             assert md.contains("## Waiting (1)\n\n### C · Fold map\n\n**Unassigned**")
             for text in [page, md] {
                 assert text.contains("scope already held by task A")
@@ -156,7 +156,7 @@ test "supervision puts decisions first and counts only claimable work as ready" 
         assert text.find("proof-7")? < text.find("pack")?
         assert text.contains("waiting for prerequisite ink")
         assert text.contains("Prerequisites")
-        assert text.contains("ink, art")
+        assert text.contains("ink, art") || text.contains(">ink</a>, <a href='#task-1'>art</a>")
         assert !text.contains("hidden-draft")
     }
 }
@@ -249,4 +249,19 @@ test "Sonar history uses native pages with bounded completion ranges" {
     let page = view_snapshot(board, true, completed)
     assert page.contains("Page 1 · 6–30") && page.contains("Page 2 · Completion 31")
     assert !page.contains("::details-content") && !page.contains("checkbox")
+}
+
+test "Sonar links real prerequisites and origins using snapshot positions" {
+    let board = Board { revision: 7, tasks: [
+        view_example("reef", "review")
+        Task { prerequisites: ["reef"], scope: "bay", session: "", ..view_example("chart", "ready") }
+        Task { origin: "chart", ..view_example("echo", "proposed") }
+    ] }
+    let page = render_html(board)
+    assert page.contains("class='route'") && page.contains("class='contours'")
+    assert page.contains("href='#task-0'>reef</a>") && page.contains("id='task-0'")
+    assert page.contains("href='#task-1'>chart</a>") && page.contains("id='task-1'")
+    assert !page.contains("conic-gradient") && !page.contains("border-radius")
+    let unlinked = render_html(Board { revision: 1, tasks: [view_example("reef", "working")] })
+    assert !unlinked.contains("class='route'") && !unlinked.contains("href='#task-")
 }
