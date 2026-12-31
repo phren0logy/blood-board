@@ -473,6 +473,7 @@ test "MCP capabilities page exposes counts without private context" {
         assert replies.len() == 5
         let first = std.json.Cursor.new(replies[0]).field("result")?.field("structuredContent")?
         assert first.field("revision")?.as_u64()? == 3
+        assert first.field("context_revision")?.as_u64()? == 2
         assert first.field("ungrouped_count")?.as_u64()? == 1
         assert first.field("total")?.as_u64()? == 2
         let group = first.field("capabilities")?.index(0)?
@@ -483,6 +484,20 @@ test "MCP capabilities page exposes counts without private context" {
         assert !std.text.join(replies, "").contains("hidden-") && !replies[0].contains("twig")
         assert replies[2].contains("invalid_arguments") && replies[3].contains("invalid_arguments")
         assert replies[4].contains("-32602")
+
+        // Appending context advances context_revision while journal revision stays unchanged.
+        provide { std.sys.Stdio.Capture } {
+            assert run_cli([root.clone(), "context", "pool", "--capability", "folds", "--evidence-level", "real-world",
+                "--limitation", "hidden-limit-2"])? == 0
+        }
+        let refreshed = exchange(root, call_frame("capabilities", r#"{"limit":1}"#))?[0]
+        let updated = std.json.Cursor.new(refreshed).field("result")?.field("structuredContent")?
+        assert updated.field("revision")?.as_u64()? == 3
+        assert updated.field("context_revision")?.as_u64()? == 3
+        assert updated.field("ungrouped_count")?.as_u64()? == 0
+        assert updated.field("capabilities")?.index(0)?.field("evidence_counts")?.field("real_world")?.as_u64()? == 1
+        assert !refreshed.contains("hidden-") && !refreshed.contains("pool")
+
         std.sys.write_text(std.path.join(root, CONTEXT_FILE), "hidden-damage")?
         let damaged = exchange(root, call_frame("capabilities", "{}"))?[0]
         assert damaged.contains("context_unavailable") && !damaged.contains("hidden-damage")

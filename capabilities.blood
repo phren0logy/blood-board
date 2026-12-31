@@ -393,7 +393,7 @@ priv fn parse_context_input(args: Vec<str>) -> ContextInput {
     while i < args.len() {
         let flag = args[i]
         if i + 1 >= args.len() {
-            return .Invalid { error: "Missing value for $flag", next: usage }
+            return .Invalid { error: "Missing value for context option", next: usage }
         }
         let val = args[i + 1]
         match flag {
@@ -402,7 +402,7 @@ priv fn parse_context_input(args: Vec<str>) -> ContextInput {
                     return .Invalid { error: "Repeated context option: --capability", next: "Pass --capability at most once per context command." }
                 }
                 if !valid_token(val) {
-                    return .Invalid { error: "Invalid capability name: $val", next: cap_help }
+                    return .Invalid { error: "Invalid capability name", next: cap_help }
                 }
                 entry.capability = .Some(val.clone())
             }
@@ -412,7 +412,7 @@ priv fn parse_context_input(args: Vec<str>) -> ContextInput {
                 }
                 if !valid_evidence_level(val) {
                     return .Invalid {
-                        error: "Invalid evidence level: $val",
+                        error: "Invalid evidence level",
                         next: "Use one of: design, simulation, local, real-world, unknown (for example: --evidence-level local)."
                     }
                 }
@@ -442,7 +442,7 @@ priv fn parse_context_input(args: Vec<str>) -> ContextInput {
                 }
                 entry.limitation = .Some(val.clone())
             }
-            _ => return .Invalid { error: "Unknown context option: $flag", next: usage }
+            _ => return .Invalid { error: "Unknown context option", next: usage }
         }
         i += 2
     }
@@ -460,7 +460,7 @@ priv fn capabilities_cli(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio
         if args.len() == 4 && args[2] == "--capability" {
             if !valid_token(args[3]) {
                 return reject(
-                    "Invalid capability name: ${args[3]}",
+                    "Invalid capability name",
                     "Use 1-64 ASCII letters, digits, dots, underscores or hyphens without spaces (for example: --capability echo-map)."
                 )
             }
@@ -480,7 +480,7 @@ priv fn capabilities_cli(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio
     let b = replay(root, mut completed)?
     let idx = task_index(b, entry.id)
     if idx == b.tasks.len() {
-        return reject("Unknown task ID: ${entry.id}", "Inspect existing cards with list or show before adding context.")
+        return reject("Unknown task ID", "Inspect existing cards with list or show before adding context.")
     }
     let _ = read_context_state(root)?
     if !append_context(root, entry)? {

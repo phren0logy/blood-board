@@ -52,11 +52,13 @@ returned to `offset` until you reach `total` groups or get an empty page.
 evidence text, references or limitations appear. Use nonprivate capability
 names. Counts alone cannot establish completion.
 
-The returned `revision` covers journal decisions only. Context edits can
-change groups between pages at the same revision. Read again from zero
-after edits. Context entry stays CLI-only because the journal revision
-cannot guard a competing context change. Use small pages and journal
-deltas to keep both result formats short. Journal deltas omit context edits.
+The returned `revision` covers journal decisions and `context_revision` counts
+appended entries in `.board-context.jsonl`. Context edits advance
+`context_revision` without changing `revision`; restart pagination from
+`offset` `0` whenever either `revision` or `context_revision` changes. Context
+entry stays CLI-only because the journal revision cannot guard a competing
+context change. Use small pages and journal deltas to keep both result formats
+short. Journal deltas omit context edits.
 
 Recommendations default to all compatible picks. Planning tools (`board_plan`,
 `board_recommend`, `board_reserve`) never claim work or save holds.

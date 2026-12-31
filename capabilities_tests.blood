@@ -110,19 +110,23 @@ test "capabilities CLI appends context to done cards without touching journal an
             assert html.contains("calm sea &lt;only&gt;") && !html.contains("calm sea <only>")
             assert html.contains("1 cards have no capability context")
 
-            // Invalid context arguments give actionable validation errors with examples.
+            // Invalid context arguments give actionable validation errors without echoing raw input.
             std.sys.Stdio.Capture.clear_stderr()
             assert run_cli([root.clone(), "context", "lamp", "--capability", "Echo Mapping"])? == 1
             let cap_err = std.sys.Stdio.Capture.stderr_text()?
-            assert cap_err.contains("Invalid capability name: Echo Mapping") && cap_err.contains("echo-map")
+            assert cap_err.contains("Invalid capability name") && cap_err.contains("echo-map") && !cap_err.contains("Echo Mapping")
             std.sys.Stdio.Capture.clear_stderr()
             assert run_cli([root.clone(), "context", "lamp", "--evidence-level", "guessed"])? == 1
             let lvl_err = std.sys.Stdio.Capture.stderr_text()?
-            assert lvl_err.contains("Invalid evidence level: guessed") && lvl_err.contains("real-world")
+            assert lvl_err.contains("Invalid evidence level") && lvl_err.contains("real-world") && !lvl_err.contains("guessed")
+            std.sys.Stdio.Capture.clear_stderr()
+            assert run_cli([root.clone(), "context", "lamp", "--bogus", "secret-val"])? == 1
+            let opt_err = std.sys.Stdio.Capture.stderr_text()?
+            assert opt_err.contains("Unknown context option") && !opt_err.contains("--bogus") && !opt_err.contains("secret-val")
             std.sys.Stdio.Capture.clear_stderr()
             assert run_cli([root.clone(), "capabilities", "--capability", "bad/name"])? == 1
             let flt_err = std.sys.Stdio.Capture.stderr_text()?
-            assert flt_err.contains("Invalid capability name: bad/name") && flt_err.contains("echo-map")
+            assert flt_err.contains("Invalid capability name") && flt_err.contains("echo-map") && !flt_err.contains("bad/name")
             assert run_cli([root.clone(), "context", "missing", "--capability", "signals"])? == 1
             assert run_cli([root.clone(), "context", "lamp"])? == 1
             assert load_board(root)? == before
