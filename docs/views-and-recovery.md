@@ -11,8 +11,9 @@ updates; the last HTML file stays until removed. Older `board.html` files stay
 untouched.
 
 * Select the compatible count to jump to Ready. **In this plan** marks cards
-  that fit together in the oldest-first plan. Other ready cards explain which
-  scopes overlap. Run `./bboard "$root" plan --limit 1` before claiming.
+  that fit together in the oldest-first plan. Ready alternatives can be claimed
+  individually but overlap a selected card. Cards that overlap held scopes
+  appear in Waiting. Run `./bboard "$root" plan --limit 1` before claiming.
 * Use the status links to jump to each lane or to Capabilities when present.
   In progress means someone claimed the task. The snapshot cannot show
   whether they are still working.
