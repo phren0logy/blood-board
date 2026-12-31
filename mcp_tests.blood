@@ -598,3 +598,64 @@ test "MCP wake reports missed completion and stays quiet after acknowledged curs
         }
     }
 }
+
+test "MCP and CLI health expose no-ready-work resume guidance without leaking private data" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let root = dir.join("resume")?
+        provide { std.sys.Stdio.Capture } {
+            assert run_cli([root.clone(), "add", "hull", "Build hull", "hull"])? == 0
+            assert run_cli([root.clone(), "claim", "hull", "fox"])? == 0
+            assert run_cli([root.clone(), "handoff", "hull", "fox", "1", "hidden-brief-hull"])? == 0
+            assert run_cli([root.clone(), "add", "hull_trim", "Trim hull", "hull/trim"])? == 0
+            assert run_cli([root.clone(), "add", "mast", "Shape mast", "mast"])? == 0
+            assert run_cli([root.clone(), "claim", "mast", "owl"])? == 0
+            assert run_cli([root.clone(), "propose", "idea", "Add lantern", "lamp"])? == 0
+        }
+        std.sys.write_text(std.path.join(root, ACTIVITY_FILE),
+            "$ACTIVITY_HEADER\n2030-01-01T00:00:00Z\thidden_alias\thull\tcoding\n")?
+
+        let input = call_frame("health", "{}")
+        input.push(call_frame("health", r#"{"as_of":"2030-01-01T00:20:00Z","stale_after_seconds":600}"#))
+        let replies = exchange(root, input)?
+        assert replies.len() == 2
+
+        let plain = std.json.Cursor.new(replies[0]).field("result")?.field("structuredContent")?.field("resume")?
+        assert plain.field("status")?.as_str()? == "no_ready_work"
+        assert plain.field("options")?.index(0)?.field("kind")?.as_str()? == "interrupted_handoffs"
+        assert plain.field("options")?.index(0)?.field("ids")?.decode<Vec<str>>()? == ["mast"]
+        assert plain.field("options")?.index(0)?.field("evidence")?.decode<Vec<str>>()? == ["missing_handoff"]
+        assert plain.field("options")?.index(1)?.field("kind")?.as_str()? == "pending_proposals"
+        assert plain.field("options")?.index(1)?.field("ids")?.decode<Vec<str>>()? == ["idea"]
+        assert plain.field("options")?.index(2)?.field("kind")?.as_str()? == "blocked_scopes"
+        assert plain.field("options")?.index(2)?.field("ids")?.decode<Vec<str>>()? == ["hull_trim"]
+
+        let dated = std.json.Cursor.new(replies[1]).field("result")?.field("structuredContent")?.field("resume")?
+        assert dated.field("status")?.as_str()? == "no_ready_work"
+        assert dated.field("options")?.index(0)?.field("kind")?.as_str()? == "interrupted_handoffs"
+        assert dated.field("options")?.index(0)?.field("ids")?.decode<Vec<str>>()? == ["hull", "mast"]
+        assert dated.field("options")?.index(0)?.field("evidence")?.decode<Vec<str>>()? == ["missing_handoff", "overdue_observation"]
+
+        for secret in ["fox", "owl", "hidden-", "hidden_alias", root.clone()] {
+            assert !replies[0].contains(secret) && !replies[1].contains(secret)
+        }
+
+        provide { std.sys.Stdio.Capture } {
+            std.sys.Stdio.Capture.clear_stdout()
+            assert run_cli([root.clone(), "health"])? == 0
+            let cli_plain = std.json.decode<Health>(std.sys.Stdio.Capture.stdout_text()?)?
+            assert cli_plain.resume.status == "no_ready_work"
+            assert cli_plain.resume.options.len() == 3
+            assert cli_plain.resume.options[0].kind == "interrupted_handoffs" && cli_plain.resume.options[0].ids == ["mast"]
+            assert cli_plain.resume.options[1].kind == "pending_proposals" && cli_plain.resume.options[1].ids == ["idea"]
+            assert cli_plain.resume.options[2].kind == "blocked_scopes" && cli_plain.resume.options[2].ids == ["hull_trim"]
+
+            std.sys.Stdio.Capture.clear_stdout()
+            assert run_cli([root.clone(), "health", "--as-of", "2030-01-01T00:20:00Z", "--stale-after", "600"])? == 0
+            let cli_dated = std.json.decode<Health>(std.sys.Stdio.Capture.stdout_text()?)?
+            assert cli_dated.resume.options[0].ids == ["hull", "mast"]
+            assert cli_dated.resume.options[0].evidence == ["missing_handoff", "overdue_observation"]
+        }
+    }
+}

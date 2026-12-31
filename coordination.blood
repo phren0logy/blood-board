@@ -473,6 +473,157 @@ priv fn rebuild_handoff_items(mut check: HandoffCheck, board: Board) {
     }
 }
 
+@derive(Eq, std.Json)
+pub struct ResumeOption {
+    pub kind: str
+    pub ids: Vec<str> = []
+    pub evidence: Vec<str> = []
+    pub next: str
+}
+
+@derive(Eq, std.Json)
+pub struct ResumeGuidance {
+    pub status: str = "ready_work_available"
+    pub options: Vec<ResumeOption> = []
+    pub note: str = "Resume guidance uses recorded board and optional activity evidence only; never infer idle ownership or auto-reclaim held scopes."
+}
+
+priv fn build_resume_guidance(
+    board: Board,
+    availability: str,
+    handoff_check: HandoffCheck,
+    outstanding_review: Vec<str>,
+    integration_candidates: Vec<IntegrationCandidate>,
+    pending_proposals: Vec<str>,
+    blocked_scopes: Vec<Attention>,
+    blocked_prerequisites: Vec<Attention>,
+) -> ResumeGuidance {
+    if availability == "available" || availability == "single_choice" {
+        return ResumeGuidance {}
+    }
+    if availability == "empty" {
+        return ResumeGuidance {
+            status: "empty",
+            options: [ResumeOption {
+                kind: "add_work",
+                evidence: ["no_tasks"],
+                next: "Add or propose tasks to start.",
+            }],
+        }
+    }
+    if availability == "complete" {
+        return ResumeGuidance {
+            status: "complete",
+            options: [ResumeOption {
+                kind: "add_work",
+                evidence: ["all_tasks_closed"],
+                next: "All recorded tasks are closed; add or propose new work if needed.",
+            }],
+        }
+    }
+    let options: Vec<ResumeOption> = []
+    if !outstanding_review.is_empty() {
+        let evidence: Vec<str> = ["awaiting_review"]
+        if !integration_candidates.is_empty() { evidence.push("integration_candidates") }
+        options.push(ResumeOption {
+            kind: "outstanding_review",
+            ids: outstanding_review.clone(),
+            evidence,
+            next: "Verify review submissions with show and record done or return to free held scopes and dependents; never auto-close.",
+        })
+    }
+    let interrupted_ids: Vec<str> = []
+    let has_missing = false
+    let has_returned = false
+    let has_blocked = false
+    let has_overdue = false
+    for item in handoff_check.items {
+        let item_missing = item.reasons.contains("missing_handoff")
+        let item_returned = item.reasons.contains("returned_without_resubmission")
+        let item_blocked = item.reasons.contains("blocked_claim")
+        let item_overdue = item.reasons.contains("overdue_observation")
+        if item_missing || item_returned || item_blocked || item_overdue {
+            interrupted_ids.push(item.id.clone())
+            if item_missing { has_missing = true }
+            if item_returned { has_returned = true }
+            if item_blocked { has_blocked = true }
+            if item_overdue { has_overdue = true }
+        }
+    }
+    if !interrupted_ids.is_empty() {
+        let evidence: Vec<str> = []
+        if has_missing { evidence.push("missing_handoff") }
+        if has_returned { evidence.push("returned_without_resubmission") }
+        if has_blocked { evidence.push("blocked_claim") }
+        if has_overdue { evidence.push("overdue_observation") }
+        options.push(ResumeOption {
+            kind: "interrupted_handoffs",
+            ids: interrupted_ids,
+            evidence,
+            next: "Inspect these assignments privately with show or active before recording handoff, resuming, or replacing; never infer idle ownership or auto-reclaim.",
+        })
+    }
+    if !pending_proposals.is_empty() {
+        options.push(ResumeOption {
+            kind: "pending_proposals",
+            ids: pending_proposals.clone(),
+            evidence: ["proposed"],
+            next: "Review pending ideas with proposals, then promote or decline with --if-revision ${board.revision}.",
+        })
+    }
+    if !blocked_scopes.is_empty() {
+        options.push(ResumeOption {
+            kind: "blocked_scopes",
+            ids: [item.id.clone() for item in blocked_scopes],
+            evidence: ["held_scope_overlap"],
+            next: "Ready tasks overlap held scopes; wait for the holding claims to submit and land, then replan with plan or recommend. Never auto-reclaim held scopes.",
+        })
+    }
+    if !blocked_prerequisites.is_empty() {
+        let evidence: Vec<str> = ["unfinished_prerequisite"]
+        if !integration_candidates.is_empty() { evidence.push("awaiting_review") }
+        options.push(ResumeOption {
+            kind: "blocked_prerequisites",
+            ids: [item.id.clone() for item in blocked_prerequisites],
+            evidence,
+            next: "Ready tasks wait on unfinished prerequisites; finish or review prerequisite tasks, then replan before claiming.",
+        })
+    }
+    if options.is_empty() {
+        let working_ids = [task.id.clone() for task in board.tasks if task.lane == "working"]
+        options.push(ResumeOption {
+            kind: "active_work_in_progress",
+            ids: working_ids,
+            evidence: ["working_with_handoff"],
+            next: "Active claims have recorded handoffs and no recorded blockers; wait for submissions or add independent tasks without inferring idle ownership.",
+        })
+    }
+    ResumeGuidance { status: "no_ready_work", options }
+}
+
+priv fn health_next(revision: u64, availability: str, has_claims_attention: bool, resume: ResumeGuidance) -> str {
+    if availability == "empty" {
+        return "Add or propose tasks to start."
+    }
+    if availability == "complete" {
+        return "All recorded tasks are closed; add or propose new work if needed."
+    }
+    if availability != "none_available" {
+        if has_claims_attention {
+            return "Run recommend to claim available work, and inspect claims_needing_attention with show or active."
+        }
+        return "Run recommend or plan, then claim with --if-revision $revision."
+    }
+    if resume.options.is_empty() {
+        return "Inspect the board with active or show before adding or promoting work; never infer idle ownership or auto-reclaim."
+    }
+    if resume.options.len() == 1 {
+        return resume.options[0].next.clone()
+    }
+    let kinds = [opt.kind.clone() for opt in resume.options]
+    "No ready work (${std.text.join(kinds, ", ")}): ${resume.options[0].next} Check resume.options for all safe actions."
+}
+
 @derive(std.Json)
 pub struct Health {
     pub revision: u64
@@ -492,6 +643,7 @@ pub struct Health {
     pub missing_handoffs: Vec<str>
     pub sessions: SessionLoad = SessionLoad {}
     pub handoff_check: HandoffCheck = HandoffCheck {}
+    pub resume: ResumeGuidance = ResumeGuidance {}
     pub claims_needing_attention: Vec<ClaimAttention>
     pub observability: Observability
 }
@@ -502,6 +654,10 @@ priv fn attach_open_observations(mut h: Health, board: Board, as_of: str, stale_
     h.handoff_check.activity_status = scan.status
     h.handoff_check.old_open_observations = scan.items
     rebuild_handoff_items(mut h.handoff_check, board)
+    h.resume = build_resume_guidance(board, h.availability, h.handoff_check,
+        h.outstanding_review, h.integration_candidates, h.pending_proposals,
+        h.blocked_scopes, h.blocked_prerequisites)
+    h.next = health_next(h.revision, h.availability, !h.claims_needing_attention.is_empty(), h.resume)
 }
 
 pub fn board_health(board: Board, writers: u64 = 0) -> Health {
@@ -632,25 +788,10 @@ pub fn board_health(board: Board, writers: u64 = 0) -> Health {
     } else {
         "${independent.len()} independent claimable of ${unclaimed.len()} unclaimed choices (${conflicting.len()} conflicting, ${blocked_prereqs.len()} waiting on prerequisites, ${blocked_scopes.len()} blocked by held scopes, ${outstanding_review.len()} awaiting review)."
     }
-    let next = if availability == "empty" {
-        "Add or propose tasks to start."
-    } else if availability == "complete" {
-        "All recorded tasks are closed; add or propose new work if needed."
-    } else if !independent.is_empty() {
-        if !claims_attention.is_empty() {
-            "Run recommend to claim available work, and inspect claims_needing_attention with show or active."
-        } else {
-            "Run recommend or plan, then claim with --if-revision ${board.revision}."
-        }
-    } else if !outstanding_review.is_empty() {
-        "Verify review submissions and record done or return to free held scopes and dependents."
-    } else if blocked > 0 {
-        "Resolve blocked claims and resume or replace them, or add independent tasks."
-    } else if !pending_proposals.is_empty() && working == 0 {
-        "Review pending ideas with proposals, then promote or decline with --if-revision ${board.revision}."
-    } else {
-        "Wait for working claims to submit and land, review proposals, or add independent tasks."
-    }
+    let resume = build_resume_guidance(board, availability, handoff_check,
+        outstanding_review, integration_candidates, pending_proposals,
+        blocked_scopes, blocked_prereqs)
+    let next = health_next(board.revision, availability, !claims_attention.is_empty(), resume)
     let counts = HealthCounts {
         total: board.tasks.len(), unclaimed_choices: unclaimed.len(),
         independent_choices: independent.len(), conflicting_choices: conflicting.len(),
@@ -665,7 +806,7 @@ pub fn board_health(board: Board, writers: u64 = 0) -> Health {
         unclaimed_choices: unclaimed, independent_choices: independent,
         conflicting_choices: conflicting, blocked_prerequisites: blocked_prereqs,
         blocked_scopes, pending_proposals, outstanding_review, missing_handoffs,
-        sessions, handoff_check,
+        sessions, handoff_check, resume,
         claims_needing_attention: claims_attention,
         observability: Observability {
             worker_capacity: "unknown", agent_liveness: "unknown",

@@ -106,8 +106,16 @@ overlapping paths or shared interfaces a common label, even across checkouts.
   `--as-of YYYY-MM-DDTHH:MM:SSZ --stale-after SECONDS` is passed—old open
   observations from `.board-activity.tsv`. Informational `shared_session` items
   and named `held` leads in `reserve` never authorize automatic dispatch, retry,
-  or claim release. `observability` marks `worker_capacity` and `agent_liveness`
-  as `unknown` without inventing live telemetry.
+  or claim release. `resume` (`status`: `ready_work_available`, `no_ready_work`,
+  `empty`, or `complete`, plus ordered `options` with `kind`, `ids`, `evidence`,
+  and `next`) explains how to resume when no ready work is claimable,
+  distinguishing `outstanding_review`, `interrupted_handoffs` (missing handoff,
+  returned without resubmission, blocked claim, or overdue open observation—never
+  informational `shared_session` alone), `pending_proposals`, `blocked_scopes`,
+  `blocked_prerequisites`, and `active_work_in_progress` without inferring idle
+  ownership or auto-reclaiming held scopes. `observability` marks
+  `worker_capacity` and `agent_liveness` as `unknown` without inventing live
+  telemetry.
   * `health --writers 3` asks whether two batches of three fit. The
     `refill` object gives `writers`, `target`, `shortfall` and `next`. Only
     the mutually compatible `independent_choices` from `recommend` count.

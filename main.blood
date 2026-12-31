@@ -24,7 +24,8 @@ Quick workflow (prefer bounded plan/recommend and changes --since N for routine 
                             Repeat --lead for independent plans, disjoint joint and two-batch shortfall at one revision
   summary                   JSON counts, task IDs and reasons by status
   health [--writers N] [--as-of UTC --stale-after SECONDS]
-                            Show available work, distinct session counts, handoff checks and reviews
+                            Show available work, distinct session counts, handoff checks, reviews and resume guidance
+                            When no ready work exists, resume distinguishes pending proposals, interrupted handoffs and blocked scopes without auto-reclaim
                             With N writers, show two-batch shortfall; with --as-of and --stale-after, flag old open observations
   changes --since REVISION  Ordered journal delta after REVISION with current revision cursor
   wake --since REVISION [--only ID]...

@@ -15,7 +15,7 @@ priv fn board_tools(write: bool) -> Vec<BoardTool> {
         BoardTool { action: "plan", description: "Plan up to limit compatible tasks, optionally restricted to only these IDs. Does not claim.", fields: ["limit", "only"] },
         BoardTool { action: "proposals", description: "Pending IDs, titles, scopes, prerequisites and any origin at one revision." },
         BoardTool { action: "recommend", description: "Rank compatible tasks by direct dependents freed. Optionally restrict IDs or limit picks. Does not claim.", fields: ["limit", "only"] },
-        BoardTool { action: "health", description: "Show available work, blockers, distinct session counts, handoff checks and reviews. Supply writers for two-batch shortfall, and as_of (UTC) with stale_after_seconds to flag old open activity observations without guessing liveness.", fields: ["writers", "as_of", "stale_after_seconds"] },
+        BoardTool { action: "health", description: "Show available work, blockers, distinct session counts, handoff checks, reviews and resume guidance when no ready work is available (distinguishing pending proposals, interrupted handoffs and blocked scopes without inferring idle ownership or auto-reclaiming). Supply writers for two-batch shortfall, and as_of (UTC) with stale_after_seconds to flag old open activity observations without guessing liveness.", fields: ["writers", "as_of", "stale_after_seconds"] },
         BoardTool { action: "changes", description: "Return ordered transitions after since and the current revision. Use zero for all transitions.", fields: ["since"] },
         BoardTool { action: "reserve", description: "Compare lead candidate lists, cross-lead conflicts, one disjoint joint allocation and per-lead two-batch shortfall at one revision. Held leads select nothing. Does not claim or read trial files.", fields: ["leads"] },
         BoardTool { action: "capabilities", description: "Capability names and lane and evidence counts with revision and context_revision. Offset starts at 0. Default 10 groups, maximum 25. Restart pagination from 0 if revision or context_revision changes. Counts do not establish completion.", fields: ["offset", "limit"] },
@@ -210,6 +210,7 @@ priv struct PublicHealth {
     pub missing_handoffs: Vec<str>
     pub sessions: SessionLoad
     pub handoff_check: HandoffCheck
+    pub resume: ResumeGuidance = ResumeGuidance {}
     pub claims_needing_attention: Vec<PublicClaim>
     pub observability: Observability
 }
@@ -227,8 +228,8 @@ priv fn public_health(move report: Health) -> PublicHealth {
         blocked_prerequisites: report.blocked_prerequisites, blocked_scopes: report.blocked_scopes,
         pending_proposals: report.pending_proposals, outstanding_review: report.outstanding_review,
         missing_handoffs: report.missing_handoffs, sessions: report.sessions,
-        handoff_check: report.handoff_check, claims_needing_attention: claims,
-        observability: report.observability
+        handoff_check: report.handoff_check, resume: report.resume,
+        claims_needing_attention: claims, observability: report.observability
     }
 }
 
