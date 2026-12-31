@@ -52,18 +52,10 @@ resource across checkouts, so changing a branch name cannot free it.
 
 ## Keep the first implementation small
 
-The first command set uses one exact resource label per task. Give
-overlapping work the same broad label. The coordinator checks paths,
-shared interfaces and prerequisites before adding a task to Ready. In
-this version, keep D in the project plan until A and B land. A ready
-query alone cannot discover a dependency that was never recorded.
-
-Before replacing an existing board, support a short list of prerequisite
-IDs and resource labels on a task. Exclude unmet prerequisites and
-conflicting reservations in the same decision that grants the claim.
-Reject cycles and missing IDs. Check all requested resources together or
-reserve none. Keep the simple one-label command valid. Prefer explicit
-labels over a general scheduling language.
+Record shared labels with `--scope` and D’s prerequisites with `--after A
+--after B`. Run `bboard DIRECTORY summary` to inspect waiting reasons and
+`bboard DIRECTORY next --limit 2` to find a disjoint pair when available.
+Confirm host capacity and claim each selected task before starting work.
 
 Give each assignment a small private handoff containing the brief link,
 repository and base, permitted paths, host and checkout, launcher

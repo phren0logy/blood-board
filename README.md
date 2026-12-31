@@ -13,35 +13,41 @@ checkout. The example uses invented tasks and a fresh temporary directory.
 ```sh
 blood pkg fetch --frozen
 blood build
-./board --help
+./bboard --help
 root=$(mktemp -d)
 
-./board "$root" add A "Parse colors" parser
-./board "$root" add B "Write examples" docs
-./board "$root" add C "Check both" samples --scope palette --after A --after B
-./board "$root" ready
-./board "$root" claim A fox
-./board "$root" claim B owl
-./board "$root" handoff A fox 1 briefs/colors
-./board "$root" active
+./bboard "$root" add A "Parse colors" parser
+./bboard "$root" add B "Write examples" docs
+./bboard "$root" add C "Check both" samples --scope palette --after A --after B
+./bboard "$root" ready
+./bboard "$root" next --limit 2
+./bboard "$root" summary
+./bboard "$root" claim A fox
+./bboard "$root" claim B owl
+./bboard "$root" handoff A fox 1 briefs/colors
+./bboard "$root" active
 
 # Preserve fox's work before handing A to lynx. B continues independently.
-./board "$root" replace A fox 1 lynx
+./bboard "$root" replace A fox 1 lynx
 # Expect a nonzero exit and a JSON refusal on stderr.
-./board "$root" submit A fox 1 patch-old || ./board "$root" show A
+./bboard "$root" submit A fox 1 patch-old || ./bboard "$root" show A
 
-./board "$root" submit A lynx 2 patch-blue
+./bboard "$root" submit A lynx 2 patch-blue
 # After verifying the landing, record the evidence.
-./board "$root" done A lynx 2 commit-blue
+./bboard "$root" done A lynx 2 commit-blue
 # C still needs B. Review and verify B before recording its landing.
-./board "$root" ready
-./board "$root" submit B owl 1 patch-guide
-./board "$root" done B owl 1 commit-guide
-./board "$root" ready
-./board "$root" list
-./board "$root" html > "$root/view.html"
-./board "$root" markdown > "$root/view.md"
+./bboard "$root" ready
+./bboard "$root" submit B owl 1 patch-guide
+./bboard "$root" done B owl 1 commit-guide
+./bboard "$root" ready
+./bboard "$root" list
+./bboard "$root" html > "$root/view.html"
+./bboard "$root" markdown > "$root/view.md"
 ```
+
+The default build writes `./bboard`. To install it into an existing directory
+on your PATH, use `blood build -o "$HOME/.local/bin/bboard"`. The package
+namespace remains `board`. Existing folders need no migration.
 
 ## Coordinator workflow
 
@@ -57,6 +63,16 @@ root=$(mktemp -d)
   `scope` is for display. A quoted label like `"red, blue"` stays one
   label. Give overlapping paths or shared interfaces a common label,
   even across checkouts. Verify the actual landing before recording it.
+* `next --limit N` returns a JSON array of up to N original tasks. Use a
+  positive unsigned decimal integer. In creation order, each eligible task
+  reserves its exact labels for the rest of this query. The result is
+  maximal up to the limit. An older task can exclude several newer ones.
+  No assignments are saved. Claim each task before launching work.
+* `summary` returns the revision, counts (including total and done), and
+  five disjoint groups. `ready`, `active` (working only) and `review` list IDs.
+  `waiting` gives each ID and the first claim refusal. `blocked` gives each
+  ID and its recorded reason. Inspect review submissions with `show ID`.
+  Use `active` for private recovery, including session, assignment and handoff.
 * `active` returns all unfinished tasks as a JSON array. `list` summarizes
   them for people. `show ID` returns one task and `json` includes the
   revision and all tasks, including completed work.
@@ -78,7 +94,7 @@ can alter the files. Keep secrets and private conversations out of the board.
 
 ## Automatic HTML view
 
-Run `./board "$root" enable-view` once to create or replace
+Run `./bboard "$root" enable-view` once to create or replace
 `$root/board.html` at the current revision and leave an empty
 `.board-view` marker in the folder. This works on a new folder too.
 The command prints the filename and revision as JSON and adds no decision.
@@ -90,12 +106,12 @@ Open the file locally and reload the browser tab to see changes. There is
 no background process. Reads and refused commands leave the page alone.
 An interruption, a failed refresh, an older writer or overlapping writers
 can leave it stale. Use one coordinator and compare the displayed revision
-with `./board "$root" json` if unsure. The journal is authoritative.
+with `./bboard "$root" json` if unsure. The journal is authoritative.
 
 If a refresh fails after a save, the change still exits successfully and
 prints the saved task as JSON. A JSON warning goes to stderr. **Do not
 repeat the change.** Check folder access and make sure `board.html` can
-be replaced, then rerun `./board "$root" enable-view` to refresh manually.
+be replaced, then rerun `./bboard "$root" enable-view` to refresh manually.
 For a one-time snapshot without enabling updates, use `html` or `markdown`
 as shown above.
 

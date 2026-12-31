@@ -55,7 +55,8 @@ format or long-term file compatibility is promised.
 
 ## Command line
 
-Use `board DIRECTORY ACTION ...`. Read commands are `list`, `show ID`,
+Use `bboard DIRECTORY ACTION ...`. Read commands are `ready`, `next --limit N`,
+`summary`, `active`, `list`, `show ID`,
 `json`, `html` and `markdown`. Send output to stdout so a user can
 save a page wherever they want. Send errors to stderr and exit nonzero.
 An HTML page is a snapshot. Regenerate after changes.

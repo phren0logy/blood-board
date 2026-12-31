@@ -211,3 +211,18 @@ pub fn decide(board: Board, command: Command) -> Decision {
     next.revision += 1
     .Applied(next)
 }
+
+/// Preview the real claim without publishing a decision.
+pub fn preview_claim(board: Board, task: Task) -> Decision {
+    decide(board, Command {
+        action: "claim", id: task.id.clone(), session: "probe", assignment: 0, value: "", scope: ""
+    })
+}
+
+pub fn wait_reason(board: Board, task: Task) -> str {
+    if task.lane != "ready" { return "" }
+    match preview_claim(board, task) {
+        .Applied(_) => ""
+        .Refused(reason) => reason
+    }
+}

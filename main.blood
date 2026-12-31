@@ -1,10 +1,12 @@
 namespace board
 
 priv const HELP: str = """
-Usage: board DIRECTORY ACTION [ARGUMENTS]
+Usage: bboard DIRECTORY ACTION [ARGUMENTS]
 
   ready                     JSON tasks available to claim
-  active                    JSON unfinished tasks
+  next --limit N            Up to N disjoint ready tasks, oldest first (N > 0)
+  summary                   JSON counts, task IDs and reasons by status
+  active                    Unfinished JSON tasks with private handoffs
   list                      Human summary of unfinished tasks
   show ID                   JSON task, including completed work
   json                      Full board with revision
@@ -49,7 +51,7 @@ priv fn parse_command(args: Vec<str>) -> Option<Command> {
     if args.len() < 2 || args[0].is_empty() { return .None }
     let action = args[1].clone()
     let count: u64 = match action {
-        "ready" | "active" | "list" | "json" | "html" | "markdown" | "enable-view" => 2
+        "summary" | "ready" | "active" | "list" | "json" | "html" | "markdown" | "enable-view" => 2
         "show" => 3
         "claim" => 4
         "add" => args.len()
@@ -89,11 +91,10 @@ priv fn parse_command(args: Vec<str>) -> Option<Command> {
 }
 
 priv fn claimable(b: Board, t: Task) -> bool {
-    let probe = Command { action: "claim", id: t.id.clone(), session: "probe", assignment: 0, value: "", scope: "" }
-    decide(b, probe) is .Applied(_)
+    t.lane == "ready" && wait_reason(b, t).is_empty()
 }
 
-priv fn summary(b: Board) -> str {
+priv fn list_tasks(b: Board) -> str {
     let lines = ""
     for t in b.tasks {
         if t.lane == "done" { continue }
@@ -109,20 +110,30 @@ priv fn show_task(b: Board, id: str) -> u8 needs { std.sys.Stdio } fails { std.s
     for t in b.tasks {
         if t.id == id { return output(std.json.encode(t))? }
     }
-    reject("Task not found", "Run board DIRECTORY json to check task IDs.")
+    reject("Task not found", "Run bboard DIRECTORY json to check task IDs.")
 }
 
 priv fn run_cli(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
     if args.len() == 1 && (args[0] == "--help" || args[0] == "-h" || args[0] == "help") {
         return output(HELP)?
     }
+    if args.len() >= 2 && args[1] == "next" {
+        let usage = "Run bboard DIRECTORY next --limit N with a positive decimal integer."
+        if args.len() != 4 || args[0].is_empty() || args[2] != "--limit" || args[3].starts_with("+") {
+            return reject("Invalid next arguments", usage)
+        }
+        let limit = std.num.parse_u64(args[3]) ?? 0
+        if limit == 0 { return reject("Invalid limit", usage) }
+        return output(std.json.encode(next_tasks(load_board(args[0])?, limit)))?
+    }
     let .Some(cmd) = parse_command(args) else {
-        return reject("Invalid command, arguments or assignment number", "Run board --help for usage. N must be an unsigned integer.")
+        return reject("Invalid command, arguments or assignment number", "Run bboard --help for usage. N must be an unsigned integer.")
     }
     let root = args[0].clone()
     let b = load_board(root)?
     match cmd.action {
-        "list" => output(summary(b))?
+        "summary" => output(std.json.encode(coordinator_summary(b)))?
+        "list" => output(list_tasks(b))?
         "show" => show_task(b, cmd.id)?
         "json" => output(std.json.encode(b))?
         "html" => output(render_html(b))?
@@ -135,15 +146,15 @@ priv fn run_cli(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails 
         "ready" => output(std.json.encode(b.tasks.filter { t => claimable(b, t) }))?
         _ => {
             match decide(b, cmd) {
-                .Refused(reason) => reject(reason, "Check board DIRECTORY show ID and board DIRECTORY active before issuing a new command.")
+                .Refused(reason) => reject(reason, "Check bboard DIRECTORY show ID and bboard DIRECTORY active before issuing a new command.")
                 .Applied(after) => {
                     if !save_board(root, b, cmd, after)? {
-                        return reject("Board changed before save", "Reload with board DIRECTORY json and reconcile the change before continuing.")
+                        return reject("Board changed before save", "Reload with bboard DIRECTORY json and reconcile the change before continuing.")
                     }
                     refresh_view(root, after) catch {
                         std.sys.IoError { .. } => std.sys.Stdio.eprintln(std.json.encode(ViewWarning {
                             warning: "Saved revision ${after.revision}. board.html may be stale.",
-                            next: "Do not repeat the change. Check access and run board DIRECTORY enable-view.",
+                            next: "Do not repeat the change. Check access and run bboard DIRECTORY enable-view.",
                         }))
                     }
                     show_task(after, cmd.id)?
@@ -157,7 +168,7 @@ pub fn main() -> u8 {
     provide { std.sys.Host } {
         run_cli(std.os.args()) catch {
             std.Malformed { .. } => reject("Invalid board data", "Inspect the decision records and restore a verified backup before writing.")
-            std.sys.IoError { path, .. } => reject("I/O failed at $path", "Check access and inspect board DIRECTORY json before repeating any write.")
+            std.sys.IoError { path, .. } => reject("I/O failed at $path", "Check access and inspect bboard DIRECTORY json before repeating any write.")
         }
     }
 }
@@ -259,6 +270,85 @@ test "snapshot failure preserves successful JSON and a single decision" {
             assert saved.revision == 1
             assert std.sys.Stdio.Capture.stdout_text()? == "${std.json.encode(saved.tasks[0])}\n"
             assert std.sys.Stdio.Capture.stderr_text()?.contains("Do not repeat")
+        }
+    }
+}
+
+test "coordinator reads reject invalid limits and leave a fresh path absent" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let root = dir.join("unused")?
+        provide { std.sys.Stdio.Capture } {
+            for bad in ["", "0", "-1", "+1", " 1", "3x", "18446744073709551616"] {
+                assert run_cli([root.clone(), "next", "--limit", bad.clone()])? == 1
+            }
+            assert run_cli([root.clone(), "next"])? == 1
+            assert run_cli([root.clone(), "next", "--limit"])? == 1
+            assert run_cli([root.clone(), "next", "--other", "1"])? == 1
+            assert run_cli([root.clone(), "next", "--limit", "1", "2"])? == 1
+            assert run_cli([root.clone(), "summary", "1"])? == 1
+            assert run_cli([root.clone(), "next", "--limit", "1"])? == 0
+            assert std.sys.Stdio.Capture.stdout_text()? == "[]\n"
+            assert run_cli([root.clone(), "summary"])? == 0
+            assert !std.sys.Fs.exists(root)?
+        }
+    }
+}
+
+test "coordinator reads select disjoint labels and recover current ownership on reopen" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let root = dir.join("paper")?
+        provide { std.sys.Stdio.Capture } {
+            assert run_cli([root.clone(), "add", "z", "Fold", "red", "--scope", "blue"])? == 0
+            assert run_cli([root.clone(), "add", "a", "Cut", "green", "--scope", "blue"])? == 0
+            assert run_cli([root.clone(), "add", "b", "Paint", "red, blue"])? == 0
+            assert run_cli([root.clone(), "add", "c", "Pack", "box", "--after", "z"])? == 0
+            assert run_cli([root.clone(), "add", "d", "Trim", "green"])? == 0
+            let initial = load_board(root)?
+            assert next_tasks(initial, 1) == [initial.tasks[0].clone()]
+            let batch: Vec<Task> = [initial.tasks[0].clone(), initial.tasks[2].clone(), initial.tasks[4].clone()]
+            std.sys.Stdio.Capture.clear_stdout()
+            assert run_cli([root.clone(), "next", "--limit", "9"])? == 0
+            assert std.sys.Stdio.Capture.stdout_text()? == "${std.json.encode(batch)}\n"
+            assert load_board(root)? == initial
+            assert run_cli([root.clone(), "claim", "z", "fox"])? == 0
+            assert run_cli([root.clone(), "replace", "z", "fox", "1", "owl"])? == 0
+            assert run_cli([root.clone(), "block", "z", "owl", "1", "stale"])? == 1
+            assert run_cli([root.clone(), "handoff", "z", "owl", "2", "private-brief"])? == 0
+            assert run_cli([root.clone(), "block", "z", "owl", "2", "need paper"])? == 0
+            assert run_cli([root.clone(), "claim", "b", "bee"])? == 0
+            assert run_cli([root.clone(), "submit", "b", "bee", "1", "draft"])? == 0
+            assert run_cli([root.clone(), "claim", "d", "ant"])? == 0
+            let saved = load_board(root)?
+            let listing = std.sys.Fs.list(root)?
+            std.sys.Stdio.Capture.clear_stdout()
+            assert run_cli([root.clone(), "summary"])? == 0
+            let output_text = std.sys.Stdio.Capture.stdout_text()?
+            assert !output_text.contains("private-brief")
+            let report = std.json.decode<Summary>(output_text)?
+            assert report.revision == 12
+            assert report.counts.total == 5 && report.counts.waiting == 2
+            assert report.ready.is_empty() && report.active == ["d"] && report.review == ["b"]
+            assert report.blocked[0].id == "z" && report.blocked[0].reason == "need paper"
+            assert report.waiting[0].reason == "scope already held by task z"
+            assert report.waiting[1].reason == "waiting for prerequisite z"
+            std.sys.Stdio.Capture.clear_stdout()
+            assert run_cli([root.clone(), "active"])? == 0
+            let recovery = std.json.decode<Vec<Task>>(std.sys.Stdio.Capture.stdout_text()?)?
+            assert recovery[0].session == "owl" && recovery[0].assignment == 2
+            assert recovery[0].handoff == "private-brief"
+            assert next_tasks(saved, 5).is_empty()
+            assert load_board(root)? == saved
+            assert std.sys.Fs.list(root)?.len() == listing.len()
+            assert run_cli([root.clone(), "resume", "z", "owl", "2"])? == 0
+            assert run_cli([root.clone(), "submit", "z", "owl", "2", "folded"])? == 0
+            assert run_cli([root.clone(), "done", "z", "owl", "2", "checked"])? == 0
+            let landed = load_board(root)?
+            assert next_tasks(landed, 5) == [landed.tasks[3].clone()]
+            assert coordinator_summary(landed).ready == ["c"]
         }
     }
 }

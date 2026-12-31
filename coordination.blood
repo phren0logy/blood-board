@@ -1,0 +1,75 @@
+namespace board
+
+/// Journal creation order breaks ties. Only the simulation holds the
+/// selected scopes. Return original tasks without hypothetical ownership.
+pub fn next_tasks(board: Board, limit: u64) -> Vec<Task> {
+    let selected: Vec<Task> = []
+    let simulation = board.clone()
+    for task in board.tasks {
+        if selected.len() == limit { break }
+        if task.lane != "ready" { continue }
+        if preview_claim(simulation, task) is .Applied(after) {
+            selected.push(task.clone())
+            simulation = after
+        }
+    }
+    selected
+}
+
+@derive(Copy, std.Json)
+pub struct Counts {
+    pub total: u64
+    pub ready: u64
+    pub waiting: u64
+    pub active: u64
+    pub blocked: u64
+    pub review: u64
+    pub done: u64
+}
+
+@derive(std.Json)
+pub struct Attention {
+    pub id: str
+    pub reason: str
+}
+
+@derive(std.Json)
+pub struct Summary {
+    pub revision: u64
+    pub counts: Counts
+    pub ready: Vec<str>
+    pub waiting: Vec<Attention>
+    pub active: Vec<str>
+    pub blocked: Vec<Attention>
+    pub review: Vec<str>
+}
+
+pub fn coordinator_summary(board: Board) -> Summary {
+    let ready: Vec<str> = []
+    let waiting: Vec<Attention> = []
+    let active: Vec<str> = []
+    let blocked: Vec<Attention> = []
+    let review: Vec<str> = []
+    let done: u64 = 0
+    for task in board.tasks {
+        match task.lane {
+            "ready" => {
+                let reason = wait_reason(board, task)
+                if reason.is_empty() { ready.push(task.id.clone()) }
+                else { waiting.push(Attention { id: task.id.clone(), reason: reason }) }
+            }
+            "working" => active.push(task.id.clone())
+            "blocked" => blocked.push(Attention { id: task.id.clone(), reason: task.note.clone() })
+            "review" => review.push(task.id.clone())
+            _ => done += 1
+        }
+    }
+    let counts = Counts {
+        total: board.tasks.len(), ready: ready.len(), waiting: waiting.len(),
+        active: active.len(), blocked: blocked.len(), review: review.len(), done: done
+    }
+    Summary {
+        revision: board.revision, counts: counts, ready: ready, waiting: waiting,
+        active: active, blocked: blocked, review: review
+    }
+}

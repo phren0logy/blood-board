@@ -1,0 +1,5 @@
+namespace board.bboard
+
+pub fn main() -> u8 {
+    board.main()
+}
