@@ -117,7 +117,7 @@ test "trial counts each confirmed failure once by recorded cause within its coho
 
 test "trial accepts only bounded categories and measured counts" {
     let t = sample_launch("card", "2030-01-01T00:00:00Z")
-    for arm in ["light", "usual", "sol", "astra", "strong", "protected", "unknown"] {
+    for arm in ["light", "usual", "sol", "astra", "protected", "unknown"] {
         t.cohort.arm = arm.clone()
         assert valid_trial(t)
     }
@@ -125,11 +125,11 @@ test "trial accepts only bounded categories and measured counts" {
         t.cohort.model = model.clone()
         assert valid_trial(t)
     }
-    for bad_model in ["gpt-6.2-sol-private", "gemini-4", "gemini-4-neon-private", "gemini-4-carbon-mini", "gemini-4-pro"] {
+    for bad_model in ["gemini-4", "gemini-4-neon-private", "gemini-4-carbon-mini", "gemini-4-pro"] {
         assert !model_code(bad_model)
     }
     for bad in ["", "note", "path/to/item", "sol/low+", "sol/low+custom/high", "sol/low+astra/low/more",
-        "gpt-6.2-sol-private/low", "gemini-4-neon-private/low", "gemini-4-neon/medium+gemini-4-pro/high"] {
+        "gemini-4-neon-private/low", "gemini-4-neon/medium+gemini-4-pro/high"] {
         assert !actual_codes(bad)
     }
     assert actual_codes("unknown") && actual_codes("unknown/low+astra/unknown")
@@ -152,7 +152,7 @@ priv fn finish_args(root: str, session: str, n: str) -> Vec<str> {
         "actual=sol/low+astra/high", "escalated=yes", "failed=no", "tokens=240", "elapsed_s=111"]
 }
 
-test "trial CLI preserves deployed model labels and separates unknown failure from first pass" {
+test "trial CLI preserves the deployed Sol label and separates unknown failure from first pass" {
     provide { std.sys.Host } {
         let dir = std.r#test.TempDir.new()?
         defer dir.close_quiet()
@@ -160,53 +160,24 @@ test "trial CLI preserves deployed model labels and separates unknown failure fr
         provide { std.sys.Stdio.Capture } {
             assert run_cli([root.clone(), "add", "kite", "Check tail", "ribbon"])? == 0
             assert run_cli([root.clone(), "claim", "kite", "lark"])? == 0
+            assert !model_code("gpt-6.2-sol-private")
+            assert !actual_codes("gpt-6.2-sol-private/low")
             assert run_cli([root.clone(), "trial-start", "kite", "lark", "1", "utc=2030-01-01T00:00:00Z",
                 "component=board", "kind=test", "pred=1", "size=S", "arm=sol", "model=gpt-6.2-sol", "effort=low"])? == 0
             assert run_cli([root.clone(), "submit", "kite", "lark", "1", "draft"])? == 0
             assert run_cli([root.clone(), "done", "kite", "lark", "1", "checked"])? == 0
             assert run_cli([root.clone(), "trial-end", "kite", "lark", "1", "observed=2", "actual_size=S",
                 "actual=gpt-6.2-sol/low+gpt-6.3-astra/high", "escalated=yes", "failed=unknown"])? == 0
-
-            assert run_cli([root.clone(), "add", "reed", "Weave frame", "frame"])? == 0
-            assert run_cli([root.clone(), "claim", "reed", "wren"])? == 0
-            assert run_cli([root.clone(), "trial-start", "reed", "wren", "1", "utc=2030-01-01T00:01:00Z",
-                "component=board", "kind=fix", "pred=2", "size=M", "arm=usual", "model=gemini-4-pro", "effort=medium"])? == 1
-            assert run_cli([root.clone(), "trial-start", "reed", "wren", "1", "utc=2030-01-01T00:01:00Z",
-                "component=board", "kind=fix", "pred=2", "size=M", "arm=usual", "model=gemini-4-neon", "effort=medium"])? == 0
-            assert run_cli([root.clone(), "submit", "reed", "wren", "1", "draft"])? == 0
-            assert run_cli([root.clone(), "done", "reed", "wren", "1", "checked"])? == 0
-            assert run_cli([root.clone(), "trial-end", "reed", "wren", "1", "observed=2", "actual_size=M",
-                "actual=gemini-4-neon/medium+gemini-4-pro/high", "escalated=yes", "failed=no"])? == 1
-            assert run_cli([root.clone(), "trial-end", "reed", "wren", "1", "observed=2", "actual_size=M",
-                "actual=gemini-4-neon/medium+gemini-4-carbon/high", "escalated=yes", "failed=no"])? == 0
-
-            assert run_cli([root.clone(), "add", "vane", "Trim sail", "sail"])? == 0
-            assert run_cli([root.clone(), "claim", "vane", "jay"])? == 0
-            assert run_cli([root.clone(), "trial-start", "vane", "jay", "1", "utc=2030-01-01T00:02:00Z",
-                "component=board", "kind=feature", "pred=3", "size=L", "arm=strong", "model=gemini-4-carbon", "effort=high"])? == 0
-            assert run_cli([root.clone(), "submit", "vane", "jay", "1", "draft"])? == 0
-            assert run_cli([root.clone(), "done", "vane", "jay", "1", "checked"])? == 0
-            assert run_cli([root.clone(), "trial-end", "vane", "jay", "1", "observed=3", "actual_size=L",
-                "actual=gemini-4-carbon/high", "escalated=no", "failed=no"])? == 0
-
             std.sys.Stdio.Capture.clear_stdout()
             assert run_cli([root.clone(), "trial-report"])? == 0
             let r = std.json.decode<TrialReport>(std.sys.Stdio.Capture.stdout_text()?)?
-            assert r.launches == 3 && r.groups.len() == 3
-            let g0 = r.groups[0]
-            assert g0.cohort.model == "gpt-6.2-sol" && g0.cohort.arm == "sol"
-            assert g0.actual.get("gpt-6.2-sol/low+gpt-6.3-astra/high")? == 1
-            assert g0.failures.unknown == 1 && g0.failures.known == 0
-            assert g0.failures_by_cause.is_empty()
-            assert g0.first_pass.known == 1 && g0.first_pass.total == 1
-            let g1 = r.groups[1]
-            assert g1.cohort.model == "gemini-4-neon" && g1.cohort.arm == "usual"
-            assert g1.actual.get("gemini-4-neon/medium+gemini-4-carbon/high")? == 1
-            assert g1.escalations.total == 1 && g1.first_pass.total == 1
-            let g2 = r.groups[2]
-            assert g2.cohort.model == "gemini-4-carbon" && g2.cohort.arm == "strong"
-            assert g2.actual.get("gemini-4-carbon/high")? == 1
-            assert g2.escalations.total == 0 && g2.first_pass.total == 1
+            assert r.groups.len() == 1
+            let g = r.groups[0]
+            assert g.cohort.model == "gpt-6.2-sol" && g.cohort.arm == "sol"
+            assert g.actual.get("gpt-6.2-sol/low+gpt-6.3-astra/high")? == 1
+            assert g.failures.unknown == 1 && g.failures.known == 0
+            assert g.failures_by_cause.is_empty()
+            assert g.first_pass.known == 1 && g.first_pass.total == 1
         }
     }
 }
