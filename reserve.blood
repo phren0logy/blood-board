@@ -1,0 +1,175 @@
+namespace board
+
+priv struct Lead {
+    name: str
+    target: u64
+    status: str
+    candidates: Vec<str> = []
+    samples: Vec<str> = []
+}
+
+priv fn reserve_query(args: Vec<str>) -> Option<Vec<Lead>> {
+    let leads: Vec<Lead> = []
+    let names: Set<str> = Set.new()
+    let i: u64 = 2
+    while i < args.len() {
+        if args[i] != "--lead" || i + 4 >= args.len() { return .None }
+        let name = args[i + 1]
+        let target = std.num.parse_u64(args[i + 2]) ?? 0
+        let status = args[i + 3]
+        if !valid_token(name) || !names.insert(name.clone()) || target == 0 ||
+            args[i + 2].starts_with("+") || (status != "available" && status != "held") { return .None }
+        let lead = Lead { name: name.clone(), target, status: status.clone() }
+        i += 4
+        let empty = args[i] == "--empty"
+        if empty { i += 1 }
+        while i < args.len() && args[i] != "--lead" {
+            if i + 1 >= args.len() || !valid_token(args[i + 1]) { return .None }
+            let id = args[i + 1]
+            if args[i] == "--only" && !empty {
+                if !lead.candidates.contains(id) { lead.candidates.push(id.clone()) }
+            } else if args[i] == "--sample" {
+                if !lead.samples.contains(id) { lead.samples.push(id.clone()) }
+            } else { return .None }
+            i += 2
+        }
+        if !empty && lead.candidates.is_empty() { return .None }
+        leads.push(lead)
+    }
+    if leads.is_empty() { return .None }
+    .Some(leads)
+}
+
+@derive(std.Json)
+priv struct Estimate {
+    pub status: str = "unknown"
+    pub requested: u64
+    pub measured: u64 = 0
+    pub elapsed_seconds: u64 = 0
+    pub coverage_seconds: Option<f64> = .None
+    pub refill_tasks_per_hour: Option<f64> = .None
+}
+
+// Only the final assignment on a completed task landed.
+priv fn estimate(b: Board, lead: Lead, rows: Vec<Trial>, count: u64) -> Estimate {
+    let result = Estimate { requested: lead.samples.len() }
+    let cohorts: Set<str> = Set.new()
+    for t in rows {
+        if !lead.samples.contains(t.id) { continue }
+        let index = task_index(b, t.id)
+        if index == b.tasks.len() || b.tasks[index].lane != "done" ||
+            b.tasks[index].assignment != t.assignment { continue }
+        let .Some(o) = t.finish else { continue }
+        let seconds = std.num.parse_u64(o.elapsed_s) ?? 0
+        if seconds == 0 || o.failed != "no" { continue }
+        let c = t.cohort.clone()
+        let fields: Vec<str> = [c.component, c.kind, c.pred, c.size, c.risk, c.arm, c.model, c.effort]
+        if fields.contains("unknown") || fields.contains("other") { continue }
+        let _ = cohorts.insert(std.json.encode(t.cohort))
+        result.measured += 1
+        result.elapsed_seconds += seconds
+    }
+    if result.measured >= 3 && result.measured == result.requested && cohorts.len() == 1 &&
+        lead.status == "available" && count > 0 {
+        let mean = result.elapsed_seconds.to_f64() / result.measured.to_f64()
+        result.status = "serial estimate"
+        result.coverage_seconds = .Some(mean * count.to_f64())
+        result.refill_tasks_per_hour = .Some(3600.0 / mean)
+    }
+    result
+}
+
+@derive(std.Json)
+priv struct Reserve {
+    pub lead: str
+    pub status: str
+    pub target: u64
+    pub selected: Vec<str>
+    pub blockers: Vec<Attention>
+    pub shortfall: u64
+    pub next: str
+    pub estimate: Estimate
+}
+
+@derive(std.Json)
+priv struct Competition {
+    pub lead: str
+    pub id: str
+    pub other_lead: str
+    pub other_id: str
+    pub reason: str
+}
+
+@derive(std.Json)
+priv struct Reserves {
+    pub revision: u64
+    pub leads: Vec<Reserve> = []
+    pub competition: Vec<Competition> = []
+}
+
+priv fn lead_reserve(b: Board, lead: Lead, rows: Vec<Trial>) -> Reserve {
+    // plan's empty filter means unrestricted. An empty lead has no choices.
+    let batch = Batch { revision: b.revision }
+    if !lead.candidates.is_empty() && lead.status == "available" {
+        batch = plan_candidates(b, b.tasks.len(), lead.candidates)
+    }
+    let waiting = batch.skipped.len()
+    for task in b.tasks {
+        if !lead.candidates.contains(task.id) { continue }
+        if task.lane != "ready" || lead.status == "held" {
+            let reason = if task.lane != "ready" { "lane ${task.lane}" } else { "lead held" }
+            batch.skipped.push(Attention { id: task.id.clone(), reason })
+        }
+    }
+    let n = batch.selected.len()
+    let shortfall = lead.target - std.num.min(n, lead.target)
+    let next = if lead.status == "held" { "clear lead hold" }
+        else if shortfall == 0 { "target met" }
+        else if waiting == 0 { "supply more candidates" }
+        else { "clear blocker for ${batch.skipped[0].id}: ${batch.skipped[0].reason}, then replan or supply more candidates" }
+    let forecast = estimate(b, lead, rows, n)
+    Reserve { lead: lead.name.clone(), status: lead.status.clone(), target: lead.target,
+        selected: batch.selected, blockers: batch.skipped, shortfall, next, estimate: forecast }
+}
+
+priv fn reserves(b: Board, leads: Vec<Lead>, rows: Vec<Trial>) -> Reserves {
+    let result = Reserves { revision: b.revision }
+    for lead in leads {
+        let current = lead_reserve(b, lead, rows)
+        for prior in result.leads {
+            for id in prior.selected {
+                let a = b.tasks[task_index(b, id)]
+                for other in current.selected {
+                    let reason = if id == other { "same task" }
+                        else { planning_conflict(a, b.tasks[task_index(b, other)], "selected") }
+                    if !reason.is_empty() {
+                        result.competition.push(Competition { lead: prior.lead.clone(), id: id.clone(),
+                            other_lead: lead.name.clone(), other_id: other.clone(), reason })
+                    }
+                }
+            }
+        }
+        result.leads.push(current)
+    }
+    result
+}
+
+priv fn reserve_cli(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    let .Some(leads) = reserve_query(args) else {
+        return reject("Invalid reserve arguments", "Repeat --lead NAME TARGET available|held (--empty or repeated --only ID) [--sample ID]...")
+    }
+    let b = load_board(args[0])?
+    let samples = false
+    for lead in leads {
+        if !lead.samples.is_empty() { samples = true }
+        for ids in [lead.candidates.clone(), lead.samples.clone()] {
+            for id in ids {
+                if task_index(b, id) == b.tasks.len() {
+                    return reject("Unknown task ID: $id", "Check IDs for ${lead.name}.")
+                }
+            }
+        }
+    }
+    let rows = if samples { read_trials(std.path.join(args[0], TRIAL_FILE))? } else { [] }
+    output(std.json.encode(reserves(b, leads, rows)))?
+}

@@ -165,6 +165,62 @@ Keep one writable folder and avoid
 live synchronized copies. Session IDs are labels. Anyone with write access
 can alter the files. Keep secrets and private conversations out of the board.
 
+## Reserve by lead
+
+Run one read-only query for all leads. For example, on a fresh folder
+with the following invented tasks, the first lead meets its target,
+the second waits for the parent scope and a prerequisite, and the
+third has no candidates. The fourth competes with the first for wax.
+
+```sh
+./bboard "$demo" add oak Tree wood
+./bboard "$demo" claim oak jay
+./bboard "$demo" add bark Bark wood/bark
+./bboard "$demo" add leaf Leaf green --after oak
+./bboard "$demo" add ink Ink paint
+./bboard "$demo" add wax Wax seal
+./bboard "$demo" reserve \
+  --lead sun 2 available --only ink --only wax \
+  --lead rain 2 available --only bark --only leaf \
+  --lead mist 1 available --empty \
+  --lead moon 1 available --only wax
+```
+
+Each unique lead name uses the task ID grammar. Give a positive target
+and either `available` or `held`. A held lead selects nothing until the
+caller clears that hold in a new query. Supply `--empty` or repeat
+`--only ID` within each group. Duplicate IDs count once per group.
+Unknown candidate or sample IDs reject the entire query.
+
+The top-level journal revision applies to every group. Each runs the
+same greedy scan as `plan` across its full list, even beyond the target.
+Shortfall counts missing choices down to zero. Blockers include the
+first plan refusal per skipped ready task and the lane of excluded
+tasks, including pending proposals. Check again after resolving a
+blocker. Other blockers may remain. Competition lists pairs of selected
+IDs that are identical or have overlapping scopes across leads. Do not
+sum independent plans. No choice grants ownership or saves a hold.
+
+### Optional estimates
+
+Repeat `--sample ID` inside a group only for completed tasks you judge
+comparable to **all** its choices. The board has no launch predictions
+for unassigned work and cannot verify that judgment. The query reads
+the optional trial file only when requested. Its measurements are a
+separate snapshot, outside the journal revision. Missing evidence leaves
+the estimate unknown. Malformed trial files fail the read.
+
+For an available lead with choices, require at least three distinct
+examples, all in one fully specified launch cohort (no unknown or other
+fields). Every final landed assignment must have a finished trial with
+`failed=no` and positive measured `elapsed_s`. The report gives requested
+and qualifying counts and total measured seconds. For one serial worker,
+coverage in seconds is the number selected times mean elapsed seconds.
+The estimated refill demand in tasks per hour is 3600 divided by that
+mean. This estimates consumption under continuous work, not observed
+arrivals or agent activity. No time comes from claims, submission delays
+or open activity intervals. No logging is enabled or required.
+
 ## Automatic HTML view
 
 Run `./bboard "$root" enable-view` once to create or replace

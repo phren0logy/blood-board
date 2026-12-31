@@ -8,6 +8,8 @@ Usage: bboard DIRECTORY ACTION [ARGUMENTS]
   plan --limit N [--only ID]...
                             Advisory JSON batch with slash overlap checks
                             Repeat --only to restrict candidates in creation order
+  reserve --lead NAME TARGET available|held (--empty | --only ID [--only ID]...) [--sample ID]...
+                            Repeat --lead for independent plans at one revision
   summary                   JSON counts, task IDs and reasons by status
   proposals                 JSON revision and pending tasks in creation order
   history [--search TERM] [--page N]
@@ -153,6 +155,7 @@ priv fn run_cli(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys
         return output(HELP)?
     }
     if args.len() >= 2 && !args[0].is_empty() {
+        if args[1] == "reserve" { return reserve_cli(args)? }
         if args[1] == "trial-start" || args[1] == "trial-end" || args[1] == "trial-fixes" {
             return trial_cli(args, ActivityWindow {})
         }
