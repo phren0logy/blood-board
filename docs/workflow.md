@@ -95,7 +95,14 @@ overlapping paths or shared interfaces a common label, even across checkouts.
   separating `unclaimed_choices` (`independent_choices` and
   `conflicting_choices`) from ready tasks in `blocked_prerequisites` and
   `blocked_scopes`, alongside `pending_proposals`, `outstanding_review`,
-  `missing_handoffs` and `claims_needing_attention`. `observability` marks
+  `missing_handoffs`, `sessions`, `handoff_check` and
+  `claims_needing_attention`. `sessions` counts distinct session labels holding
+  active cards (`distinct_sessions`, `multi_card_sessions`,
+  `shared_session_cards`) without treating session labels as people.
+  `handoff_check` lists actionable IDs (`action_ids`) across missing handoffs,
+  shared-session cards, returned cards without resubmission, and—only when
+  explicit `--as-of YYYY-MM-DDTHH:MM:SSZ --stale-after SECONDS` is passed—old
+  open observations from `.board-activity.tsv`. `observability` marks
   `worker_capacity` and `agent_liveness` as `unknown` without inventing live
   telemetry.
   * `health --writers 3` asks whether two batches of three fit. The

@@ -284,7 +284,8 @@ test "MCP stale ownership revision and overlap refusals preserve private state" 
         let output = std.text.join(replies, "")
         assert !output.contains("hidden-") && !output.contains(root) && !output.contains("owl") && !output.contains("fox")
         let reports = std.text.join(replies.slice(2, 5), "")
-        assert !reports.contains("session") && !reports.contains("blocked:") && !reports.contains("reasons")
+        assert !reports.contains("\"session\":") && !reports.contains("blocked:")
+        assert std.json.Cursor.new(replies[2]).field("result")?.field("structuredContent")?.field("claims_needing_attention")?.index(0)?.opt_field("reasons")?.is_none()
         let health = std.json.Cursor.new(replies[2]).field("result")?.field("structuredContent")?
         assert health.field("claims_needing_attention")?.index(0)?.field("lane")?.as_str()? == "blocked"
         assert health.field("counts")?.field("blocked_scopes")?.as_u64()? == 1
@@ -502,5 +503,62 @@ test "MCP capabilities page exposes counts without private context" {
         let damaged = exchange(root, call_frame("capabilities", "{}"))?[0]
         assert damaged.contains("context_unavailable") && !damaged.contains("hidden-damage")
         assert load_board(root)?.revision == 3
+    }
+}
+
+test "MCP health exposes distinct sessions, handoff checks, and explicit stale open observations without private text" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let root = dir.join("harbor")?
+        provide { std.sys.Stdio.Capture } {
+            assert run_cli([root.clone(), "add", "alpha", "Hull", "hull"])? == 0
+            assert run_cli([root.clone(), "add", "beta", "Deck", "deck"])? == 0
+            assert run_cli([root.clone(), "add", "gamma", "Mast", "mast"])? == 0
+            assert run_cli([root.clone(), "claim", "alpha", "fox"])? == 0
+            assert run_cli([root.clone(), "handoff", "alpha", "fox", "1", "hidden-brief-a"])? == 0
+            assert run_cli([root.clone(), "claim", "beta", "fox"])? == 0
+            assert run_cli([root.clone(), "claim", "gamma", "owl"])? == 0
+            assert run_cli([root.clone(), "handoff", "gamma", "owl", "1", "hidden-brief-g"])? == 0
+            assert run_cli([root.clone(), "submit", "gamma", "owl", "1", "hidden-patch"])? == 0
+            assert run_cli([root.clone(), "return", "gamma", "owl", "1", "hidden-return-reason"])? == 0
+        }
+        std.sys.write_text(std.path.join(root, ACTIVITY_FILE),
+            "$ACTIVITY_HEADER\n2030-01-01T00:00:00Z\thidden_alias\tgamma\tcoding\n")?
+
+        let input = call_frame("health", r#"{"as_of":"2030-01-01T00:20:00Z","stale_after_seconds":600}"#)
+        input.push(call_frame("health", r#"{"as_of":"2030-01-01T00:20:00Z"}"#))
+        input.push(call_frame("health", r#"{"stale_after_seconds":600}"#))
+        input.push(call_frame("health", r#"{"as_of":"not-a-time","stale_after_seconds":600}"#))
+        let replies = exchange(root, input)?
+        assert replies.len() == 4
+        let body = std.json.Cursor.new(replies[0]).field("result")?.field("structuredContent")?
+        assert body.field("sessions")?.field("distinct_sessions")?.as_u64()? == 2
+        assert body.field("sessions")?.field("multi_card_sessions")?.as_u64()? == 1
+        assert body.field("sessions")?.field("shared_session_cards")?.decode<Vec<str>>()? == ["alpha", "beta"]
+        let check = body.field("handoff_check")?
+        assert check.field("missing_handoffs")?.decode<Vec<str>>()? == ["beta"]
+        assert check.field("returned_without_resubmission")?.decode<Vec<str>>()? == ["gamma"]
+        assert check.field("action_ids")?.decode<Vec<str>>()? == ["alpha", "beta", "gamma"]
+        assert check.field("activity_status")?.as_str()? == "observed"
+        assert check.field("old_open_observations")?.index(0)?.field("id")?.as_str()? == "gamma"
+        assert check.field("old_open_observations")?.index(0)?.field("elapsed_seconds")?.as_u64()? == 1200
+        assert check.field("items")?.index(1)?.field("reasons")?.decode<Vec<str>>()? == ["missing_handoff", "shared_session"]
+        assert check.field("items")?.index(2)?.field("reasons")?.decode<Vec<str>>()? == ["returned_without_resubmission", "overdue_observation"]
+        for secret in ["fox", "owl", "hidden-", "hidden_alias", root.clone()] {
+            assert !replies[0].contains(secret)
+        }
+        for i in 1..4 { assert replies[i].contains("invalid_arguments") }
+
+        // CLI health also accepts explicit --as-of and --stale-after together and rejects lone flags.
+        provide { std.sys.Stdio.Capture } {
+            assert run_cli([root.clone(), "health", "--as-of", "2030-01-01T00:20:00Z"])? == 1
+            assert run_cli([root.clone(), "health", "--stale-after", "600"])? == 1
+            std.sys.Stdio.Capture.clear_stdout()
+            assert run_cli([root.clone(), "health", "--as-of", "2030-01-01T00:20:00Z", "--stale-after", "600"])? == 0
+            let cli_h = std.json.decode<Health>(std.sys.Stdio.Capture.stdout_text()?)?
+            assert cli_h.sessions.distinct_sessions == 2
+            assert cli_h.handoff_check.old_open_observations.len() == 1
+        }
     }
 }

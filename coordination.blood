@@ -391,6 +391,86 @@ priv fn two_batches(writers: u64, compatible: u64) -> Option<Refill> {
     .Some(Refill { writers, target, shortfall, next })
 }
 
+@derive(Eq, std.Json)
+pub struct SessionLoad {
+    pub distinct_sessions: u64 = 0
+    pub multi_card_sessions: u64 = 0
+    pub shared_session_cards: Vec<str> = []
+    pub note: str = "Counts distinct session labels holding active assignments; session labels are not people or live-agent telemetry."
+}
+
+@derive(Eq, std.Json)
+pub struct OldOpenObservation {
+    pub id: str
+    pub kind: str
+    pub phase: str
+    pub elapsed_seconds: u64
+}
+
+@derive(Eq, std.Json)
+pub struct HandoffAction {
+    pub id: str
+    pub lane: str
+    pub reasons: Vec<str> = []
+    pub next: str = ""
+}
+
+@derive(Eq, std.Json)
+pub struct HandoffCheck {
+    pub missing_handoffs: Vec<str> = []
+    pub shared_session_cards: Vec<str> = []
+    pub returned_without_resubmission: Vec<str> = []
+    pub old_open_observations: Vec<OldOpenObservation> = []
+    pub as_of: str = ""
+    @std.Json(omit_empty)
+    pub stale_after_seconds: Option<u64> = .None
+    pub activity_status: str = "not_checked"
+    pub action_ids: Vec<str> = []
+    pub items: Vec<HandoffAction> = []
+    pub note: str = "Flags assignments needing a coordinator handoff check without guessing liveness or releasing claims."
+}
+
+priv fn handoff_action_next(reasons: Vec<str>) -> str {
+    if reasons.contains("pending_review") {
+        return "Verify the review submission and record done or return."
+    }
+    if reasons.contains("overdue_observation") {
+        return "Inspect the overdue open observation with activity and show before deciding."
+    }
+    if reasons.contains("returned_without_resubmission") {
+        return "Inspect the returned card with show or active before resuming or replacing."
+    }
+    if reasons.contains("blocked_claim") {
+        return "Inspect the blocked card with show or active, then resume or replace."
+    }
+    if reasons.contains("missing_handoff") {
+        return "Record a handoff reference or inspect the active assignment with show."
+    }
+    "Inspect multi-card session assignments with active before assigning more work."
+}
+
+priv fn rebuild_handoff_items(mut check: HandoffCheck, board: Board) {
+    let overdue: Set<str> = Set.new()
+    for obs in check.old_open_observations { let _ = overdue.insert(obs.id.clone()) }
+    check.action_ids = []
+    check.items = []
+    for task in board.tasks {
+        if !holds_scope(task) { continue }
+        let reasons: Vec<str> = []
+        if check.missing_handoffs.contains(task.id) { reasons.push("missing_handoff") }
+        if check.shared_session_cards.contains(task.id) { reasons.push("shared_session") }
+        if check.returned_without_resubmission.contains(task.id) { reasons.push("returned_without_resubmission") }
+        if overdue.contains(task.id) { reasons.push("overdue_observation") }
+        if task.lane == "review" { reasons.push("pending_review") }
+        if task.lane == "blocked" { reasons.push("blocked_claim") }
+        if !reasons.is_empty() {
+            check.action_ids.push(task.id.clone())
+            let next = handoff_action_next(reasons)
+            check.items.push(HandoffAction { id: task.id.clone(), lane: task.lane.clone(), reasons, next })
+        }
+    }
+}
+
 @derive(std.Json)
 pub struct Health {
     pub revision: u64
@@ -408,8 +488,18 @@ pub struct Health {
     pub pending_proposals: Vec<str>
     pub outstanding_review: Vec<str>
     pub missing_handoffs: Vec<str>
+    pub sessions: SessionLoad = SessionLoad {}
+    pub handoff_check: HandoffCheck = HandoffCheck {}
     pub claims_needing_attention: Vec<ClaimAttention>
     pub observability: Observability
+}
+
+priv fn attach_open_observations(mut h: Health, board: Board, as_of: str, stale_after: u64, move scan: OpenObservationScan) {
+    h.handoff_check.as_of = as_of.clone()
+    h.handoff_check.stale_after_seconds = .Some(stale_after)
+    h.handoff_check.activity_status = scan.status
+    h.handoff_check.old_open_observations = scan.items
+    rebuild_handoff_items(mut h.handoff_check, board)
 }
 
 pub fn board_health(board: Board, writers: u64 = 0) -> Health {
@@ -420,11 +510,24 @@ pub fn board_health(board: Board, writers: u64 = 0) -> Health {
     let pending_proposals: Vec<str> = []
     let outstanding_review: Vec<str> = []
     let missing_handoffs: Vec<str> = []
+    let returned_without_resubmission: Vec<str> = []
+    let session_counts: Map<str, u64> = Map.new()
     let claims_attention: Vec<ClaimAttention> = []
     let working: u64 = 0
     let blocked: u64 = 0
     let done: u64 = 0
     let declined: u64 = 0
+    for task in board.tasks {
+        if holds_scope(task) && !task.session.is_empty() {
+            let count = session_counts.get(task.session) ?? 0
+            session_counts.insert(task.session.clone(), count + 1)
+        }
+    }
+    let shared_session_cards: Vec<str> = []
+    let multi_card_sessions: u64 = 0
+    session_counts.for_each { _, count =>
+        if count >= 2 { multi_card_sessions += 1 }
+    }
     for task in board.tasks {
         match task.lane {
             "ready" => {
@@ -444,7 +547,13 @@ pub fn board_health(board: Board, writers: u64 = 0) -> Health {
             }
             "working" | "blocked" | "review" => {
                 let reasons: Vec<str> = []
-                if task.lane == "working" { working += 1 }
+                if task.lane == "working" {
+                    working += 1
+                    if !task.note.is_empty() && task.submission.is_empty() {
+                        returned_without_resubmission.push(task.id.clone())
+                        reasons.push("returned without resubmission")
+                    }
+                }
                 if task.lane == "blocked" {
                     blocked += 1
                     reasons.push("blocked: ${task.note}")
@@ -452,6 +561,10 @@ pub fn board_health(board: Board, writers: u64 = 0) -> Health {
                 if task.lane == "review" {
                     outstanding_review.push(task.id.clone())
                     reasons.push("awaiting review")
+                }
+                if !task.session.is_empty() && (session_counts.get(task.session) ?? 0) >= 2 {
+                    shared_session_cards.push(task.id.clone())
+                    reasons.push("session holds multiple active cards")
                 }
                 let has_handoff = !task.handoff.is_empty()
                 if !has_handoff {
@@ -472,6 +585,17 @@ pub fn board_health(board: Board, writers: u64 = 0) -> Health {
             _ => ()
         }
     }
+    let sessions = SessionLoad {
+        distinct_sessions: session_counts.len(),
+        multi_card_sessions,
+        shared_session_cards: shared_session_cards.clone(),
+    }
+    let handoff_check = HandoffCheck {
+        missing_handoffs: missing_handoffs.clone(),
+        shared_session_cards,
+        returned_without_resubmission,
+    }
+    rebuild_handoff_items(mut handoff_check, board)
     let rec = recommend_candidates(board, board.tasks.len(), [])
     let conflicting: Vec<Attention> = []
     for item in rec.blocked {
@@ -539,6 +663,7 @@ pub fn board_health(board: Board, writers: u64 = 0) -> Health {
         unclaimed_choices: unclaimed, independent_choices: independent,
         conflicting_choices: conflicting, blocked_prerequisites: blocked_prereqs,
         blocked_scopes, pending_proposals, outstanding_review, missing_handoffs,
+        sessions, handoff_check,
         claims_needing_attention: claims_attention,
         observability: Observability {
             worker_capacity: "unknown", agent_liveness: "unknown",

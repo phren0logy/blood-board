@@ -23,8 +23,9 @@ Quick workflow (prefer bounded plan/recommend and changes --since N for routine 
   reserve --lead NAME TARGET available|held (--empty | --only ID [--only ID]...) [--sample ID]...
                             Repeat --lead for independent plans, disjoint joint and two-batch shortfall at one revision
   summary                   JSON counts, task IDs and reasons by status
-  health [--writers N]      Show available work, blockers and reviews that could unblock tasks
-                            With N writers, show how many more choices two batches need
+  health [--writers N] [--as-of UTC --stale-after SECONDS]
+                            Show available work, distinct session counts, handoff checks and reviews
+                            With N writers, show two-batch shortfall; with --as-of and --stale-after, flag old open observations
   changes --since REVISION  Ordered journal delta after REVISION with current revision cursor
   proposals                 JSON revision and pending tasks in creation order
   capabilities [--capability NAME]
@@ -199,13 +200,46 @@ priv fn run_cli(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys
         if args[1] == "reserve" { return reserve_cli(args)? }
         if args[1] == "capabilities" || args[1] == "context" { return capabilities_cli(args)? }
         if args[1] == "health" && args.len() > 2 {
-            let usage = "Use health --writers N with a positive writer count up to 9223372036854775807."
-            if args.len() != 4 || args[2] != "--writers" || args[3].starts_with("+") {
-                return reject("Invalid health arguments", usage)
+            let usage = "Use health [--writers N] [--as-of YYYY-MM-DDTHH:MM:SSZ --stale-after SECONDS]."
+            let writers: u64 = 0
+            let has_writers = false
+            let as_of_str = ""
+            let as_of_sec: Option<u64> = .None
+            let stale_after: Option<u64> = .None
+            let i: u64 = 2
+            while i < args.len() {
+                if i + 1 >= args.len() { return reject("Invalid health arguments", usage) }
+                let flag = args[i]
+                let val = args[i + 1]
+                if flag == "--writers" && !has_writers {
+                    if val.starts_with("+") { return reject("Invalid writer count", usage) }
+                    writers = std.num.parse_u64(val) ?? 0
+                    if writers == 0 || writers > std.u64.MAX / 2 { return reject("Invalid writer count", usage) }
+                    has_writers = true
+                } else if flag == "--as-of" && as_of_sec.is_none() {
+                    let .Some(sec) = utc_seconds(val) else { return reject("Invalid --as-of UTC timestamp", usage) }
+                    as_of_str = val.clone()
+                    as_of_sec = .Some(sec)
+                } else if flag == "--stale-after" && stale_after.is_none() {
+                    if val.starts_with("+") { return reject("Invalid --stale-after seconds", usage) }
+                    let secs = std.num.parse_u64(val) ?? 0
+                    if secs == 0 { return reject("Invalid --stale-after seconds", usage) }
+                    stale_after = .Some(secs)
+                } else {
+                    return reject("Invalid health arguments", usage)
+                }
+                i += 2
             }
-            let writers = std.num.parse_u64(args[3]) ?? 0
-            if writers == 0 || writers > std.u64.MAX / 2 { return reject("Invalid writer count", usage) }
-            return output(std.json.encode(board_health(load_board(args[0])?, writers)))?
+            if as_of_sec.is_some() != stale_after.is_some() {
+                return reject("Supply both --as-of and --stale-after together", usage)
+            }
+            let b = load_board(args[0])?
+            let h = board_health(b, writers)
+            if as_of_sec is .Some(at) && stale_after is .Some(secs) {
+                let scan = read_open_observations(args[0], at, secs)
+                attach_open_observations(mut h, b, as_of_str, secs, move scan)
+            }
+            return output(std.json.encode(h))?
         }
         if args[1] == "trial-start" || args[1] == "trial-end" || args[1] == "trial-fixes" {
             return trial_cli(args, ActivityWindow {})

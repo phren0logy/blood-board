@@ -408,3 +408,42 @@ test "two batches count compatible work and keep integration candidates waiting"
     assert full.integration_candidates.is_empty()
     assert full.refill is .Some(r) && r.shortfall == 0
 }
+
+test "health counts distinct sessions and flags multi-card, missing-handoff, returned, and old open observations" {
+    let b = Board { revision: 0, tasks: [] }
+    b = accepted(b, add_task("alpha", "hull"))
+    b = accepted(b, add_task("beta", "deck"))
+    b = accepted(b, add_task("gamma", "mast"))
+    b = accepted(b, request("claim", "alpha", "fox", 0, ""))
+    b = accepted(b, request("handoff", "alpha", "fox", 1, "brief-a"))
+    b = accepted(b, request("claim", "beta", "fox", 0, ""))
+    b = accepted(b, request("claim", "gamma", "owl", 0, ""))
+    b = accepted(b, request("handoff", "gamma", "owl", 1, "brief-g"))
+    b = accepted(b, request("submit", "gamma", "owl", 1, "patch-g"))
+    b = accepted(b, request("return", "gamma", "owl", 1, "fix edge case"))
+
+    let h = board_health(b)
+    assert h.sessions.distinct_sessions == 2
+    assert h.sessions.multi_card_sessions == 1
+    assert h.sessions.shared_session_cards == ["alpha", "beta"]
+    assert h.handoff_check.missing_handoffs == ["beta"]
+    assert h.handoff_check.shared_session_cards == ["alpha", "beta"]
+    assert h.handoff_check.returned_without_resubmission == ["gamma"]
+    assert h.handoff_check.action_ids == ["alpha", "beta", "gamma"]
+    assert h.handoff_check.activity_status == "not_checked"
+    assert h.handoff_check.old_open_observations.is_empty()
+
+    let log = "$ACTIVITY_HEADER\n2030-01-01T00:00:00Z\tagent1\tgamma\tcoding\n2030-01-01T00:15:00Z\tjob1\talpha\tjob-ci\n"
+    let scan = open_observations_at(log, 1893457200, 600)
+    attach_open_observations(mut h, b, "2030-01-01T00:20:00Z", 600, move scan)
+    assert h.handoff_check.activity_status == "observed"
+    assert h.handoff_check.stale_after_seconds == .Some(600)
+    assert h.handoff_check.old_open_observations.len() == 1
+    assert h.handoff_check.old_open_observations[0].id == "gamma"
+    assert h.handoff_check.old_open_observations[0].kind == "agent"
+    assert h.handoff_check.old_open_observations[0].elapsed_seconds == 1200
+    assert h.handoff_check.items.len() == 3
+    assert h.handoff_check.items[0].id == "alpha" && h.handoff_check.items[0].reasons == ["shared_session"]
+    assert h.handoff_check.items[1].id == "beta" && h.handoff_check.items[1].reasons == ["missing_handoff", "shared_session"]
+    assert h.handoff_check.items[2].id == "gamma" && h.handoff_check.items[2].reasons == ["returned_without_resubmission", "overdue_observation"]
+}

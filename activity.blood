@@ -36,7 +36,13 @@ priv struct Activity {
 
 priv struct Observation {
     at: u64
+    card: str = ""
     phase: str
+}
+
+priv struct OpenObservationScan {
+    status: str = "not_checked"
+    items: Vec<OldOpenObservation> = []
 }
 
 priv fn is_transition(action: str) -> bool {
@@ -227,7 +233,7 @@ priv fn summarize_with(text: str, window: ActivityWindow, visit: (str, str, u64)
             }
         }
         let base = base_phase(phase)
-        if base != "end" { pending.insert(key.clone(), Observation { at, phase: base.clone() }) }
+        if base != "end" { pending.insert(key.clone(), Observation { at, card: row[2].clone(), phase: base.clone() }) }
     }
     report.open_intervals = pending.len()
     pending.for_each { key, observation =>
@@ -252,6 +258,53 @@ priv fn summarize_with(text: str, window: ActivityWindow, visit: (str, str, u64)
         report.average_agents = report.working_seconds.to_f64() / report.elapsed_seconds.to_f64()
     }
     report
+}
+
+priv fn open_observations_at(text: str, as_of: u64, stale_after: u64) -> OpenObservationScan {
+    let scan = OpenObservationScan { status: "empty" }
+    let pending: Map<str, Observation> = Map.new()
+    let last: u64 = 0
+    for line in text.lines() {
+        if line == ACTIVITY_HEADER || line.is_empty() { continue }
+        let row = line.split("\t")
+        if row.len() != 4 || !valid_token(row[2]) { continue }
+        let alias = row[1].clone()
+        let phase = row[3].clone()
+        let transition = alias == "@" && is_transition(phase)
+        if !transition && (!valid_token(alias) || !known_phase(phase)) { continue }
+        let .Ok(stamp) = try std.time.parse_rfc3339(row[0]) else { continue }
+        if stamp.ns < 0 { continue }
+        let at = (stamp.ns / 1000000000).to_u64()
+        if at > as_of || at < last { continue }
+        scan.status = "observed"
+        last = at
+        if transition { continue }
+        let job = phase.starts_with("job-")
+        let key = if job { "job:$alias" } else { "agent:$alias" }
+        let _ = pending.remove(key)
+        let base = base_phase(phase)
+        if base != "end" { pending.insert(key.clone(), Observation { at, card: row[2].clone(), phase: base.clone() }) }
+    }
+    pending.for_each { key, obs =>
+        let elapsed = as_of - obs.at
+        if elapsed >= stale_after {
+            let kind = if key.starts_with("job:") { "job" } else { "agent" }
+            scan.items.push(OldOpenObservation {
+                id: obs.card.clone(), kind, phase: obs.phase.clone(), elapsed_seconds: elapsed
+            })
+        }
+    }
+    scan
+}
+
+priv fn read_open_observations(root: str, as_of: u64, stale_after: u64) -> OpenObservationScan needs { std.sys.Fs } {
+    let path = std.path.join(root, ACTIVITY_FILE)
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow(path, ACTIVITY_LIMIT) catch {
+        std.sys.IoError { kind: .NotFound, .. } => return OpenObservationScan { status: "disabled" }
+        std.sys.IoError { .. } => return OpenObservationScan { status: "unavailable" }
+    }
+    let .Ok(text) = try bytes.to_str() else { return OpenObservationScan { status: "unavailable" } }
+    open_observations_at(text, as_of, stale_after)
 }
 
 priv fn read_activity(root: str) -> Activity needs { std.sys.Fs } {
