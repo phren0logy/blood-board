@@ -12,6 +12,16 @@ pub struct Task {
     pub landing: str,
     pub assignment: u64,
     pub handoff: str = "",
+    pub scopes: Vec<str> = [],
+    pub prerequisites: Vec<str> = [],
+}
+
+// Only add-plan encodes this payload in Command.scope. Legacy add records
+// keep their canonical JSON and every original label remains literal.
+@derive(std.Json)
+pub struct Plan {
+    pub scopes: Vec<str>,
+    pub prerequisites: Vec<str>,
 }
 
 @derive(Eq, std.Json)
@@ -49,14 +59,39 @@ priv fn holds_scope(task: Task) -> bool {
     task.lane == "working" || task.lane == "blocked" || task.lane == "review"
 }
 
+priv fn overlaps(a: Task, b: Task) -> bool {
+    if a.scopes.is_empty() {
+        if b.scopes.is_empty() { return a.scope == b.scope }
+        return b.scopes.contains(a.scope)
+    }
+    if b.scopes.is_empty() { return a.scopes.contains(b.scope) }
+    for label in a.scopes {
+        if b.scopes.contains(label) { return true }
+    }
+    false
+}
+
+priv fn task_index(board: Board, id: str) -> u64 {
+    for i in 0..board.tasks.len() {
+        if board.tasks[i].id == id { return i }
+    }
+    board.tasks.len()
+}
+
 priv fn apply_to_task(board: Board, mut task: Task, c: Command) -> str {
     if !c.scope.is_empty() { return "only add accepts a scope" }
     if !valid_token(c.session) { return "session must be 1-64 ASCII letters, digits, dots, underscores or hyphens" }
     if c.action == "claim" {
         if c.assignment != 0 || !c.value.is_empty() { return "claim takes only an ID and session" }
         if task.lane != "ready" { return "only ready tasks can be claimed" }
+        for id in task.prerequisites {
+            let i = task_index(board, id)
+            if i == board.tasks.len() || board.tasks[i].lane != "done" {
+                return "waiting for prerequisite $id"
+            }
+        }
         for other in board.tasks {
-            if holds_scope(other) && other.scope == task.scope {
+            if holds_scope(other) && overlaps(task, other) {
                 return "scope already held by task ${other.id}"
             }
         }
@@ -132,23 +167,40 @@ pub fn decide(board: Board, command: Command) -> Decision {
     if !valid_token(command.id) {
         return .Refused("ID must be 1-64 ASCII letters, digits, dots, underscores or hyphens")
     }
-    let index = board.tasks.len()
-    for i in 0..board.tasks.len() {
-        if board.tasks[i].id == command.id {
-            index = i
-            break
-        }
-    }
+    let index = task_index(board, command.id)
     let next = board.clone()
-    if command.action == "add" {
+    if command.action == "add" || command.action == "add-plan" {
         if index != board.tasks.len() { return .Refused("task ID already exists") }
         if !command.session.is_empty() || command.assignment != 0 {
             return .Refused("add cannot assign a session or number")
         }
         if command.value.trim_view().is_empty() { return .Refused("add requires a title") }
-        if command.scope.trim_view().is_empty() { return .Refused("add requires a scope") }
+        let plan = if command.action == "add" {
+            Plan { scopes: [command.scope.clone()], prerequisites: [] }
+        } else {
+            let decoded = std.json.decode<Plan>(command.scope) catch {
+                std.json.Bad { .. } => return .Refused("invalid task plan"),
+            }
+            if std.json.encode(decoded) != command.scope { return .Refused("invalid task plan") }
+            decoded
+        }
+        if plan.scopes.is_empty() { return .Refused("add requires a scope") }
+        let labels: Set<str> = Set.new()
+        for label in plan.scopes {
+            if label.trim_view().is_empty() { return .Refused("add requires a scope") }
+            if !labels.insert(label.clone()) { return .Refused("duplicate scope") }
+        }
+        // Immutable edges to earlier IDs strictly decrease creation order.
+        // A cycle would require a forward edge or a repeated task ID.
+        let ids: Set<str> = Set.new()
+        for id in plan.prerequisites {
+            if !valid_token(id) || id == command.id { return .Refused("invalid prerequisite ID") }
+            if !ids.insert(id.clone()) { return .Refused("duplicate prerequisite") }
+            if task_index(board, id) == board.tasks.len() { return .Refused("unknown prerequisite $id") }
+        }
         next.tasks.push(Task {
-            id: command.id.clone(), title: command.value.clone(), scope: command.scope.clone(),
+            id: command.id.clone(), title: command.value.clone(), scope: std.text.join(plan.scopes, ", "),
+            scopes: plan.scopes.clone(), prerequisites: plan.prerequisites.clone(),
             lane: "ready", session: "", note: "", submission: "", landing: "", assignment: 0,
         })
     } else {

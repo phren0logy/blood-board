@@ -138,3 +138,57 @@ test "handoff follows one assignment without changing blocker or review evidence
     b = accepted(b, request("replace", "a", "owl", 2, "fox"))
     assert refused(b, brief)
 }
+
+priv fn planned(id: str, move scopes: Vec<str>, move prerequisites: Vec<str>) -> Command {
+    Command { action: "add-plan", scope: std.json.encode(Plan { scopes, prerequisites }), ..add_task(id, "") }
+}
+
+test "plans reject missing, self, cyclic and malformed inputs" {
+    let b = Board { revision: 0, tasks: [] }
+    assert refused(b, planned("a", ["ink"], ["a"]))
+    assert refused(b, planned("a", ["ink"], ["b"]))
+    b = accepted(b, add_task("a", "ink"))
+    b = accepted(b, planned("b", ["pen"], ["a"]))
+    assert refused(b, planned("a", ["ink"], ["b"]))
+    assert refused(b, planned("c", ["ink"], ["a", "missing"]))
+    assert refused(b, planned("c", ["ink"], ["a", "a"]))
+    assert refused(b, planned("c", [], []))
+    assert refused(b, planned("c", ["ink", " "], []))
+    assert refused(b, planned("c", ["ink", "ink"], []))
+    assert refused(b, Command { action: "add-plan", ..add_task("c", "bad") })
+}
+
+test "plans refuse a second scope conflict without reserving the first" {
+    let b = Board { revision: 0, tasks: [] }
+    b = accepted(b, planned("a", ["quill", "ink"], []))
+    b = accepted(b, planned("b", ["paper", "ink"], []))
+    b = accepted(b, add_task("c", "paper"))
+    b = accepted(b, request("claim", "a", "fox", 0, ""))
+    let claim = request("claim", "b", "owl", 0, "")
+    assert refused(b, claim)
+    assert !claimable(b, b.tasks[1])
+    b = accepted(b, request("claim", "c", "bee", 0, ""))
+    assert b.tasks[1].assignment == 0
+    assert b.revision == 5
+}
+
+test "plans wait for every landing in claims and snapshots" {
+    let b = Board { revision: 0, tasks: [] }
+    b = accepted(b, add_task("a", "ink"))
+    b = accepted(b, add_task("b", "paper"))
+    b = accepted(b, planned("c", ["press", "binding"], ["a", "b"]))
+    let claim = request("claim", "c", "owl", 0, "")
+    for id in ["a", "b"] {
+        b = accepted(b, request("claim", id, "fox", 0, ""))
+        b = accepted(b, request("submit", id, "fox", 1, "proof"))
+        assert refused(b, claim)
+        assert !claimable(b, b.tasks[2])
+        assert render_markdown(b).contains("waiting for prerequisite $id")
+        assert render_html(b).contains("waiting for prerequisite $id")
+        b = accepted(b, request("done", id, "fox", 1, "print"))
+    }
+    assert claimable(b, b.tasks[2])
+    assert render_markdown(b).contains("## Ready (1)")
+    b = accepted(b, claim)
+    assert b.tasks[2].lane == "working"
+}

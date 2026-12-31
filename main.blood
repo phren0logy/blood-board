@@ -10,7 +10,7 @@ Usage: board DIRECTORY ACTION [ARGUMENTS]
   json                      Full board with revision
   html | markdown           Write a snapshot to stdout
 
-  add ID TITLE SCOPE
+  add ID TITLE SCOPE [--scope LABEL]... [--after ID]...
   claim ID SESSION
   handoff ID SESSION N REFERENCE
   block ID SESSION N REASON
@@ -51,16 +51,32 @@ priv fn parse_command(args: Vec<str>) -> Option<Command> {
         "ready" | "active" | "list" | "json" | "html" | "markdown" => 2
         "show" => 3
         "claim" => 4
-        "add" | "resume" => 5
+        "add" => args.len()
+        "resume" => 5
         "handoff" | "block" | "replace" | "submit" | "return" | "done" => 6
         _ => return .None
     }
-    if args.len() != count { return .None }
+    if args.len() != count || (action == "add" && count < 5) { return .None }
     let cmd = Command { action: action.clone(), id: "", session: "", assignment: 0, value: "", scope: "" }
     if count >= 3 { cmd.id = args[2].clone() }
     if action == "add" {
         cmd.value = args[3].clone()
         cmd.scope = args[4].clone()
+        if count > 5 {
+            let plan = Plan { scopes: [args[4].clone()], prerequisites: [] }
+            let i: u64 = 5
+            while i < count {
+                if i + 1 == count { return .None }
+                match args[i] {
+                    "--scope" => plan.scopes.push(args[i + 1].clone())
+                    "--after" => plan.prerequisites.push(args[i + 1].clone())
+                    _ => return .None
+                }
+                i += 2
+            }
+            cmd.action = "add-plan"
+            cmd.scope = std.json.encode(plan)
+        }
     } else if count >= 4 {
         cmd.session = args[3].clone()
         if count >= 5 {
@@ -160,4 +176,29 @@ test "CLI rejects incomplete, extra and overflowing arguments" {
     assert parse_command(["root", "submit", "a", "fox", "1"]).is_none()
     assert parse_command(["root", "resume", "a", "fox", "1x"]).is_none()
     assert parse_command(["root", "resume", "a", "fox", "18446744073709551616"]).is_none()
+}
+
+test "CLI plans replay beside literal one-label records" {
+    assert parse_command(["root", "add", "a", "Fold"]).is_none()
+    assert parse_command(["root", "add", "a", "Fold", "red", "--after"]).is_none()
+    assert parse_command(["root", "add", "a", "Fold", "red", "--other", "b"]).is_none()
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let root = dir.path()
+        let old = "{\"action\":\"add\",\"id\":\"a\",\"session\":\"\",\"value\":\"Fold\",\"scope\":\"red, blue\",\"assignment\":0}"
+        std.sys.write_text(dir.join("decision-1.md")?, "```json\n$old\n```\n")?
+        let b = load_board(root)?
+        assert b.tasks[0].scopes == ["red, blue"]
+        let .Some(cmd) = parse_command(["root", "add", "b", "Print", "red", "--after", "a", "--scope", "blue"]) else {
+            fail std.Malformed { at: 0 }
+        }
+        let .Applied(after) = decide(b, cmd) else { fail std.Malformed { at: 0 } }
+        assert save_board(root, b, cmd, after)?
+        let reopened = load_board(root)?
+        assert reopened == after
+        assert reopened.tasks[1].scopes == ["red", "blue"]
+        assert reopened.tasks[1].prerequisites == ["a"]
+        assert !claimable(reopened, reopened.tasks[1])
+    }
 }

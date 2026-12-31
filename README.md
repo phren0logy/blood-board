@@ -18,6 +18,7 @@ root=$(mktemp -d)
 
 ./board "$root" add A "Parse colors" parser
 ./board "$root" add B "Write examples" docs
+./board "$root" add C "Check both" samples --scope palette --after A --after B
 ./board "$root" ready
 ./board "$root" claim A fox
 ./board "$root" claim B owl
@@ -32,6 +33,11 @@ root=$(mktemp -d)
 ./board "$root" submit A lynx 2 patch-blue
 # After verifying the landing, record the evidence.
 ./board "$root" done A lynx 2 commit-blue
+# C still needs B. Review and verify B before recording its landing.
+./board "$root" ready
+./board "$root" submit B owl 1 patch-guide
+./board "$root" done B owl 1 commit-guide
+./board "$root" ready
 ./board "$root" list
 ./board "$root" html > "$root/view.html"
 ./board "$root" markdown > "$root/view.md"
@@ -39,9 +45,18 @@ root=$(mktemp -d)
 
 ## Coordinator workflow
 
-* `ready` returns a JSON array of claimable tasks. Working, blocked and
-  review tasks hold their exact scope. Check overlapping paths and shared
-  interfaces yourself before assigning parallel work.
+* Use `add ID TITLE SCOPE` with optional, repeatable `--scope LABEL` and
+  `--after ID` pairs. Each prerequisite must already exist. The board
+  fixes these links at creation, so they cannot form a cycle. Duplicate
+  labels or duplicate prerequisites within a task are refused.
+* `ready` and the snapshots probe the same decision as `claim`. A task
+  in the ready lane waits until every prerequisite is done and every
+  requested label is free. A claim reserves all labels together. Working,
+  blocked and review tasks keep them until `done`.
+* Compare the JSON `scopes` and `prerequisites` arrays for exact values.
+  `scope` is for display. A quoted label like `"red, blue"` stays one
+  label. Give overlapping paths or shared interfaces a common label,
+  even across checkouts. Verify the actual landing before recording it.
 * `active` returns all unfinished tasks as a JSON array. `list` summarizes
   them for people. `show ID` returns one task and `json` includes the
   revision and all tasks, including completed work.
