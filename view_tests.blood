@@ -110,7 +110,7 @@ test "snapshots keep scope conflicts waiting until release" {
             assert page.contains("<small>C</small>")
             assert md.contains("### C · Fold map")
             for text in [page, md] {
-                assert !text.contains("Waiting")
+                assert !text.contains("id='waiting'") && !text.contains("## Waiting")
                 assert !text.contains("scope already held")
             }
         } else {
@@ -192,7 +192,7 @@ test "compatible choices warn when many ready cards share one scope" {
     assert report.counts.conflicting == 63 && report.counts.occupied == 0
     assert report.alert.contains("Only one")
     let page = render_html(b)
-    assert page.contains("Compatible choices 1 of 64 ready") && page.contains(report.alert)
+    assert page.contains("1 compatible</strong> of 64 ready") && page.contains("Ready alternatives 63")
     assert plan_batch(b, 3).selected == ["fold-0"]
 }
 
@@ -200,7 +200,7 @@ test "compatible choices separate occupied scopes from dependencies and proposal
     let b = Board { revision: 5, tasks: [
         view_example("fold", "working")
         Task { scope: "paper/red", ..view_example("red", "ready") }
-        Task { prerequisites: ["fold"], ..view_example("wait", "ready") }
+        Task { scope: "binding", prerequisites: ["fold"], ..view_example("wait", "ready") }
         view_example("same", "ready")
     ] }
     let report = coordinator_summary(b)
@@ -210,11 +210,43 @@ test "compatible choices separate occupied scopes from dependencies and proposal
     assert report.waiting[1].reason == "scope already held by task fold"
     assert report.alert.contains("No compatible")
     let page = render_html(b)
-    assert page.contains("Compatible choices 0 of 1 ready") && page.contains(report.alert)
+    assert page.contains("0 compatible</strong> of 0 ready") && page.contains("Waiting on scope 2")
     b.tasks.push(Task { scope: "ink", ..view_example("ink", "ready") })
     b.tasks.push(Task { scope: "glue", ..view_example("glue", "ready") })
     let more = coordinator_summary(b)
     assert more.counts.compatible == 2 && more.alert.is_empty()
-    assert !render_html(b).contains(report.alert)
+    assert render_html(b).contains("2 compatible</strong> of 2 ready")
     assert plan_batch(b, 2).selected == ["ink", "glue"]
+}
+
+test "Sonar leads with compatible work and keeps context below the queue" {
+    let board = Board { revision: 9, tasks: [
+        view_example("reef", "working")
+        Task { session: "", assignment: 0, scope: "paper/blue", ..view_example("blue", "ready") }
+        Task { session: "", assignment: 0, scope: "ink", ..view_example("gold", "ready") }
+        Task { session: "", assignment: 0, scope: "ink", ..view_example("ochre", "ready") }
+    ] }
+    let page = snapshot_with_extras(board, true, [], "", "<section id='capabilities'></section>")
+    assert page.contains("1 compatible") && page.contains("2 ready")
+    assert page.contains("Ready alternatives 1") && page.contains("Waiting on scope 1")
+    assert page.find("<small>ochre</small>")? < page.find("id='waiting'")?
+    assert page.find("id='waiting'")? < page.find("<small>blue</small>")?
+    assert render_markdown(board).contains("## Waiting (1)")
+    assert render_markdown(board).contains("## Ready (2)")
+    assert page.contains("In this plan") && page.contains("overlaps paper")
+    assert page.find("id='ready'")? < page.find("id='capabilities'")?
+    assert page.find("href='#capabilities'")? < page.find("id='capabilities'")?
+    assert page.contains("default-src 'none'") && !page.contains("<script")
+}
+
+test "Sonar history uses native pages with bounded completion ranges" {
+    let board = Board { revision: 124, tasks: [] }
+    let completed: Vec<u64> = []
+    for i in 0..31 {
+        board.tasks.push(view_example("shell-$i", "done"))
+        completed.push(i)
+    }
+    let page = view_snapshot(board, true, completed)
+    assert page.contains("Page 1 · 6–30") && page.contains("Page 2 · Completion 31")
+    assert !page.contains("::details-content") && !page.contains("checkbox")
 }

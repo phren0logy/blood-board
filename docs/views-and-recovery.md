@@ -10,12 +10,17 @@ While the marker exists, every successful CLI change atomically replaces
 updates; the last HTML file stays until removed. Older `board.html` files stay
 untouched.
 
-* Select a status count to jump to its section. In progress means claimed, not
-  live agent telemetry.
-* Done shows the five most recent completions ordered by landing revision;
-  expand **History** for older tasks (25 per page). All pages live in the file
-  for browser Find (`Ctrl+F` / `Cmd+F`); select **Expand all** if Find skips
-  closed disclosures, or use `./bboard "$root" history`.
+* Select the compatible count to jump to Ready. **In this plan** marks cards
+  that fit together in the oldest-first plan. Ready alternatives can be claimed
+  individually but overlap a selected card. Cards that overlap held scopes
+  appear in Waiting. Run `./bboard "$root" plan --limit 1` before claiming.
+* Use the status links to jump to each lane or to Capabilities when present.
+  In progress means someone claimed the task. The snapshot cannot show
+  whether they are still working.
+* Done shows the five latest landings. Open **History** and choose a range
+  to browse older completions, 25 per page. Browser Find can skip closed
+  details. Search across all completions with
+  `./bboard "$root" history --search TERM`.
 * Reload the local file in your browser to see updates—there is no background
   process. Reads and refused commands do not touch the page.
 
