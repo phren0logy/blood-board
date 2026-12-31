@@ -1,22 +1,57 @@
 # Blood Board
 
-A small task board for one person or a small team working with many agents.
-The aim is to answer three questions quickly. Who has the task? What is
-blocking it? Which revision actually landed?
+One coordinator assigns tasks to parallel coding agents and records what
+landed. Keep the board in a trusted local folder outside your repositories.
+Only the coordinator writes. Agents report their task ID, session, assignment
+number and patch or revision to that coordinator.
 
-**Under development.** This repository starts with the [first milestone](DESIGN.md).
-It does not yet contain a working board.
+## Try it
 
-## The intended workflow
+With Blood 0.0.28 and Clang 16+ installed, run these commands from the
+checkout. The example uses invented tasks and a fresh temporary directory.
 
-Keep one private folder outside your source repositories. Run one Blood
-executable against it. Open the generated board in a browser or read the
-Markdown files directly. Give an agent one task and a distinct session ID.
-The agent returns a patch or commit. The coordinator records what passed
-and where it landed.
+```sh
+blood pkg fetch --frozen
+blood build
+./board --help
+root=$(mktemp -d)
 
-The first version needs no server, account, background process, external
-database or AI provider. A single local coordinator owns writes. Never put
-secrets, private conversations or customer data in a board you share.
+./board "$root" add A "Parse colors" parser
+./board "$root" add B "Write examples" docs
+./board "$root" ready
+./board "$root" claim A fox
+./board "$root" claim B owl
+./board "$root" active
 
-[MIT license](LICENSE)
+# Preserve fox's work before handing A to lynx. B continues independently.
+./board "$root" replace A fox 1 lynx
+# Expect a nonzero exit and a JSON refusal on stderr.
+./board "$root" submit A fox 1 patch-old || ./board "$root" show A
+
+./board "$root" submit A lynx 2 patch-blue
+# After verifying the landing, record the evidence.
+./board "$root" done A lynx 2 commit-blue
+./board "$root" list
+./board "$root" html > "$root/view.html"
+./board "$root" markdown > "$root/view.md"
+```
+
+## Coordinator workflow
+
+* `ready` returns a JSON array of claimable tasks. Working, blocked and
+  review tasks hold their exact scope. Check overlapping paths and shared
+  interfaces yourself before assigning parallel work.
+* `active` returns all unfinished tasks as a JSON array. `list` summarizes
+  them for people. `show ID` returns one task and `json` includes the
+  revision and all tasks, including completed work.
+* Each successful change prints the saved task as JSON. Use the session
+  and assignment from the latest claim or replacement. Use `block` and
+  `resume` to pause work, or `return` to request a correction in review.
+* On failure, read `error` and `next` on stderr. If a reply is lost or a
+  write is uncertain, inspect the board and decision records before retrying.
+
+Regenerate snapshots after changes. Keep one writable folder and avoid
+live synchronized copies. Session IDs are labels. Anyone with write access
+can alter the files. Keep secrets and private conversations out of the board.
+
+[Design and recovery](DESIGN.md) · [MIT license](LICENSE)
