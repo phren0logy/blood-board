@@ -99,12 +99,15 @@ overlapping paths or shared interfaces a common label, even across checkouts.
   `claims_needing_attention`. `sessions` counts distinct session labels holding
   active cards (`distinct_sessions`, `multi_card_sessions`,
   `shared_session_cards`) without treating session labels as people.
-  `handoff_check` lists actionable IDs (`action_ids`) across missing handoffs,
-  shared-session cards, returned cards without resubmission, and—only when
-  explicit `--as-of YYYY-MM-DDTHH:MM:SSZ --stale-after SECONDS` is passed—old
-  open observations from `.board-activity.tsv`. `observability` marks
-  `worker_capacity` and `agent_liveness` as `unknown` without inventing live
-  telemetry.
+  `handoff_check` lists actionable IDs (`action_ids`) and per-card `items`
+  (`severity`: `info` for informational `shared_session`-only entries vs
+  `check_needed`) across missing handoffs, shared-session cards, returned cards
+  without resubmission, pending reviews, blocked claims, and—only when explicit
+  `--as-of YYYY-MM-DDTHH:MM:SSZ --stale-after SECONDS` is passed—old open
+  observations from `.board-activity.tsv`. Informational `shared_session` items
+  and named `held` leads in `reserve` never authorize automatic dispatch, retry,
+  or claim release. `observability` marks `worker_capacity` and `agent_liveness`
+  as `unknown` without inventing live telemetry.
   * `health --writers 3` asks whether two batches of three fit. The
     `refill` object gives `writers`, `target`, `shortfall` and `next`. Only
     the mutually compatible `independent_choices` from `recommend` count.

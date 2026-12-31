@@ -543,6 +543,8 @@ test "MCP health exposes distinct sessions, handoff checks, and explicit stale o
         assert check.field("activity_status")?.as_str()? == "observed"
         assert check.field("old_open_observations")?.index(0)?.field("id")?.as_str()? == "gamma"
         assert check.field("old_open_observations")?.index(0)?.field("elapsed_seconds")?.as_u64()? == 1200
+        assert check.field("items")?.index(0)?.field("severity")?.as_str()? == "info"
+        assert check.field("items")?.index(1)?.field("severity")?.as_str()? == "check_needed"
         assert check.field("items")?.index(1)?.field("reasons")?.decode<Vec<str>>()? == ["missing_handoff", "shared_session"]
         assert check.field("items")?.index(2)?.field("reasons")?.decode<Vec<str>>()? == ["returned_without_resubmission", "overdue_observation"]
         for secret in ["fox", "owl", "hidden-", "hidden_alias", root.clone()] {

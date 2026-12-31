@@ -411,6 +411,7 @@ pub struct OldOpenObservation {
 pub struct HandoffAction {
     pub id: str
     pub lane: str
+    pub severity: str = "check_needed"
     pub reasons: Vec<str> = []
     pub next: str = ""
 }
@@ -427,7 +428,7 @@ pub struct HandoffCheck {
     pub activity_status: str = "not_checked"
     pub action_ids: Vec<str> = []
     pub items: Vec<HandoffAction> = []
-    pub note: str = "Flags assignments needing a coordinator handoff check without guessing liveness or releasing claims."
+    pub note: str = "Advisory handoff checks only; never auto-dispatch, auto-retry, or release claims. Informational shared_session items and named holds require coordinator judgment."
 }
 
 priv fn handoff_action_next(reasons: Vec<str>) -> str {
@@ -446,7 +447,7 @@ priv fn handoff_action_next(reasons: Vec<str>) -> str {
     if reasons.contains("missing_handoff") {
         return "Record a handoff reference or inspect the active assignment with show."
     }
-    "Inspect multi-card session assignments with active before assigning more work."
+    "Informational: session holds multiple active cards; do not auto-dispatch or auto-retry. Inspect with active only if unexpected."
 }
 
 priv fn rebuild_handoff_items(mut check: HandoffCheck, board: Board) {
@@ -464,9 +465,10 @@ priv fn rebuild_handoff_items(mut check: HandoffCheck, board: Board) {
         if task.lane == "review" { reasons.push("pending_review") }
         if task.lane == "blocked" { reasons.push("blocked_claim") }
         if !reasons.is_empty() {
+            let severity = if reasons.len() == 1 && reasons[0] == "shared_session" { "info" } else { "check_needed" }
             check.action_ids.push(task.id.clone())
             let next = handoff_action_next(reasons)
-            check.items.push(HandoffAction { id: task.id.clone(), lane: task.lane.clone(), reasons, next })
+            check.items.push(HandoffAction { id: task.id.clone(), lane: task.lane.clone(), severity, reasons, next })
         }
     }
 }
