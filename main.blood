@@ -14,6 +14,9 @@ Usage: bboard DIRECTORY ACTION [ARGUMENTS]
   json                      Full board with revision
   html | markdown           Write a snapshot to stdout
   enable-view               Create or refresh bboard.html and update it on saves
+  enable-activity           Start optional local activity capture
+  observe ALIAS ID PHASE    Append an observation without changing the board
+  activity                  JSON activity totals and observation window
 
   add ID TITLE SCOPE [--scope LABEL]... [--after ID]...
   claim ID SESSION
@@ -115,9 +118,27 @@ priv fn show_task(b: Board, id: str) -> u8 needs { std.sys.Stdio } fails { std.s
     reject("Task not found", "Run bboard DIRECTORY json to check task IDs.")
 }
 
-priv fn run_cli(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+priv fn run_cli(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { std.sys.IoError, std.Malformed } {
     if args.len() == 1 && (args[0] == "--help" || args[0] == "-h" || args[0] == "help") {
         return output(HELP)?
+    }
+    if args.len() >= 2 && !args[0].is_empty() {
+        if args.len() == 2 && args[1] == "activity" {
+            return output(std.json.encode(read_activity(args[0])))?
+        }
+        if args.len() == 2 && args[1] == "enable-activity" {
+            enable_activity(args[0])?
+            return output("{\"activity\":\"enabled\"}")?
+        }
+        if args[1] == "observe" {
+            if args.len() != 5 || !valid_token(args[2]) || !valid_token(args[3]) || !known_phase(args[4]) {
+                return reject("Invalid observation", "Use observe ALIAS ID PHASE with short tokens and a documented phase.")
+            }
+            if !observe(args[0], alias: args[2].clone(), card: args[3].clone(), phase: args[4].clone())? {
+                return reject("Activity disabled, unavailable or full", "Check the activity log and run bboard DIRECTORY enable-activity for a new window.")
+            }
+            return output("{\"observed\":true}")?
+        }
     }
     if args.len() >= 2 && args[1] == "next" {
         let usage = "Run bboard DIRECTORY next --limit N with a positive decimal integer."
@@ -146,7 +167,7 @@ priv fn run_cli(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails 
         "list" => output(list_tasks(b))?
         "show" => show_task(b, cmd.id)?
         "json" => output(std.json.encode(b))?
-        "html" => output(journal_html(b, completed))?
+        "html" => output(journal_html(root, b, completed))?
         "enable-view" => {
             enable_view(root, b, completed)?
             output("{\"view\":\"$VIEW_FILE\",\"revision\":${b.revision}}")?
@@ -160,6 +181,10 @@ priv fn run_cli(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails 
                 .Applied(after) => {
                     if !save_board(root, b, cmd, after)? {
                         return reject("Board changed before save", "Reload with bboard DIRECTORY json and reconcile the change before continuing.")
+                    }
+                    if is_transition(cmd.action) {
+                        // Optional capture cannot invalidate a saved decision.
+                        let _ = observe(root, alias: "@", card: cmd.id.clone(), phase: cmd.action.clone()) ?? false
                     }
                     if cmd.action == "done" { completed.push(task_index(after, cmd.id)) }
                     refresh_view(root, after, completed) catch {

@@ -5,9 +5,10 @@ pub fn render_html(board: Board) -> str {
     view_snapshot(board, true, [])
 }
 
-priv fn journal_html(board: Board, completed: Vec<u64>) -> str {
-    if completed.is_empty() { return render_html(board) }
-    view_snapshot(board, true, completed)
+priv fn journal_html(root: str, board: Board, completed: Vec<u64>) -> str needs { std.sys.Fs } {
+    let activity = activity_html(read_activity(root))
+    if activity.is_empty() && completed.is_empty() { return render_html(board) }
+    snapshot_with_activity(board, true, completed, activity)
 }
 
 pub fn render_markdown(board: Board) -> str {
@@ -109,6 +110,10 @@ priv fn view_done(mut body: str, board: Board, completed: Vec<u64>) {
 }
 
 priv fn view_snapshot(board: Board, html: bool, completed: Vec<u64>) -> str {
+    snapshot_with_activity(board, html, completed, "")
+}
+
+priv fn snapshot_with_activity(board: Board, html: bool, completed: Vec<u64>, activity: str) -> str {
     let revision = board.revision
     let total = board.tasks.len()
     let summary = "Snapshot · Revision $revision · Tasks $total"
@@ -157,7 +162,7 @@ priv fn view_snapshot(board: Board, html: bool, completed: Vec<u64>) -> str {
     }
     if html {
         let links = std.text.join(counts, "")
-        out.push("<p>$summary</p><nav aria-label='Tasks by status'>$links</nav><p>$note</p></header><main>")
+        out.push("<p>$summary</p><nav aria-label='Tasks by status'>$links</nav><p>$note</p>$activity</header><main>")
     } else {
         let totals = std.text.join(counts, " · ")
         out.push("$summary\n\n**$totals**\n\n$note\n")

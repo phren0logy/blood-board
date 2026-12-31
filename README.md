@@ -166,3 +166,44 @@ or independent history outside the folder. Keep backups and stop writers
 before making any manual changes.
 
 [Design and recovery](DESIGN.md) · [MIT license](LICENSE)
+
+## Optional activity report
+
+A launcher or coordinator can record phase changes when it already has
+the information. No agent loop or timer is needed.
+
+```sh
+./bboard "$root" enable-activity
+./bboard "$root" observe fox A coding
+./bboard "$root" observe kiln A job-local-check
+./bboard "$root" observe fox A end
+./bboard "$root" observe kiln A job-end
+./bboard "$root" activity
+```
+
+Use one short alias per concurrent agent or job, with the same token
+rules as task IDs. Each observation closes the alias's previous phase
+even across cards. Use coding, review, local-check, ci, merge, coordination,
+docs, wait-capacity, wait-review, wait-ci, wait-dependency, idle, unknown
+or end. Prefix any phase with job- for a separate background timeline.
+An observation never claims a card or requires one to exist.
+
+The JSON report spans the first through last accepted UTC observation.
+Durations are whole seconds. Average working agents equals working seconds
+divided by elapsed seconds (zero for an instant). Overlap counts wall time
+with at least two working agents. Waits, idle, unknown and jobs contribute
+no working time. Open intervals are counted and excluded from durations.
+Malformed or backwards rows are skipped and counted. A disabled, empty or
+unavailable log has a distinct status. HTML shows totals on the next
+board save, direct html request or enable-view refresh.
+
+The private local file `.board-activity.tsv` uses tab-separated utc,
+agent, card and phase columns. Keep it with the private board. Move it
+away between writes to disable capture or start a new window. Capture
+stops at 4 MiB. Oversized or nonregular files are unavailable. Running
+enable-activity again preserves an existing log. Saved submissions,
+returns, replacements and completions append best-effort rows under the
+reserved alias @. Only the last uninterrupted submission before a closure
+contributes to submission_to_landing_seconds. This includes queue time.
+Claims imply no activity. Lost rows can distort totals, but have no
+effect on decisions. Activity reports omit aliases and card IDs.

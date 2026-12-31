@@ -12,7 +12,7 @@ priv struct ViewWarning {
 // Keep the page as private as the journal, including while staging it.
 priv fn publish_view(root: str, b: Board, completed: Vec<u64>) needs { std.sys.Fs } fails { std.sys.IoError } {
     let page = std.sys.AtomicFile.create(std.path.join(root, VIEW_FILE), 0o600)?
-    let html = journal_html(b, completed)
+    let html = journal_html(root, b, completed)
     if !html.ends_with("\n") { html.push("\n") }
     page.write_all(html) catch {
         e => {

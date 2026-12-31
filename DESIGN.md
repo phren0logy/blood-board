@@ -101,3 +101,39 @@ operate two writable authorities.
 A future peer adapter can carry proposals and committed decisions using
 Circulation. A future Jujutsu adapter can attach change IDs alongside
 verified commit IDs. Neither is required to use the local board.
+
+## How much work is happening at once?
+
+A task can spend half an hour in review while the reviewer works on
+something else. Count the queue delay and the review separately. A claim
+shows responsibility. Only an observed start shows that an agent began
+working.
+
+Keep optional observations outside the decision journal. A coordinator
+or launcher can supply a session alias, task ID and phase when it already
+has a reason to contact the board. Record the time on one host. No timer,
+polling, transcript access or per-agent reporting loop is required. Loss
+of these observations affects the report alone. It cannot change a claim,
+reverse a decision or make an accepted command look like a failed write.
+
+Report the observation window, peak and average working agents, time by
+phase, and closed tasks. Distinguish writing code, reviewing, running
+local checks, CI, integration and coordination. Show waits separately.
+A background build can outlive its author. Its minutes belong to the job
+and never increase the agent count. Keep unclassified work visible.
+When no usable observations exist, say so. Show when the data ends so a
+snapshot left open overnight cannot imply that agents are still running.
+
+### Acceptance example
+
+One agent codes from minute zero to six, reviews until minute eight, then
+stops. Another waits for capacity from zero to four, codes until minute
+nine and merges until minute ten. A background check runs from minute
+two to seven.
+
+The report covers ten elapsed minutes. Two agents overlap for four
+minutes. Peak concurrency is two and average concurrency is 1.4. Coding
+accounts for eleven agent-minutes, review for two and merging for one.
+Show four minutes waiting for capacity and five minutes of background
+checks separately. If the last stop is missing, flag the open interval.
+Do not quietly extend it to the time someone happens to read the report.

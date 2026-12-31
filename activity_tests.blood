@@ -1,0 +1,91 @@
+namespace board
+
+test "activity separates working agents, waits and background jobs" {
+    let log = """
+utc	agent	card	phase
+2030-01-01T00:00:00Z	fox	a	coding
+2030-01-01T00:00:00Z	owl	b	wait-capacity
+2030-01-01T00:02:00Z	fox	a	job-local-check
+2030-01-01T00:04:00Z	owl	b	coding
+2030-01-01T00:06:00Z	fox	a	review
+2030-01-01T00:07:00Z	fox	a	job-end
+2030-01-01T00:08:00Z	fox	a	end
+2030-01-01T00:09:00Z	owl	b	merge
+"""
+    let open = summarize_activity(log)
+    assert open.open_intervals == 1 && open.elapsed_seconds == 540
+    assert !open.agent_seconds.contains("merge")
+    let r = summarize_activity("$log\n2030-01-01T00:10:00Z\towl\tb\tend")
+    assert r.elapsed_seconds == 600 && r.overlap_seconds == 240
+    assert r.average_agents == 1.4 && r.peak_agents == 2
+    assert r.agent_seconds.get("coding")? == 660
+    assert r.agent_seconds.get("review")? == 120
+    assert r.agent_seconds.get("merge")? == 60
+    assert r.wait_seconds.get("wait-capacity")? == 240
+    assert r.job_seconds.get("local-check")? == 300
+    assert r.open_intervals == 0 && r.skipped_rows == 0
+    assert !activity_html(r).contains("fox")
+    assert activity_html(r).contains("coding 660s, merge 60s, review 120s")
+    assert !std.json.encode(r).contains("owl")
+}
+
+test "activity ignores invalid rows and separates review queue from work" {
+    let r = summarize_activity("""
+2030-01-01T00:00:00Z	@	a	submit
+2030-01-01T00:01:00Z	@	a	return
+2030-01-01T00:02:00Z	@	a	submit
+2030-01-01T00:03:00Z	owl	a	unknown
+2030-01-01T00:04:00Z	owl	a	end
+2030-01-01T00:05:00Z	@	a	done
+2030-01-01T00:02:00Z	owl	a	coding
+2030-01-01T00:06:00Z	owl	a	<private>
+bad
+""")
+    assert r.closed_tasks == 1 && r.matched_landings == 1
+    assert r.submission_to_landing_seconds == 180
+    assert r.skipped_rows == 3 && r.peak_agents == 0
+    assert r.agent_seconds.get("unknown")? == 60
+    assert !activity_html(r).contains("private")
+}
+
+test "activity survives reopen without extra decisions or snapshot writes" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let root = dir.join("new")?
+        let page = dir.join("new/bboard.html")?
+        let path = dir.join("new/.board-activity.tsv")?
+        provide { std.sys.Stdio.Capture } {
+            assert run_cli([root.clone(), "observe", "owl", "a", "coding"])? == 1
+            assert !std.sys.Fs.exists(root)?
+            assert run_cli([root.clone(), "enable-activity"])? == 0
+            assert run_cli([root.clone(), "enable-view"])? == 0
+            let before = std.sys.Fs.read_text(page)?
+            assert before.contains("No usable activity")
+            assert run_cli([root.clone(), "observe", "@", "a", "done"])? == 1
+            assert run_cli([root.clone(), "observe", "secret-alias", "a", "coding"])? == 0
+            assert run_cli([root.clone(), "enable-activity"])? == 0
+            assert std.sys.Fs.read_text(page)? == before
+            assert load_board(root)?.revision == 0
+            assert run_cli([root.clone(), "add", "a", "Fold", "paper"])? == 0
+            assert run_cli([root.clone(), "claim", "a", "fox"])? == 0
+            assert run_cli([root.clone(), "submit", "a", "fox", "1", "draft"])? == 0
+            assert run_cli([root.clone(), "done", "a", "fox", "1", "sealed"])? == 0
+            assert !std.sys.Fs.read_text(path)?.contains("draft")
+            assert !std.sys.Fs.read_text(page)?.contains("secret-alias")
+            assert std.sys.Fs.read_text(page)?.contains("1 closed")
+            std.sys.Stdio.Capture.clear_stdout()
+            assert run_cli([root.clone(), "activity"])? == 0
+            let r = std.json.decode<Activity>(std.sys.Stdio.Capture.stdout_text()?)?
+            assert r.open_intervals == 1 && r.matched_landings == 1
+            assert load_board(root)?.revision == 4
+            std.sys.Fs.remove(path)?
+            std.sys.Fs.make_dir_all(path)?
+            assert run_cli([root.clone(), "add", "b", "Cut", "paper"])? == 0
+            assert run_cli([root.clone(), "claim", "b", "fox"])? == 0
+            assert run_cli([root.clone(), "submit", "b", "fox", "1", "draft"])? == 0
+            assert load_board(root)?.revision == 7
+            assert std.sys.Fs.read_text(page)?.contains("Activity unavailable")
+        }
+    }
+}
