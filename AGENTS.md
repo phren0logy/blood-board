@@ -19,3 +19,14 @@ fails. On the combined package run `blood pkg fetch --frozen`,
 `blood check`, `BLOOD_NO_VERDICT_CACHE=1 blood test --engine native`,
 `blood lint` and `blood build`. Verify a new folder and a reopened one.
 Never commit board state, local tool databases or private work history.
+
+## Documentation and skills
+
+For ordinary prose and skill instructions alone, skip implementation
+checks, clean builds and test suites. Review changed commands, paths and
+claims against their sources. Keep documentation-specific checks.
+Treat executable examples, generated inputs, dependencies and changes
+to how checks run according to the behavior they affect. For mixed edits,
+apply the implementation rules to the affected code.
+
+Read the [BloodBoard skill](.agents/skills/bloodboard/SKILL.md) for local verification choices.
