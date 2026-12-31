@@ -367,3 +367,40 @@ test "health explains lack of work unclaimed choices claims attention and unknow
     assert single.independent_choices == ["choice_a"]
     assert single.conflicting_choices.len() == 1 && single.conflicting_choices[0].id == "choice_b"
 }
+
+test "two batches count compatible work and keep integration candidates waiting" {
+    let b = Board { revision: 0, tasks: [] }
+    for id in ["rim", "hub", "axle"] {
+        b = accepted(b, add_task(id, id))
+        b = accepted(b, request("claim", id, "jay", 0, ""))
+    }
+    b = accepted(b, request("submit", "rim", "jay", 1, "round"))
+    b = accepted(b, request("submit", "hub", "jay", 1, "smooth"))
+    b = accepted(b, planned("wheel", ["wheel"], ["rim", "hub"]))
+    b = accepted(b, planned("cart", ["cart"], ["rim", "axle"]))
+    b = accepted(b, add_task("held", "rim/edge"))
+    b = accepted(b, Command { action: "propose", ..add_task("idea", "bell") })
+    b = accepted(b, add_task("seat", "wood"))
+    b = accepted(b, add_task("back", "wood/oak"))
+    assert board_health(b).refill.is_none()
+    let h = board_health(b, 2)
+    assert h.independent_choices == ["seat"]
+    assert h.refill is .Some(r) && r.target == 4 && r.shortfall == 3
+    assert h.integration_candidates.len() == 1
+    assert h.integration_candidates[0].id == "wheel"
+    assert h.integration_candidates[0].awaiting_review == ["rim", "hub"]
+    assert render_html(b).contains("Integration candidate. Review and land rim, hub")
+    assert plan_batch(b, 4).selected == ["seat"]
+    let claim = request("claim", "wheel", "rook", 0, "")
+    b = accepted(b, request("done", "rim", "jay", 1, "checked"))
+    assert board_health(b).integration_candidates[0].awaiting_review == ["hub"]
+    assert decide_live(b, claim, .Some(b.revision)) is .Refused(_)
+    b = accepted(b, request("return", "hub", "jay", 1, "polish"))
+    assert board_health(b).integration_candidates.is_empty()
+    b = accepted(b, request("submit", "hub", "jay", 1, "polished"))
+    b = accepted(b, request("done", "hub", "jay", 1, "checked"))
+    assert decide_live(b, claim, .Some(b.revision)) is .Applied(_)
+    let full = board_health(b, 1)
+    assert full.integration_candidates.is_empty()
+    assert full.refill is .Some(r) && r.shortfall == 0
+}

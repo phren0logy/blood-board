@@ -12,6 +12,77 @@ priv fn sample_outcome() -> Outcome {
         cause: "rule-interaction", surprise: "shared-default" }
 }
 
+test "execution stops once per dispatch and never fills a gap with a retry" {
+    let a = sample_launch("leaf", "2030-01-01T00:00:00Z")
+    let b = sample_launch("bud", "2030-01-01T00:00:02Z")
+    let c = sample_launch("leaf", "2030-01-01T00:00:12Z")
+    c.assignment = 2
+    let d = sample_launch("twig", "2030-01-01T00:00:06Z")
+    let rows: Vec<Trial> = [a, b, c, d]
+    let log = """
+2030-01-01T00:00:04Z	@	leaf	block
+2030-01-01T00:00:06Z	@	bud	submit
+2030-01-01T00:00:07Z	@	bud	return
+2030-01-01T00:00:08Z	@	leaf	replace
+2030-01-01T00:00:09Z	@	bud	submit
+2030-01-01T00:00:10Z	@	bud	done
+2030-01-01T00:00:15Z	@	leaf	replace
+"""
+    let commands = [
+        request("claim", "leaf", "fox", 0, ""), request("claim", "bud", "jay", 0, ""),
+        request("block", "leaf", "fox", 1, "rain"), request("resume", "leaf", "fox", 1, ""),
+        request("submit", "bud", "jay", 1, "draft"), request("return", "bud", "jay", 1, "fix"),
+        request("replace", "leaf", "fox", 1, "owl"), request("submit", "bud", "jay", 1, "fixed"),
+        request("done", "bud", "jay", 1, "checked"), request("replace", "leaf", "owl", 2, "fox")
+    ]
+    let facts: Map<str, Evidence> = Map.new()
+    let times: Map<str, StopTimes> = Map.new()
+    for t in rows { facts.insert("${t.id}:${t.assignment}", Evidence {}) }
+    let activity = summarize_with(log, ActivityWindow {}) { id, action, at =>
+        record_stop(mut times, id, action, at)
+    }
+    for cmd in commands { collect_evidence(mut facts, mut times, cmd) }
+    assert activity.agent_observations == 0 && activity.working_seconds == 0
+    let r = trial_report(rows, facts, ActivityWindow {}, times)
+    let x = r.execution
+    assert x.closed_intervals == 3 && x.open_intervals == 1 && x.missing_ends == 0
+    assert x.ends_by_action.get("block")? == 1 && x.ends_by_action.get("replace")? == 1
+    assert x.ends_by_action.get("submit")? == 1 && x.assignment_seconds == 11
+    assert x.covered_seconds == 9 && x.overlap_seconds == 2 && x.peak_assignments == 2
+    assert !std.json.encode(r).contains("leaf")
+    let early = trial_report(rows, facts, ActivityWindow { until: 1893456006 }, times)
+    assert early.execution.assignment_seconds == 4 && early.execution.open_intervals == 1
+    let _ = times.remove("leaf:block")
+    times.insert("bud:submit", StopTimes { expected: 2, observed: [1893456009] })
+    let partial = trial_report(rows, facts, ActivityWindow {}, times).execution
+    assert partial.missing_ends == 2 && partial.assignment_seconds == 3
+}
+
+test "execution accepts measured terminal ends including zero and rejects backwards evidence" {
+    let a = sample_launch("sail", "2030-01-01T00:00:02Z")
+    let o = sample_outcome()
+    o.failed = "yes"
+    o.elapsed_s = "0"
+    a.finish = .Some(o.clone())
+    let b = sample_launch("boat", a.utc)
+    o.elapsed_s = "8"
+    b.finish = .Some(o)
+    let c = sample_launch("rope", a.utc)
+    c.finish = .Some(sample_outcome())
+    let facts: Map<str, Evidence> = Map.new()
+    facts.insert("rope:1", Evidence { landed: true, submissions: 1,
+        first_stop: .Some(Boundary { action: "submit", index: 0 }) })
+    let times: Map<str, StopTimes> = Map.new()
+    times.insert("rope:submit", StopTimes { expected: 1, observed: [1893456001] })
+    let x = trial_report([a, b.clone(), c], facts, ActivityWindow {}, times).execution
+    assert x.closed_intervals == 2 && x.missing_ends == 1 && x.ends_by_action.get("trial-end")? == 2
+    assert x.assignment_seconds == 8 && x.peak_assignments == 1
+    let retry = sample_launch("boat", "2030-01-01T00:00:04Z")
+    retry.assignment = 3
+    let conflict = trial_report([b, retry], facts, ActivityWindow {}).execution
+    assert conflict.missing_ends == 1 && conflict.open_intervals == 1 && conflict.assignment_seconds == 0
+}
+
 test "trial equal accuracy can hide opposite forecast errors" {
     let low = sample_launch("reed", "2030-01-01T00:00:00Z")
     let high = sample_launch("pine", low.utc)
@@ -71,7 +142,7 @@ test "trial missing finishes never become successes even after a landing" {
     b.finish = .Some(o)
     let facts: Map<str, Evidence> = Map.new()
     let done = Evidence { granted: true, submissions: 1, landed: true }
-    facts.insert("unseen:1", done)
+    facts.insert("unseen:1", done.clone())
     facts.insert("seen:1", done)
     let r = trial_report([a, b], facts, ActivityWindow {})
     assert r.groups.len() == 1
@@ -188,6 +259,42 @@ priv fn launch_args(root: str, session: str, n: str) -> Vec<str> {
 priv fn finish_args(root: str, session: str, n: str) -> Vec<str> {
     [root.clone(), "trial-end", "paper", session.clone(), n.clone(), "observed=2", "actual_size=M",
         "actual=sol/low+astra/high", "escalated=yes", "failed=no", "tokens=240", "elapsed_s=111"]
+}
+
+test "trial report reopens optional dispatch evidence without changing the board" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let root = dir.join("sails")?
+        let path = std.path.join(root, ACTIVITY_FILE)
+        provide { std.sys.Stdio.Capture, std.sys.Clock.Test } {
+            assert run_cli([root.clone(), "enable-activity"])? == 0
+            assert run_cli([root.clone(), "add", "paper", "Fold", "paper"])? == 0
+            assert run_cli([root.clone(), "claim", "paper", "owl"])? == 0
+            let start = launch_args(root, "owl", "1")
+            start[5] = "utc=1970-01-01T00:00:03Z"
+            std.sys.Clock.Test.advance(std.time.Duration { ns: 3000000000 })
+            assert run_cli(start)? == 0
+            std.sys.Clock.Test.advance(std.time.Duration { ns: 5000000000 })
+            assert run_cli([root.clone(), "block", "paper", "owl", "1", "glue"])? == 0
+            assert run_cli([root.clone(), "resume", "paper", "owl", "1"])? == 0
+            std.sys.Clock.Test.advance(std.time.Duration { ns: 6000000000 })
+            assert run_cli([root.clone(), "submit", "paper", "owl", "1", "folded"])? == 0
+            let before = load_board(root)?
+            let log = std.sys.Fs.read_text(path)?
+            std.sys.Stdio.Capture.clear_stdout()
+            assert run_cli([root.clone(), "trial-report"])? == 0
+            let r = std.json.decode<TrialReport>(std.sys.Stdio.Capture.stdout_text()?)?
+            assert r.execution.assignment_seconds == 5 && r.execution.ends_by_action.get("block")? == 1
+            assert read_activity(root).agent_observations == 0 && std.sys.Fs.read_text(path)? == log
+            std.sys.Fs.remove(path)?
+            std.sys.Stdio.Capture.clear_stdout()
+            assert run_cli([root.clone(), "trial-report"])? == 0
+            let missing = std.json.decode<TrialReport>(std.sys.Stdio.Capture.stdout_text()?)?
+            assert missing.execution.missing_ends == 1 && missing.execution.closed_intervals == 0
+            assert !std.sys.Fs.exists(path)? && load_board(root)? == before
+        }
+    }
 }
 
 test "trial CLI preserves the deployed Sol label and separates unknown failure from first pass" {

@@ -168,7 +168,16 @@ priv fn snapshot_with_activity(board: Board, html: bool, completed: Vec<u64>, ac
         if html && lane == "done" && !completed.is_empty() {
             view_done(mut body, board, completed)
         } else {
-            for i in cards { view_card(mut body, board.tasks[i], report.reasons[i], html) }
+            for i in cards {
+                let waiting = report.reasons[i].clone()
+                if lane == "waiting" {
+                    let reviews = pending_reviews(board, board.tasks[i])
+                    if !reviews.is_empty() {
+                        waiting.push(". Integration candidate. Review and land ${std.text.join(reviews, ", ")} before claiming.")
+                    }
+                }
+                view_card(mut body, board.tasks[i], waiting, html)
+            }
         }
         if html { body.push("</section>") }
     }

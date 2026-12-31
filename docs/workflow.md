@@ -86,6 +86,17 @@ overlapping paths or shared interfaces a common label, even across checkouts.
   `missing_handoffs` and `claims_needing_attention`. `observability` marks
   `worker_capacity` and `agent_liveness` as `unknown` without inventing live
   telemetry.
+  * `health --writers 3` asks whether two batches of three fit. The
+    `refill` object gives `writers`, `target`, `shortfall` and `next`. Only
+    the mutually compatible `independent_choices` from `recommend` count.
+    Four such choices leave two places to fill. Held scopes, proposals and
+    waiting tasks contribute nothing. This greedy selection can miss a
+    better combination. Supply a positive count up to 9223372036854775807
+    or omit the writer count to leave `refill` null.
+  * `integration_candidates` lists each waiting task whose remaining
+    prerequisites are all in review. Check the IDs in `awaiting_review`,
+    verify the submissions and record each landing or return. Replan before
+    claiming. Every `--after` must still be done and scopes must be free.
 * `changes --since REVISION` returns an ordered read-only journal delta after
   `REVISION` with `since`, the current `revision` cursor and transition entries
   (`revision`, `id`, `action`, `from_lane`, `lane`, `session`, `assignment`,

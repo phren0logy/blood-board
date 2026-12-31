@@ -15,7 +15,7 @@ priv fn board_tools(write: bool) -> Vec<BoardTool> {
         BoardTool { action: "plan", description: "Plan up to limit compatible tasks, optionally restricted to only these IDs. Does not claim.", fields: ["limit", "only"] },
         BoardTool { action: "proposals", description: "Pending IDs, titles, scopes, prerequisites and any origin at one revision." },
         BoardTool { action: "recommend", description: "Rank compatible tasks by direct dependents freed. Optionally restrict IDs or limit picks. Does not claim.", fields: ["limit", "only"] },
-        BoardTool { action: "health", description: "Report available work, blockers and claims needing attention without private claim details." },
+        BoardTool { action: "health", description: "Show available work, blockers and reviews that could unblock tasks. Supply writers to check for two batches of compatible choices. Waiting tasks still require completed prerequisites.", fields: ["writers"] },
         BoardTool { action: "changes", description: "Return ordered transitions after since and the current revision. Use zero for all transitions.", fields: ["since"] }
     ]
     if write {
@@ -23,7 +23,7 @@ priv fn board_tools(write: bool) -> Vec<BoardTool> {
         tools.push(BoardTool { action: "discover", description: "Propose follow-up work from an existing origin ID. Origin adds no prerequisite.", fields: ["origin", "title", "scopes", "prerequisites"], write: true })
         tools.push(BoardTool { action: "promote", description: "Accept a pending idea into Ready.", fields: ["reason"], write: true })
         tools.push(BoardTool { action: "decline", description: "Permanently decline a pending idea.", fields: ["reason"], write: true })
-        tools.push(BoardTool { action: "claim", description: "Claim a ready task with overlap checks. Replan before another claim.", fields: ["session"], write: true })
+        tools.push(BoardTool { action: "claim", description: "Claim a ready task with overlap checks. All prerequisites must be done. Replan before another claim.", fields: ["session"], write: true })
         tools.push(BoardTool { action: "block", description: "Pause an assignment and keep its scopes.", fields: ["session", "assignment", "reason"], write: true })
         tools.push(BoardTool { action: "resume", description: "Resume a blocked assignment.", fields: ["session", "assignment"], write: true })
         tools.push(BoardTool { action: "submit", description: "Submit a patch reference for review.", fields: ["session", "assignment", "reference"], write: true })
@@ -40,7 +40,7 @@ priv fn board_tools(write: bool) -> Vec<BoardTool> {
 }
 
 priv fn optional_field(tool: BoardTool, key: str) -> bool {
-    key == "only" || key == "prerequisites" || (tool.action == "recommend" && key == "limit")
+    key == "only" || key == "prerequisites" || key == "writers" || (tool.action == "recommend" && key == "limit")
 }
 
 priv fn tool_schema(tool: BoardTool) -> str {
@@ -48,6 +48,7 @@ priv fn tool_schema(tool: BoardTool) -> str {
     let required: Vec<str> = []
     for key in tool.fields {
         let schema = match key {
+            "writers" => r#"{"type":"integer","minimum":1,"maximum":9223372036854775807}"#
             "revision" | "assignment" | "limit" => r#"{"type":"integer","minimum":1}"#
             "since" => r#"{"type":"integer","minimum":0}"#
             "only" | "prerequisites" | "scopes" => r#"{"type":"array","items":{"type":"string"},"minItems":1}"#
@@ -71,6 +72,10 @@ priv fn valid_arguments(tool: BoardTool, args: std.json.DocNode) -> bool {
         }
         match key {
             "since" => if value.as_u64().is_none() { return false }
+            "writers" => {
+                let n = value.as_u64() ?? 0
+                if n == 0 || n > std.u64.MAX / 2 { return false }
+            }
             "revision" | "assignment" | "limit" => {
                 if (value.as_u64() ?? 0) == 0 { return false }
             }
@@ -148,6 +153,8 @@ priv struct PublicHealth {
     pub counts: HealthCounts
     pub unclaimed_choices: Vec<str>
     pub independent_choices: Vec<str>
+    pub refill: Option<Refill>
+    pub integration_candidates: Vec<IntegrationCandidate>
     pub conflicting_choices: Vec<Attention>
     pub blocked_prerequisites: Vec<Attention>
     pub blocked_scopes: Vec<Attention>
@@ -167,6 +174,7 @@ priv fn public_health(move report: Health) -> PublicHealth {
         revision: report.revision, availability: report.availability, summary: report.summary,
         next: report.next, counts: report.counts, unclaimed_choices: report.unclaimed_choices,
         independent_choices: report.independent_choices, conflicting_choices: report.conflicting_choices,
+        refill: report.refill, integration_candidates: report.integration_candidates,
         blocked_prerequisites: report.blocked_prerequisites, blocked_scopes: report.blocked_scopes,
         pending_proposals: report.pending_proposals, outstanding_review: report.outstanding_review,
         missing_handoffs: report.missing_handoffs, claims_needing_attention: claims,
@@ -212,7 +220,7 @@ priv fn planning_read(b: Board, action: str, args: std.json.DocNode) -> str {
             }
             tool_result("{\"revision\":${b.revision},\"tasks\":${std.json.encode(ideas)}}")
         }
-        "health" => tool_result(std.json.encode(public_health(board_health(b))))
+        "health" => tool_result(std.json.encode(public_health(board_health(b, rpc_number(args, "writers")))))
         "plan" | "recommend" => {
             let only = rpc_strings(args, "only")
             for id in only {

@@ -32,11 +32,15 @@ information, without any agent loop or timer.
   excluded from durations; malformed or backwards rows are skipped and counted.
   Disabled, empty or unavailable logs report a distinct status. HTML updates
   totals on the next save, `html` call or `enable-view` refresh.
+* `agent_observations` counts agent phase starts, including waits and idle.
+  `closed_agent_intervals` counts those with an observed end. With no closed
+  phases, zero `working_seconds` leaves work time unknown. Jobs and automatic
+  board events alone can give the log status `observed`.
 * `.board-activity.tsv` stores tab-separated `utc`, `agent`, `card`, `phase`
   columns. Keep it private with the board; move it away between writes to stop
   capture or start a new window. Capture stops at 4 MiB; oversized or nonregular
   files are unavailable. Rerunning `enable-activity` preserves an existing log.
-  Saved submissions, returns, replacements and completions append best-effort
+  Saved blocks, submissions, returns, replacements and completions append best-effort
   rows under the reserved alias `@`. Only the last uninterrupted submission
   before closure feeds `submission_to_landing_seconds` (including queue time).
   Claims imply no activity. Lost rows can skew totals but never affect
@@ -127,3 +131,31 @@ identity). Omitted optional fields default to `unknown`.
   trial commands; ordinary board commands never read it. Inspect before retrying
   an uncertain write. Reports omit IDs and free text, but small groups may still
   reveal individual results—keep reports private.
+
+## Assignment windows
+
+Record `trial-start` at dispatch. With `enable-activity` in place, the
+coordinator's usual board changes supply timestamps automatically. No agent
+updates are required. Read `trial-report` for assignment time and `activity`
+for observed phases. Time assigned can include waits and says nothing about
+how long an agent spent coding.
+
+The `execution` totals use one window per recorded launch. A claim alone
+starts none. The first block, submission, replacement or completion ends
+the window. A resume, return or second submission never extends it.
+Replacement needs a new launch to start another window. A terminal failed
+`trial-end` before any other stop uses measured `elapsed_s` when available.
+Elapsed time through landing can include review and cannot stand in for
+a missing submission time.
+
+* `closed_intervals` includes measured zeroes. `ends_by_action` counts their
+  endpoints. `assignment_seconds` sums durations. `covered_seconds` counts
+  wall seconds covered by at least one assignment and `overlap_seconds` by
+  at least two. `peak_assignments` counts simultaneous assignments.
+* Launches without a stop or with a stop at or after `--until` count as
+  `open_intervals`. Known stops without usable timing count as `missing_ends`.
+  Neither contributes time. The log has no assignment numbers, so timestamps
+  are matched in journal order only when counts agree for that task and
+  action across all assignments. Missing repeated events, backwards times,
+  an end after a later dispatch and older logs without block
+  capture can leave gaps.

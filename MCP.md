@@ -35,7 +35,7 @@ in a text block.
 | `board_summary` | None | CLI summary with blocked reasons blanked |
 | `board_plan` | Positive integer `limit`, optional nonempty array `only` of IDs | CLI plan with selected IDs and first skip reasons |
 | `board_recommend` | Optional positive integer `limit` and optional nonempty array `only` of IDs | Compatible picks ranked by direct dependents freed, with reasons and blocked alternatives |
-| `board_health` | None | CLI availability, counts, choices, blockers, pending proposals, review and handoff status. Claims needing attention include only `id`, `lane`, `assignment` and `has_handoff` |
+| `board_health` | Optional positive integer `writers` | Availability, blockers, proposals and reviews that could unblock waiting tasks. With `writers`, reports how many compatible choices two batches still need. Claims needing attention include only `id`, `lane`, `assignment` and `has_handoff` |
 | `board_changes` | Nonnegative integer `since` | Ordered transitions after `since`, with the current `revision` and no sessions |
 | `board_proposals` | None | Pending IDs, titles, scopes, prerequisites and any `origin` in creation order |
 

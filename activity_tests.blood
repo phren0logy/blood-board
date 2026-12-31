@@ -14,6 +14,7 @@ utc	agent	card	phase
 """
     let open = summarize_activity(log)
     assert open.open_intervals == 1 && open.elapsed_seconds == 540
+    assert open.agent_observations == 5 && open.closed_agent_intervals == 4
     assert !open.agent_seconds.contains("merge")
     let r = summarize_activity("$log\n2030-01-01T00:10:00Z\towl\tb\tend")
     assert r.elapsed_seconds == 600 && r.overlap_seconds == 240
@@ -27,6 +28,27 @@ utc	agent	card	phase
     assert !activity_html(r).contains("fox")
     assert activity_html(r).contains("coding 660s, merge 60s, review 120s")
     assert !std.json.encode(r).contains("owl")
+}
+
+test "activity distinguishes missing agent observations from measured idle time" {
+    let log = """
+2030-01-01T00:00:01Z	@	oar	block
+2030-01-01T00:00:02Z	kite	oar	job-ci
+2030-01-01T00:00:03Z	@	oar	submit
+2030-01-01T00:00:04Z	@	oar	done
+"""
+    let none = summarize_activity(log)
+    assert none.agent_observations == 0 && none.closed_agent_intervals == 0
+    assert none.first_pass == 1 && none.replacements == 0 && none.skipped_rows == 0
+    assert activity_html(none).contains("No agent phases observed")
+    assert !activity_html(none).contains("peak 0")
+    let start = "$log\n2030-01-01T00:00:05Z\towl\toar\tidle"
+    let open = summarize_activity(start)
+    assert open.agent_observations == 1 && open.closed_agent_intervals == 0
+    assert activity_html(open).contains("No closed agent phases")
+    let idle = summarize_activity("$start\n2030-01-01T00:00:07Z\towl\toar\tend")
+    assert idle.closed_agent_intervals == 1 && idle.working_seconds == 0
+    assert activity_html(idle).contains("idle 2s")
 }
 
 test "activity ignores invalid rows and separates review queue from work" {

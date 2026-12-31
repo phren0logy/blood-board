@@ -135,23 +135,35 @@ priv fn save_trials(path: str, rows: Vec<Trial>) needs { std.sys.Fs } fails { st
 
 // The journal identifies each generation even when a session name recurs.
 // An unnumbered activity observation cannot safely supply this evidence.
-@derive(Copy)
 priv struct Evidence {
     granted: bool = false
     submissions: u64 = 0
     returns: u64 = 0
     replaced: bool = false
     landed: bool = false
+    first_stop: Option<Boundary> = .None
 }
 
-priv fn collect_evidence(mut facts: Map<str, Evidence>, c: Command) {
+priv fn collect_evidence(mut facts: Map<str, Evidence>, mut times: Map<str, StopTimes>, c: Command) {
     if c.action == "claim" || c.action == "replace" {
         let next = "${c.id}:${c.assignment + 1}"
         if facts.contains(next) { facts.insert(next, Evidence { granted: true }) }
     }
     if !is_transition(c.action) { return }
+    // Include earlier generations even if they had no trial. Activity rows
+    // have no assignment number, so a missing repeat makes the join ambiguous.
+    let series = "${c.id}:${c.action}"
+    let index: u64 = 0
+    if times.remove(series) is .Some(s) {
+        index = s.expected
+        s.expected += 1
+        times.insert(series, s)
+    }
     let key = "${c.id}:${c.assignment}"
     let .Some(e) = facts.remove(key) else { return }
+    if c.action != "return" && e.first_stop.is_none() {
+        e.first_stop = .Some(Boundary { action: c.action.clone(), index })
+    }
     match c.action {
         "submit" => e.submissions += 1
         "return" => e.returns += 1
@@ -242,14 +254,20 @@ priv fn run_trial(args: Vec<str>, window: ActivityWindow) -> u8
     if args[1] == "trial-start" && args.len() >= 5 {
         facts.insert("${args[2]}:${args[4]}", Evidence {})
     }
+    let times: Map<str, StopTimes> = Map.new()
+    if args[1] == "trial-report" && !rows.is_empty() {
+        let _ = read_with_transitions(args[0], ActivityWindow {}) { card, action, at =>
+            record_stop(mut times, card, action, at)
+        }
+    }
     let completed: Vec<u64> = []
-    let b = replay_with(args[0], mut completed) { _, c, _ => collect_evidence(mut facts, c) }?
+    let b = replay_with(args[0], mut completed) { _, c, _ => collect_evidence(mut facts, mut times, c) }?
     for t in rows {
         let .Ok(e) = try facts.get("${t.id}:${t.assignment}") else { fail std.Malformed { at: 0 } }
         if !e.granted { fail std.Malformed { at: 0 } }
     }
     if args[1] == "trial-report" {
-        return output(std.json.encode(trial_report(rows, facts, window)))?
+        return output(std.json.encode(trial_report(rows, facts, window, times)))?
     }
     let error = change_trial(mut rows, args, b, facts)
     if !error.is_empty() { return reject(error, "Check the assignment and trial fields before retrying.") }

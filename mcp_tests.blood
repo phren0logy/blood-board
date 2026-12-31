@@ -262,7 +262,7 @@ test "MCP stale ownership revision and overlap refusals preserve private state" 
         let log = std.sys.Fs.read_text(dir.join(ACTIVITY_FILE)?)?
         let input = call_frame("summary", "{}")
         input.push(call_frame("plan", r#"{"limit":1}"#))
-        input.push(call_frame("health", "{}"))
+        input.push(call_frame("health", r#"{"writers":2}"#))
         input.push(call_frame("recommend", "{}"))
         input.push(call_frame("changes", r#"{"since":0}"#))
         input.push(call_frame("resume", r#"{"revision":5,"id":"ink","session":"owl","assignment":2}"#))
@@ -278,6 +278,7 @@ test "MCP stale ownership revision and overlap refusals preserve private state" 
         let health = std.json.Cursor.new(replies[2]).field("result")?.field("structuredContent")?
         assert health.field("claims_needing_attention")?.index(0)?.field("lane")?.as_str()? == "blocked"
         assert health.field("counts")?.field("blocked_scopes")?.as_u64()? == 1
+        assert health.field("refill")?.field("shortfall")?.as_u64()? == 4
         assert replies[3].contains("overlaps")
         assert replies[4].contains("replace") && replies[4].contains("block")
         assert replies[5].contains("stale board revision")

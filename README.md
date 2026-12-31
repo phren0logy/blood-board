@@ -37,7 +37,7 @@ root=$(mktemp -d)
 ./bboard "$root" plan --limit 2
 ./bboard "$root" recommend --limit 2
 ./bboard "$root" summary
-./bboard "$root" health
+./bboard "$root" health --writers 2
 ./bboard "$root" changes --since 0
 ./bboard "$root" claim A fox
 ./bboard "$root" claim B owl

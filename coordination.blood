@@ -352,6 +352,45 @@ pub struct HealthCounts {
 }
 
 @derive(std.Json)
+pub struct IntegrationCandidate {
+    pub id: str
+    pub awaiting_review: Vec<str>
+}
+
+// A review can still be returned. These IDs never enter the claimable pool.
+priv fn pending_reviews(board: Board, task: Task) -> Vec<str> {
+    let pending: Vec<str> = []
+    for id in task.prerequisites {
+        let i = task_index(board, id)
+        if i == board.tasks.len() { return [] }
+        match board.tasks[i].lane {
+            "review" => pending.push(id.clone())
+            "done" => ()
+            _ => return []
+        }
+    }
+    pending
+}
+
+@derive(std.Json)
+pub struct Refill {
+    pub writers: u64
+    pub target: u64
+    pub shortfall: u64
+    pub next: str
+}
+
+priv fn two_batches(writers: u64, compatible: u64) -> Option<Refill> {
+    if writers == 0 || writers > std.u64.MAX / 2 { return .None }
+    let target = 2 * writers
+    let shortfall = target - std.num.min(target, compatible)
+    let next = if shortfall == 0 { "Two batches fit. Recheck before each claim." }
+        else if shortfall == 1 { "Add or unblock one independent task, then rerun health." }
+        else { "Add or unblock $shortfall more independent tasks, then rerun health." }
+    .Some(Refill { writers, target, shortfall, next })
+}
+
+@derive(std.Json)
 pub struct Health {
     pub revision: u64
     pub availability: str
@@ -360,6 +399,8 @@ pub struct Health {
     pub counts: HealthCounts
     pub unclaimed_choices: Vec<str>
     pub independent_choices: Vec<str>
+    pub refill: Option<Refill>
+    pub integration_candidates: Vec<IntegrationCandidate>
     pub conflicting_choices: Vec<Attention>
     pub blocked_prerequisites: Vec<Attention>
     pub blocked_scopes: Vec<Attention>
@@ -370,8 +411,9 @@ pub struct Health {
     pub observability: Observability
 }
 
-pub fn board_health(board: Board) -> Health {
+pub fn board_health(board: Board, writers: u64 = 0) -> Health {
     let unclaimed: Vec<str> = []
+    let integration_candidates: Vec<IntegrationCandidate> = []
     let blocked_prereqs: Vec<Attention> = []
     let blocked_scopes: Vec<Attention> = []
     let pending_proposals: Vec<str> = []
@@ -390,6 +432,10 @@ pub fn board_health(board: Board) -> Health {
                 if reason.is_empty() {
                     unclaimed.push(task.id.clone())
                 } else if reason.starts_with("waiting for prerequisite ") {
+                    let awaiting_review = pending_reviews(board, task)
+                    if !awaiting_review.is_empty() {
+                        integration_candidates.push(IntegrationCandidate { id: task.id.clone(), awaiting_review })
+                    }
                     blocked_prereqs.push(Attention { id: task.id.clone(), reason })
                 } else {
                     blocked_scopes.push(Attention { id: task.id.clone(), reason })
@@ -488,6 +534,7 @@ pub fn board_health(board: Board) -> Health {
     }
     Health {
         revision: board.revision, availability, summary, next, counts,
+        refill: two_batches(writers, independent.len()), integration_candidates,
         unclaimed_choices: unclaimed, independent_choices: independent,
         conflicting_choices: conflicting, blocked_prerequisites: blocked_prereqs,
         blocked_scopes, pending_proposals, outstanding_review, missing_handoffs,

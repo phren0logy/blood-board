@@ -14,7 +14,8 @@ Usage: bboard DIRECTORY ACTION [ARGUMENTS]
   reserve --lead NAME TARGET available|held (--empty | --only ID [--only ID]...) [--sample ID]...
                             Repeat --lead for independent plans at one revision
   summary                   JSON counts, task IDs and reasons by status
-  health                    JSON availability, blocked work, review, claims and unknown liveness
+  health [--writers N]      Show available work, blockers and reviews that could unblock tasks
+                            With N writers, show how many more choices two batches need
   changes --since REVISION  Ordered journal delta after REVISION with current revision cursor
   proposals                 JSON revision and pending tasks in creation order
   history [--search TERM] [--page N]
@@ -28,7 +29,7 @@ Usage: bboard DIRECTORY ACTION [ARGUMENTS]
   enable-activity           Start optional local activity capture
   observe ALIAS ID PHASE    Append an observation without changing the board
   activity [--since UTC] [--until UTC]
-                            JSON totals including since and excluding until
+                            Observed phases and handoffs. Without phases, work time is unknown.
                             UTC seconds YYYY-MM-DDTHH:MM:SSZ, either order
   trial-start ID SESSION N utc=UTC component=C kind=K pred=1|2|3 size=S|M|L
                             arm=A model=M effort=E [risk=R] [why=W]
@@ -37,13 +38,17 @@ Usage: bboard DIRECTORY ACTION [ARGUMENTS]
                             [tokens=N] [cause=C] [surprise=S]
   trial-fixes ID SESSION N COUNT
   trial-report [--since UTC] [--until UTC]
-                            JSON grouped by launch. Use unknown for missing evidence.
+                            Launch groups and assignment windows from dispatch to first stop
+                            Only closed windows count. Time assigned does not measure coding.
+                            Use unknown for missing labels. Record UTC at dispatch.
+                            Both reports include since and exclude until.
   Trials record labels only. For model and actual use exact IDs such as
   claude-sonnet-5-6 or claude-opus-5-6. Use other for unlisted models.
   List up to 8 confirmed attempts in order, e.g.
   actual=claude-sonnet-5-6/medium+claude-opus-5-6/high
 
   add ID TITLE SCOPE [--scope LABEL]... [--after ID]...
+                            Every --after task must be done before a claim.
   propose ID TITLE SCOPE [--scope LABEL]... [--after ID]...
                             Record an idea without assigning work or holding scopes.
   discover ID TITLE SCOPE --from EXISTING_ID [--scope LABEL]... [--after ID]...
@@ -174,6 +179,15 @@ priv fn run_cli(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys
     if args.len() >= 2 && !args[0].is_empty() {
         if args[1] == "mcp" { return mcp_cli(args) }
         if args[1] == "reserve" { return reserve_cli(args)? }
+        if args[1] == "health" && args.len() > 2 {
+            let usage = "Use health --writers N with a positive writer count up to 9223372036854775807."
+            if args.len() != 4 || args[2] != "--writers" || args[3].starts_with("+") {
+                return reject("Invalid health arguments", usage)
+            }
+            let writers = std.num.parse_u64(args[3]) ?? 0
+            if writers == 0 || writers > std.u64.MAX / 2 { return reject("Invalid writer count", usage) }
+            return output(std.json.encode(board_health(load_board(args[0])?, writers)))?
+        }
         if args[1] == "trial-start" || args[1] == "trial-end" || args[1] == "trial-fixes" {
             return trial_cli(args, ActivityWindow {})
         }
@@ -535,6 +549,7 @@ test "coordinator reads reject invalid limits and leave a fresh path absent" {
         provide { std.sys.Stdio.Capture } {
             for bad in ["", "0", "-1", "+1", " 1", "3x", "18446744073709551616"] {
                 assert run_cli([root.clone(), "next", "--limit", bad.clone()])? == 1
+                assert run_cli([root.clone(), "health", "--writers", bad.clone()])? == 1
             }
             assert run_cli([root.clone(), "next"])? == 1
             assert run_cli([root.clone(), "next", "--limit"])? == 1
@@ -543,6 +558,11 @@ test "coordinator reads reject invalid limits and leave a fresh path absent" {
             assert run_cli([root.clone(), "summary", "1"])? == 1
             assert run_cli([root.clone(), "next", "--limit", "1"])? == 0
             assert std.sys.Stdio.Capture.stdout_text()? == "[]\n"
+            assert run_cli([root.clone(), "health", "--writers", "9223372036854775808"])? == 1
+            std.sys.Stdio.Capture.clear_stdout()
+            assert run_cli([root.clone(), "health", "--writers", "3"])? == 0
+            let h = std.json.decode<Health>(std.sys.Stdio.Capture.stdout_text()?)?
+            assert h.refill is .Some(r) && r.shortfall == 6
             assert run_cli([root.clone(), "summary"])? == 0
             assert !std.sys.Fs.exists(root)?
         }
