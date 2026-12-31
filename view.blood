@@ -77,7 +77,7 @@ priv fn view_snapshot(board: Board, html: bool) -> str {
     let revision = board.revision
     let total = board.tasks.len()
     let summary = "Snapshot · Revision $revision · Tasks $total"
-    let out = if html { view_head() } else { "# Blood Board\n\n" }
+    let out = if html { view_head() } else { "# BloodBoard\n\n" }
     if html { out.push("<p>$summary</p></header><main>") }
     else { out.push("$summary\n") }
     if total == 0 {
@@ -123,7 +123,7 @@ priv fn view_head() -> str {
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
-<title>Blood Board</title>
+<title>BloodBoard</title>
 <style>
 *{box-sizing:border-box}
 body{margin:auto;max-width:112rem;padding:clamp(1rem,3vw,4rem);background:#f6f6f2;color:#202b31;font:1rem/1.5 system-ui,sans-serif}
@@ -143,5 +143,5 @@ p{margin:.6rem 0 0}
 p span{float:none;font-weight:600;margin-right:.25rem}
 bdi{white-space:pre-wrap}
 .blocked article p:first-of-type{color:var(--ink)}
-</style></head><body><header><h1>Blood Board</h1>"#
+</style></head><body><header><h1>BloodBoard</h1>"#
 }

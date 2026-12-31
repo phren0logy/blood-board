@@ -1,4 +1,4 @@
-# Blood Board
+# BloodBoard
 
 One coordinator assigns tasks to parallel coding agents and records what
 landed. Keep the board in a trusted local folder outside your repositories.

@@ -1,4 +1,4 @@
-# Working on Blood Board
+# Working on BloodBoard
 
 Use Blood 0.0.28 for the initial package. At task start and handoff run
 `blood --version` in the checkout and verify the pin in `package.blood`

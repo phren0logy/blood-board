@@ -7,6 +7,17 @@ priv fn view_example(move id: str, move lane: str) -> Task {
     }
 }
 
+test "HTML uses BloodBoard for the page title and heading" {
+    let page = render_html(Board { revision: 0, tasks: [] })
+    assert page.contains("<title>BloodBoard</title>")
+    assert page.contains("<h1>BloodBoard</h1>")
+}
+
+test "Markdown starts with the BloodBoard heading" {
+    let page = render_markdown(Board { revision: 0, tasks: [] })
+    assert page.starts_with("# BloodBoard\n\n")
+}
+
 test "empty snapshots explain where tasks start" {
     let empty = Board { revision: 0, tasks: [] }
     for text in [render_html(empty), render_markdown(empty)] {
