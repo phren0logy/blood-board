@@ -242,3 +242,28 @@ test "readiness agrees with claim previews at decision limits" {
         }
     }
 }
+
+test "revision claim checks held scopes in both directions through review" {
+    let b = Board { revision: 0, tasks: [] }
+    b = accepted(b, add_task("parent", "ink"))
+    b = accepted(b, add_task("child", "ink/red/dark"))
+    b = accepted(b, add_task("same", "contract:pen"))
+    b = accepted(b, planned("sibling", ["ink/blue", "contract:pen/tip"], []))
+    b = accepted(b, planned("held", ["paper", "ink/red", "contract:pen"], []))
+    b = accepted(b, request("claim", "held", "owl", 0, ""))
+    for lane in ["working", "blocked", "review"] {
+        if lane == "blocked" { b = accepted(b, request("block", "held", "owl", 1, "drying")) }
+        if lane == "review" {
+            b = accepted(b, request("resume", "held", "owl", 1, ""))
+            b = accepted(b, request("submit", "held", "owl", 1, "sample"))
+        }
+        for id in ["parent", "child", "same"] {
+            let claim = request("claim", id, "fox", 0, "")
+            assert decide_live(b, claim, .Some(b.revision)) is .Refused(_)
+        }
+        let sibling = request("claim", "sibling", "fox", 0, "")
+        assert decide_live(b, sibling, .Some(b.revision)) is .Applied(_)
+    }
+    b = accepted(b, request("done", "held", "owl", 1, "printed"))
+    assert decide_live(b, request("claim", "parent", "fox", 0, ""), .Some(b.revision)) is .Applied(_)
+}

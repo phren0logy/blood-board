@@ -56,7 +56,7 @@ namespace remains `board`. Existing folders need no migration.
   `--after ID` pairs. Each prerequisite must already exist. The board
   fixes these links at creation, so they cannot form a cycle. Duplicate
   labels or duplicate prerequisites within a task are refused.
-* `ready` and the snapshots probe the same decision as `claim`. A task
+* `ready` and the snapshots probe the same decision as bare `claim`. A task
   in the ready lane waits until every prerequisite is done and every
   requested label is free. A claim reserves all labels together. Working,
   blocked and review tasks keep them until `done`.
@@ -77,14 +77,21 @@ namespace remains `board`. Existing folders need no migration.
   and `paint/blue` can run together. Paths are never normalized. Use the
   same `contract:ink` label for shared interfaces. Labels starting with
   `contract:` match exactly, even with slashes. The query takes no lock
-  and saves nothing. Hold the coordinator's writer lock, rerun the plan
-  and recheck each selection before claiming. Claims still enforce only
-  exact labels and prerequisites.
+  and saves nothing.
   To check a minimum of N, run `plan --limit N` and compare the length of
   `selected` with N. For example, three IDs from `plan --limit 3` meet a
   three-worker target. Fewer IDs mean this greedy plan fell short. Its
   size is a lower bound on the maximum because an older `paint` task can
   exclude both `paint/red` and `paint/blue`. No setting is saved.
+* Use `bboard DIRECTORY claim ID SESSION --if-revision N` to enforce the
+  plan's overlap rules against working, blocked and review tasks. Pass the
+  unsigned decimal board `revision` from the plan. For example, if the
+  plan at revision 6 selects A, run `bboard DIRECTORY claim A fox --if-revision 6`.
+  Any intervening change, even to another task, makes that revision stale.
+  Rerun the plan before each claim, including after a successful claim.
+  A refusal saves nothing. Success records an ordinary claim and advances
+  the revision once. Bare `claim ID SESSION` keeps exact label matching.
+  Both forms require a ready task with completed prerequisites.
 * `summary` returns the revision, counts (including total and done), and
   five disjoint groups. `ready`, `active` (working only) and `review` list IDs.
   `waiting` gives each ID and the first claim refusal. `blocked` gives each

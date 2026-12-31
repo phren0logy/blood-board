@@ -135,14 +135,20 @@ priv fn readiness(board: Board) -> Readiness {
     report
 }
 
-priv fn planning_reason(board: Board, task: Task, selected: Vec<u64>, mut report: Readiness) -> str {
+priv fn held_conflict(board: Board, task: Task) -> str {
     for other in board.tasks {
         if !holds_scope(other) { continue }
         let conflict = planning_conflict(task, other, other.lane)
-        if !conflict.is_empty() {
-            report.occupied += 1
-            return conflict
-        }
+        if !conflict.is_empty() { return conflict }
+    }
+    ""
+}
+
+priv fn planning_reason(board: Board, task: Task, selected: Vec<u64>, mut report: Readiness) -> str {
+    let held = held_conflict(board, task)
+    if !held.is_empty() {
+        report.occupied += 1
+        return held
     }
     for index in selected {
         let conflict = planning_conflict(task, board.tasks[index], "proposed")

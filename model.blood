@@ -167,6 +167,22 @@ priv fn request_error(board: Board, id: str) -> str {
     ""
 }
 
+// The revision is a live precondition. The journal keeps the ordinary claim.
+priv fn decide_live(board: Board, command: Command, expected: Option<u64>) -> Decision {
+    if expected is .Some(revision) {
+        if command.action != "claim" { return .Refused("only claim accepts --if-revision") }
+        if revision != board.revision {
+            return .Refused("stale board revision: expected $revision, current ${board.revision}")
+        }
+        let index = task_index(board, command.id)
+        if index < board.tasks.len() && board.tasks[index].lane == "ready" {
+            let conflict = held_conflict(board, board.tasks[index])
+            if !conflict.is_empty() { return .Refused(conflict) }
+        }
+    }
+    decide(board, command)
+}
+
 /// Replay and live requests share the same checks, including unused command fields.
 pub fn decide(board: Board, command: Command) -> Decision {
     let error = request_error(board, command.id)

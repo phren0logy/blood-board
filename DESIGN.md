@@ -65,6 +65,7 @@ An HTML page is a snapshot. Regenerate after changes.
 | --- | --- |
 | `add ID TITLE SCOPE` | New unique ID. Put the title in value. |
 | `claim ID SESSION` | Ready only. Increment assignment. Refuse an exact scope already held by another active task. |
+| `claim ID SESSION --if-revision N` | Require board revision N and apply the plan's slash overlap checks to held scopes. Save an ordinary claim. |
 | `block ID SESSION N REASON` | Working to blocked. Keep the scope. |
 | `resume ID SESSION N` | Blocked to working. |
 | `replace ID SESSION N NEW_SESSION` | Require current identity and a different new session in value. Increment assignment. Return to working and clear stale evidence. |
@@ -72,10 +73,10 @@ An HTML page is a snapshot. Regenerate after changes.
 | `return ID SESSION N REASON` | Review to working. Clear submission. |
 | `done ID SESSION N EVIDENCE` | Review to done. Preserve both submitted and landed evidence. Free the scope. |
 
-N is the current assignment number. The last argument after N, when
+Outside `--if-revision`, N is the current assignment number. The last argument after N, when
 present, goes in value. Check current session and number on every assigned
 action. IDs and sessions are short ASCII tokens. Scopes are explicit
-resource labels. Compare for exact equality. The coordinator still checks
+resource labels. Bare claims compare for exact equality. The coordinator still checks
 overlapping paths and shared interfaces. Do not infer authority from a
 timestamp or free a claim on timeout.
 
