@@ -46,7 +46,8 @@ priv fn allowed(options: Vec<str>, s: str) -> bool { options.contains(s) }
 
 priv fn model_code(s: str) -> bool {
     allowed(["sol", "astra", "gpt-6.2-sol", "gpt-6.3-sol", "gpt-6.3-astra", "gpt-5.5", "gpt-5.4",
-        "gpt-5.4-mini", "gpt-5.3-codex", "gemini-4-neon", "gemini-4-carbon", "other", "unknown"], s)
+        "gpt-5.4-mini", "gpt-5.3-codex", "gemini-4-neon", "gemini-4-carbon",
+        "claude-sonnet-5-6", "claude-opus-5-6", "other", "unknown"], s)
 }
 
 priv fn effort_code(s: str) -> bool {
@@ -55,7 +56,8 @@ priv fn effort_code(s: str) -> bool {
 
 priv fn actual_codes(s: str) -> bool {
     if s == "unknown" { return true }
-    if s.is_empty() || s.len() > 192 { return false }
+    // Eight claude-sonnet-5-6/unknown pairs plus seven separators.
+    if s.is_empty() || s.len() > 8 * 25 + 7 { return false }
     let attempts = s.split("+")
     if attempts.len() > 8 { return false }
     for attempt in attempts {

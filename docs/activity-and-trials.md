@@ -86,7 +86,7 @@ identity). Omitted optional fields default to `unknown`.
 | pred, observed | 1 (known pattern), 2 (interacting rules), 3 (ambiguity or new invariant) |
 | size, actual_size | S (1 deliverable), M (2–3), L (4+) |
 | arm | light, usual, sol, astra, strong, protected |
-| model | sol, astra, gpt-6.2-sol, gpt-6.3-sol, gpt-6.3-astra, gpt-5.5, gpt-5.4, gpt-5.4-mini, gpt-5.3-codex, gemini-4-neon, gemini-4-carbon, other |
+| model | sol, astra, gpt-6.2-sol, gpt-6.3-sol, gpt-6.3-astra, gpt-5.5, gpt-5.4, gpt-5.4-mini, gpt-5.3-codex, gemini-4-neon, gemini-4-carbon, claude-sonnet-5-6, claude-opus-5-6, other |
 | effort | none, minimal, low, medium, high, xhigh, max |
 | actual | Up to 8 confirmed `model/effort` pairs in order, joined by `+` |
 | escalated, failed | yes, no |

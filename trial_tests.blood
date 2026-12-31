@@ -121,12 +121,14 @@ test "trial accepts only bounded categories and measured counts" {
         t.cohort.arm = arm.clone()
         assert valid_trial(t)
     }
-    for model in ["gemini-4-neon", "gemini-4-carbon"] {
+    for model in ["gemini-4-neon", "gemini-4-carbon", "claude-sonnet-5-6", "claude-opus-5-6", "other"] {
         t.cohort.model = model.clone()
         assert valid_trial(t)
     }
-    for bad_model in ["gemini-4", "gemini-4-neon-private", "gemini-4-carbon-mini", "gemini-4-pro"] {
+    for bad_model in ["gemini-4", "gemini-4-neon-private", "gemini-4-carbon-mini", "gemini-4-pro",
+        "sonnet", "claude-opus", "claude-sonnet-5-6-private", "claude-opus-5-7"] {
         assert !model_code(bad_model)
+        assert !actual_codes("sol/low+$bad_model/high")
     }
     for bad in ["", "note", "path/to/item", "sol/low+", "sol/low+custom/high", "sol/low+astra/low/more",
         "gemini-4-neon-private/low", "gemini-4-neon/medium+gemini-4-pro/high"] {
@@ -134,6 +136,10 @@ test "trial accepts only bounded categories and measured counts" {
     }
     assert actual_codes("unknown") && actual_codes("unknown/low+astra/unknown")
     assert actual_codes("gemini-4-neon/medium+gemini-4-carbon/high")
+    let pair = "claude-sonnet-5-6/unknown"
+    let four = "$pair+$pair+$pair+$pair"
+    assert actual_codes("$four+$four")
+    assert !actual_codes("sol/low+sol/low+sol/low+sol/low+sol/low+sol/low+sol/low+sol/low+sol/low")
     for bad in ["+1", "-1", "1.1", "000", "1000000000001", "18446744073709551616"] {
         assert !measurement(bad)
     }
@@ -211,11 +217,13 @@ test "trial CLI joins replacements by generation and refuses stale or repeated o
             assert run_cli(finish_args(root, "wren", "1"))? == 1
             let third = launch_args(root, "wren", "3")
             third[10] = "arm=protected"
+            third[11] = "model=claude-sonnet-5-6"
             assert run_cli(third)? == 0
             assert run_cli([root.clone(), "submit", "paper", "wren", "3", "another-draft"])? == 0
             assert run_cli([root.clone(), "done", "paper", "wren", "3", "verified"])? == 0
             let after = load_board(root)?
             let finish = finish_args(root, "wren", "3")
+            finish[7] = "actual=claude-sonnet-5-6/low+claude-opus-5-6/high"
             let extra = finish.clone()
             extra.push("returns=1")
             assert run_cli(extra)? == 1
@@ -242,6 +250,8 @@ test "trial CLI joins replacements by generation and refuses stale or repeated o
             assert a.returns == 1 && a.replacements == 1 && a.missing_finishes == 1
             assert a.first_pass.known == 0 && a.landings == 0
             assert b.cohort.arm == "protected" && b.returns == 0 && b.first_pass.total == 1
+            assert b.cohort.model == "claude-sonnet-5-6"
+            assert b.actual.get("claude-sonnet-5-6/low+claude-opus-5-6/high")? == 1
             assert b.tokens.total == 240 && b.fixes.total == 2 && b.escalations.total == 1
             assert load_board(root)? == after
         }

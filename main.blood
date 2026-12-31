@@ -37,7 +37,11 @@ Usage: bboard DIRECTORY ACTION [ARGUMENTS]
                             [tokens=N] [cause=C] [surprise=S]
   trial-fixes ID SESSION N COUNT
   trial-report [--since UTC] [--until UTC]
-                            Group by launch. Use unknown for missing evidence.
+                            JSON grouped by launch. Use unknown for missing evidence.
+  Trials record labels only. For model and actual use exact IDs such as
+  claude-sonnet-5-6 or claude-opus-5-6. Use other for unlisted models.
+  List up to 8 confirmed attempts in order, e.g.
+  actual=claude-sonnet-5-6/medium+claude-opus-5-6/high
 
   add ID TITLE SCOPE [--scope LABEL]... [--after ID]...
   propose ID TITLE SCOPE [--scope LABEL]... [--after ID]...
