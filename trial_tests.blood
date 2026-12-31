@@ -112,6 +112,35 @@ priv fn finish_args(root: str, session: str, n: str) -> Vec<str> {
         "actual=sol/low+astra/high", "escalated=yes", "failed=no", "tokens=240", "elapsed_s=111"]
 }
 
+test "trial CLI preserves the deployed Sol label and separates unknown failure from first pass" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let root = dir.path()
+        provide { std.sys.Stdio.Capture } {
+            assert run_cli([root.clone(), "add", "kite", "Check tail", "ribbon"])? == 0
+            assert run_cli([root.clone(), "claim", "kite", "lark"])? == 0
+            assert !model_code("gpt-6.2-sol-private")
+            assert !actual_codes("gpt-6.2-sol-private/low")
+            assert run_cli([root.clone(), "trial-start", "kite", "lark", "1", "utc=2030-01-01T00:00:00Z",
+                "component=board", "kind=test", "pred=1", "size=S", "arm=sol", "model=gpt-6.2-sol", "effort=low"])? == 0
+            assert run_cli([root.clone(), "submit", "kite", "lark", "1", "draft"])? == 0
+            assert run_cli([root.clone(), "done", "kite", "lark", "1", "checked"])? == 0
+            assert run_cli([root.clone(), "trial-end", "kite", "lark", "1", "observed=2", "actual_size=S",
+                "actual=gpt-6.2-sol/low+gpt-6.3-astra/high", "escalated=yes", "failed=unknown"])? == 0
+            std.sys.Stdio.Capture.clear_stdout()
+            assert run_cli([root.clone(), "trial-report"])? == 0
+            let r = std.json.decode<TrialReport>(std.sys.Stdio.Capture.stdout_text()?)?
+            assert r.groups.len() == 1
+            let g = r.groups[0]
+            assert g.cohort.model == "gpt-6.2-sol" && g.cohort.arm == "sol"
+            assert g.actual.get("gpt-6.2-sol/low+gpt-6.3-astra/high")? == 1
+            assert g.failures.unknown == 1 && g.failures.known == 0
+            assert g.first_pass.known == 1 && g.first_pass.total == 1
+        }
+    }
+}
+
 test "trial CLI joins replacements by generation and refuses stale or repeated observations" {
     provide { std.sys.Host } {
         let dir = std.r#test.TempDir.new()?

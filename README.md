@@ -309,12 +309,12 @@ demo=$(mktemp -d)
 ./bboard "$demo" add K "Check kite folds" paper
 ./bboard "$demo" claim K owl
 ./bboard "$demo" trial-start K owl 1 utc=2030-01-01T00:00:00Z component=board \
-  kind=test pred=1 size=S risk=ordinary why=known-pattern arm=light model=sol effort=low
+  kind=test pred=1 size=S risk=ordinary why=known-pattern arm=light model=gpt-6.2-sol effort=low
 ./bboard "$demo" submit K owl 1 draft
 ./bboard "$demo" return K owl 1 "Check both folds"
 ./bboard "$demo" submit K owl 1 revised
 ./bboard "$demo" done K owl 1 checked
-./bboard "$demo" trial-end K owl 1 observed=2 actual_size=M actual=sol/low+astra/high \
+./bboard "$demo" trial-end K owl 1 observed=2 actual_size=M actual=gpt-6.2-sol/low+astra/high \
   escalated=yes failed=no elapsed_s=900 fixes=0 cause=rule-interaction surprise=none
 ./bboard "$demo" trial-fixes K owl 1 1
 ./bboard "$demo" trial-report --since 2030-01-01T00:00:00Z --until 2030-01-01T01:00:00Z
@@ -332,7 +332,7 @@ time and assignment identity. Omitted optional fields default to `unknown`.
 | pred, observed | 1 for a known pattern, 2 for interacting rules, 3 for ambiguity or a new invariant |
 | size, actual_size | S for one deliverable, M for two or three, L for four or more |
 | arm | light, usual, sol, astra, strong, protected |
-| model | sol, astra, gpt-6.3-sol, gpt-6.3-astra, gpt-5.5, gpt-5.4, gpt-5.4-mini, gpt-5.3-codex, other |
+| model | sol, astra, gpt-6.2-sol, gpt-6.3-sol, gpt-6.3-astra, gpt-5.5, gpt-5.4, gpt-5.4-mini, gpt-5.3-codex, other |
 | effort | none, minimal, low, medium, high, xhigh, max |
 | actual | Up to eight confirmed model/effort pairs in order, joined by + |
 | escalated, failed | yes, no |
@@ -361,6 +361,9 @@ or `ok`. Each group holds the original forecast dimensions including risk.
 Only validated journal decisions supply submissions, returns, replacements
 and landings for the same task and assignment. Do not enter them manually.
 A first pass needs a finish and a landing on one submission with no return.
+After `done`, a finish with `failed=unknown` keeps the failure metric
+unknown. The report still determines first pass independently from the
+board transitions.
 A missing finish or a failure contradicted by a later landing contributes
 to journal counts but leaves outcome measures unknown. The report counts
 these separately as `missing_finishes` and `conflicts`. Assignments without
