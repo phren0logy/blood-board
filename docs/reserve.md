@@ -62,6 +62,16 @@ a current board restriction or a competing selection and its lead. One pick
 can exclude several candidates, so counting blockers can overstate the gap.
 Supply disjoint alternatives or resolve the restriction and rerun `reserve`.
 
+Each `joint` row also includes `two_batch` (omitted if `2 * target` would
+overflow) to flag low independent work before a lead reaches zero. After batch
+one fills, `reserve` continues the same disjoint greedy rule on the remaining
+pools up to `2 * target` without displacing any batch-one choice. `two_batch`
+reports `status` (`ready`, `low`, `empty`, or `held`), `selected`, `shortfall`,
+`shared` (candidates displaced by another lead’s pick), `waiting` (candidates
+blocked by prerequisites, held scopes, or non-ready lanes), and `next`. Held
+leads stay `held` with zero shortfall. Rebalance shared work, unblock waiting
+work, or hold a lead rather than inventing filler tasks.
+
 ## Optional estimates
 
 Estimates apply only to the independent results in `leads`.

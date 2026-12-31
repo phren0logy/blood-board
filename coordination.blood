@@ -385,8 +385,8 @@ priv fn two_batches(writers: u64, compatible: u64) -> Option<Refill> {
     let target = 2 * writers
     let shortfall = target - std.num.min(target, compatible)
     let next = if shortfall == 0 { "Two batches fit. Recheck before each claim." }
-        else if shortfall == 1 { "Add or unblock one independent task, then rerun health." }
-        else { "Add or unblock $shortfall more independent tasks, then rerun health." }
+        else if shortfall == 1 { "Unblock waiting work or review pending proposals for one more independent choice, then rerun health." }
+        else { "Unblock waiting work or review pending proposals for $shortfall more independent choices, then rerun health." }
     .Some(Refill { writers, target, shortfall, next })
 }
 

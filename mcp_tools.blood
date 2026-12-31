@@ -17,7 +17,7 @@ priv fn board_tools(write: bool) -> Vec<BoardTool> {
         BoardTool { action: "recommend", description: "Rank compatible tasks by direct dependents freed. Optionally restrict IDs or limit picks. Does not claim.", fields: ["limit", "only"] },
         BoardTool { action: "health", description: "Show available work, blockers and reviews that could unblock tasks. Supply writers to check for two batches of compatible choices. Waiting tasks still require completed prerequisites.", fields: ["writers"] },
         BoardTool { action: "changes", description: "Return ordered transitions after since and the current revision. Use zero for all transitions.", fields: ["since"] },
-        BoardTool { action: "reserve", description: "Compare lead candidate lists, cross-lead conflicts and one disjoint joint allocation at one revision. Held leads select nothing. Does not claim or read trial files.", fields: ["leads"] }
+        BoardTool { action: "reserve", description: "Compare lead candidate lists, cross-lead conflicts, one disjoint joint allocation and per-lead two-batch shortfall at one revision. Held leads select nothing. Does not claim or read trial files.", fields: ["leads"] }
     ]
     if write {
         tools.push(BoardTool { action: "propose", description: "Record an idea for review without assigning work.", fields: ["title", "scopes", "prerequisites"], write: true })

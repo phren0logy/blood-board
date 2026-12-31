@@ -126,3 +126,47 @@ test "reserve CLI rejects unknown IDs even on held and empty lists without creat
         }
     }
 }
+
+test "reserve two_batch warns before zero and distinguishes shared waiting and held" {
+    let b = Board { revision: 0, tasks: [] }
+    b = accepted(b, add_task("oak", "wood"))
+    b = accepted(b, request("claim", "oak", "jay", 0, ""))
+    b = accepted(b, add_task("bark", "wood/bark"))
+    b = accepted(b, planned("leaf", ["green"], ["oak"]))
+    b = accepted(b, add_task("ink", "paint"))
+    b = accepted(b, add_task("wax", "seal"))
+    b = accepted(b, add_task("clay", "earth"))
+
+    let r = reserves(b, [
+        Lead { name: "sun", target: 1, status: "available", candidates: ["ink", "wax"] },
+        Lead { name: "moon", target: 1, status: "available", candidates: ["wax"] },
+        Lead { name: "rain", target: 1, status: "available", candidates: ["bark", "leaf"] },
+        Lead { name: "shade", target: 1, status: "held", candidates: ["ink", "wax"] }
+    ], [])
+    // Batch 1 is full for sun and moon, yet two_batch flags both as low before zero.
+    assert r.joint[0].shortfall == 0 && r.joint[1].shortfall == 0
+    let .Some(sun) = r.joint[0].two_batch else { assert false; return }
+    assert sun.status == "low" && sun.target == 2 && sun.selected == ["ink"] && sun.shortfall == 1
+    assert sun.shared == ["wax"] && sun.waiting.is_empty()
+    assert sun.next.contains("shared") && !sun.next.contains("add")
+    let .Some(moon) = r.joint[1].two_batch else { assert false; return }
+    assert moon.status == "low" && moon.target == 2 && moon.selected == ["wax"] && moon.shortfall == 1
+    assert moon.shared.is_empty() && moon.waiting.is_empty() && !moon.next.contains("add")
+    let .Some(rain) = r.joint[2].two_batch else { assert false; return }
+    assert rain.status == "empty" && rain.target == 2 && rain.selected.is_empty() && rain.shortfall == 2
+    assert rain.shared.is_empty() && rain.waiting == ["bark", "leaf"] && rain.next.contains("waiting")
+    let .Some(shade) = r.joint[3].two_batch else { assert false; return }
+    assert shade.status == "held" && shade.target == 2 && shade.selected.is_empty() && shade.shortfall == 0
+    assert shade.shared.is_empty() && shade.waiting.is_empty() && shade.next == "clear lead hold"
+
+    // With a disjoint second-batch choice, sun fills both batches without displacing moon.
+    let full = reserves(b, [
+        Lead { name: "sun", target: 1, status: "available", candidates: ["ink", "wax", "clay"] },
+        Lead { name: "moon", target: 1, status: "available", candidates: ["wax"] },
+        Lead { name: "big", target: std.u64.MAX, status: "available", candidates: [] }
+    ], [])
+    let .Some(sun_full) = full.joint[0].two_batch else { assert false; return }
+    assert sun_full.status == "ready" && sun_full.selected == ["ink", "clay"] && sun_full.shortfall == 0
+    assert full.joint[1].selected == ["wax"]
+    assert full.joint[2].two_batch.is_none()
+}

@@ -101,6 +101,17 @@ priv struct Competition {
 }
 
 @derive(std.Json)
+priv struct LeadRefill {
+    pub status: str
+    pub target: u64
+    pub selected: Vec<str> = []
+    pub shortfall: u64
+    pub shared: Vec<str> = []
+    pub waiting: Vec<str> = []
+    pub next: str = ""
+}
+
+@derive(std.Json)
 priv struct JointReserve {
     pub lead: str
     pub status: str
@@ -109,6 +120,7 @@ priv struct JointReserve {
     pub shortfall: u64
     pub blockers: Vec<Attention> = []
     pub next: str = ""
+    pub two_batch: Option<LeadRefill> = .None
 }
 
 @derive(std.Json)
@@ -167,14 +179,19 @@ priv fn joint_candidates(b: Board, lead: Lead, mut blockers: Vec<Attention>) -> 
 priv fn joint_reserves(b: Board, leads: Vec<Lead>) -> Vec<JointReserve> {
     let joint: Vec<JointReserve> = []
     let pools: Vec<Vec<u64>> = []
+    let waiting: Vec<Vec<str>> = []
+    let shared: Vec<Vec<str>> = []
     for lead in leads {
         let row = JointReserve { lead: lead.name.clone(), status: lead.status.clone(),
             target: lead.target, shortfall: if lead.status == "held" { 0 } else { lead.target } }
         pools.push(joint_candidates(b, lead, mut row.blockers))
+        waiting.push([item.id.clone() for item in row.blockers])
+        shared.push([])
         joint.push(row)
     }
 
-    // Recount after each pick. Query order breaks lead ties, journal order task ties.
+    // Pass 1: one batch per available lead. Recount after each pick.
+    // Query order breaks lead ties, journal order task ties.
     loop {
         let pick = pools.len()
         for i in 0..pools.len() {
@@ -187,7 +204,8 @@ priv fn joint_reserves(b: Board, leads: Vec<Lead>) -> Vec<JointReserve> {
         joint[pick].selected.push(task.id.clone())
         joint[pick].shortfall -= 1
         for i in 0..pools.len() {
-            if joint[i].shortfall == 0 { continue }
+            if leads[i].status == "held" { continue }
+            let record_blocker = joint[i].shortfall > 0
             let remaining: Vec<u64> = []
             for index in pools[i] {
                 if index == chosen && i == pick { continue }
@@ -195,17 +213,84 @@ priv fn joint_reserves(b: Board, leads: Vec<Lead>) -> Vec<JointReserve> {
                 let reason = reserve_conflict(other, task)
                 if reason.is_empty() { remaining.push(index) }
                 else {
-                    joint[i].blockers.push(Attention { id: other.id.clone(), reason: "$reason for lead ${leads[pick].name}" })
+                    if record_blocker {
+                        joint[i].blockers.push(Attention { id: other.id.clone(), reason: "$reason for lead ${leads[pick].name}" })
+                    }
+                    if i != pick && !shared[i].contains(other.id) {
+                        shared[i].push(other.id.clone())
+                    }
                 }
             }
             pools[i] = move remaining
         }
     }
-    for row in mut joint {
-        row.next = if row.status == "held" { "clear lead hold" }
-            else if row.shortfall == 0 { "target met" }
-            else if row.blockers.is_empty() { "supply more candidates" }
+
+    // Pass 2: extend the disjoint allocation up to two batches per available lead
+    // without displacing any Pass 1 choice.
+    let two_selected: Vec<Vec<str>> = [row.selected.clone() for row in joint]
+    let two_need: Vec<u64> = []
+    for i in 0..leads.len() {
+        if leads[i].status == "held" || leads[i].target > std.u64.MAX / 2 {
+            two_need.push(0)
+        } else {
+            two_need.push(2 * leads[i].target - two_selected[i].len())
+        }
+    }
+    loop {
+        let pick = pools.len()
+        for i in 0..pools.len() {
+            if two_need[i] == 0 || pools[i].is_empty() { continue }
+            if pick == pools.len() || pools[i].len() < pools[pick].len() { pick = i }
+        }
+        if pick == pools.len() { break }
+        let chosen = pools[pick][0]
+        let task = b.tasks[chosen]
+        two_selected[pick].push(task.id.clone())
+        two_need[pick] -= 1
+        for i in 0..pools.len() {
+            if leads[i].status == "held" { continue }
+            let remaining: Vec<u64> = []
+            for index in pools[i] {
+                if index == chosen && i == pick { continue }
+                let other = b.tasks[index]
+                let reason = reserve_conflict(other, task)
+                if reason.is_empty() { remaining.push(index) }
+                else if i != pick && two_need[i] > 0 && !shared[i].contains(other.id) {
+                    shared[i].push(other.id.clone())
+                }
+            }
+            pools[i] = move remaining
+        }
+    }
+
+    for i in 0..joint.len() {
+        joint[i].next = if joint[i].status == "held" { "clear lead hold" }
+            else if joint[i].shortfall == 0 { "target met" }
+            else if joint[i].blockers.is_empty() { "supply more candidates" }
             else { "review blockers or supply disjoint candidates, then replan" }
+        if leads[i].target <= std.u64.MAX / 2 {
+            let target = 2 * leads[i].target
+            let shortfall = two_need[i]
+            let status = if leads[i].status == "held" { "held" }
+                else if shortfall == 0 { "ready" }
+                else if two_selected[i].is_empty() { "empty" }
+                else { "low" }
+            let next = if status == "held" { "clear lead hold" }
+                else if status == "ready" { "two batches fit; recheck before claiming" }
+                else if !shared[i].is_empty() && !waiting[i].is_empty() {
+                    "rebalance shared candidates or resolve waiting blockers; check existing ready work or hold the lead"
+                } else if !shared[i].is_empty() {
+                    "rebalance shared candidates across leads or hold the lead"
+                } else if !waiting[i].is_empty() {
+                    "resolve waiting prerequisites or held scopes, or check other existing ready work"
+                } else {
+                    "check existing ready work for disjoint candidates or hold the lead"
+                }
+            joint[i].two_batch = .Some(LeadRefill {
+                status, target, selected: two_selected[i].clone(), shortfall,
+                shared: shared[i].clone(), waiting: waiting[i].clone(), next
+            })
+        }
     }
     joint
 }

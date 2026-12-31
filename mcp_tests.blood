@@ -426,6 +426,14 @@ test "MCP reserve reports conflicts and one disjoint joint allocation while excl
         assert got.joint[2].lead == "shade" && got.joint[2].selected.is_empty() && got.joint[2].shortfall == 0
         assert got.joint[2].next == "clear lead hold"
         assert got.joint[3].lead == "mist" && got.joint[3].selected.is_empty() && got.joint[3].shortfall == 1
+        let .Some(sun_two) = got.joint[0].two_batch else { assert false; return }
+        assert sun_two.status == "low" && sun_two.target == 4 && sun_two.shortfall == 3 && sun_two.shared == ["wax"]
+        let .Some(moon_two) = got.joint[1].two_batch else { assert false; return }
+        assert moon_two.status == "low" && moon_two.target == 2 && moon_two.shortfall == 1
+        let .Some(shade_two) = got.joint[2].two_batch else { assert false; return }
+        assert shade_two.status == "held" && shade_two.shortfall == 0 && shade_two.shared.is_empty() && shade_two.waiting.is_empty()
+        let .Some(mist_two) = got.joint[3].two_batch else { assert false; return }
+        assert mist_two.status == "empty" && mist_two.shortfall == 2 && mist_two.waiting == ["bark"]
         for i in 1..replies.len() {
             assert std.json.Cursor.new(replies[i]).field("result")?.field("isError")?.as_bool()?
         }

@@ -12,7 +12,7 @@ Usage: bboard DIRECTORY ACTION [ARGUMENTS]
   recommend [--limit N] [--only ID]...
                             Independent claimable tasks ranked by freed direct dependents
   reserve --lead NAME TARGET available|held (--empty | --only ID [--only ID]...) [--sample ID]...
-                            Repeat --lead for independent plans at one revision
+                            Repeat --lead for independent plans, disjoint joint and two-batch shortfall at one revision
   summary                   JSON counts, task IDs and reasons by status
   health [--writers N]      Show available work, blockers and reviews that could unblock tasks
                             With N writers, show how many more choices two batches need
