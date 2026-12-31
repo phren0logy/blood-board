@@ -1,0 +1,64 @@
+namespace board
+
+priv fn view_example(move id: str, move lane: str) -> Task {
+    Task {
+        id, lane, title: "Fold map", scope: "paper", session: "finch",
+        assignment: 2, note: "", submission: "", landing: ""
+    }
+}
+
+test "empty snapshots explain where tasks start" {
+    let empty = Board { revision: 0, tasks: [] }
+    for text in [render_html(empty), render_markdown(empty)] {
+        assert text.contains("Revision 0")
+        assert text.contains("No tasks yet")
+        assert text.contains("Ready")
+    }
+}
+
+test "snapshots group tasks and preserve ownership and evidence" {
+    let board = Board {
+        revision: 17
+        tasks: [
+            Task { landing: "print-9", submission: "proof-8", ..view_example("D", "done") }
+            Task { note: "Missing ink", ..view_example("B", "blocked") }
+            Task { submission: "proof-5", ..view_example("C", "review") }
+            Task { session: "", assignment: 0, ..view_example("A", "ready") }
+        ]
+    }
+    for text in [render_html(board), render_markdown(board)] {
+        for part in ["Revision 17", "Tasks 4", "Unassigned", "Held by", "finch", "#2",
+                     "Missing ink", "Awaiting review", "proof-5", "Completed by", "proof-8", "print-9"] {
+            assert text.contains(part)
+        }
+        assert text.find("Missing ink")? < text.find("proof-5")?
+        assert text.find("proof-5")? < text.find("print-9")?
+    }
+    assert render_markdown(board).contains("## Working (0)")
+    assert render_html(board).contains("Blocked <span>1</span>")
+}
+
+test "task text cannot insert tags or Markdown blocks and images" {
+    let task = Task {
+        title: "Café & <script>\r\n# Fake", scope: "![x](file)", note: "</p><img>",
+        ..view_example("E", "working")
+    }
+    let board = Board { revision: 2, tasks: [task] }
+    for text in [render_html(board), render_markdown(board)] {
+        assert text.contains("Café &amp; &lt;script&gt;")
+        assert !text.contains("<img")
+        assert !text.contains("<script")
+    }
+    let markdown = render_markdown(board)
+    assert !markdown.contains("\n# Fake")
+    assert !markdown.contains("![x]")
+}
+
+test "long history folds without dropping tasks" {
+    let tasks: Vec<Task> = []
+    for i in 0..5 { tasks.push(view_example("map-$i", "done")) }
+    let page = render_html(Board { revision: 20, tasks })
+    assert page.contains("<details")
+    assert page.contains("map-4")
+    assert page.ends_with("</details></main></body></html>")
+}
