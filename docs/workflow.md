@@ -48,8 +48,10 @@ overlapping paths or shared interfaces a common label, even across checkouts.
 
 ## Claim, hand off and finish
 
-* `claim ID SESSION --if-revision N` enforces `plan`'s slash-overlap rules
-  against working, blocked and review tasks at board `revision` `N`. Any
+* `claim ID SESSION [--if-revision N]` enforces `plan`'s slash-overlap rules
+  against working, blocked and review tasks on every live claim (CLI and MCP),
+  while historical replay through `decide` keeps older journals readable.
+  Adding `--if-revision N` also requires board `revision` `N`. Any
   intervening change makes `N` stale; rerun `plan` or `recommend` before each
   claim, including after a successful claim. A refusal saves nothing; success
   records an ordinary claim and advances the revision once. Bare `claim ID

@@ -4,8 +4,8 @@ priv const HELP: str = """
 Usage: bboard DIRECTORY ACTION [ARGUMENTS]
 
   mcp [--write]             Serve one existing board on stdio (read-only by default)
-  ready                     JSON tasks available to claim
-  next --limit N            Up to N disjoint ready tasks, oldest first (N > 0)
+  ready                     JSON tasks available to claim (excludes held slash overlaps)
+  next --limit N            Up to N disjoint ready tasks with slash overlap checks, oldest first (N > 0)
   plan --limit N [--only ID]...
                             Advisory JSON batch with slash overlap checks
                             Repeat --only to restrict candidates in creation order
@@ -62,8 +62,8 @@ Usage: bboard DIRECTORY ACTION [ARGUMENTS]
   decline ID REASON --if-revision N
                             Use the revision from proposals. Promotion enters Ready.
   claim ID SESSION [--if-revision N]
-                            With N, require the current board revision from plan
-                            and check slash overlaps against held scopes.
+                            Enforces slash overlaps against held scopes; with N,
+                            also requires the current board revision from plan.
   handoff ID SESSION N REFERENCE
   block ID SESSION N REASON
   resume ID SESSION N
@@ -149,7 +149,7 @@ priv fn parse_command(args: Vec<str>) -> Option<Command> {
 }
 
 priv fn claimable(b: Board, t: Task) -> bool {
-    t.lane == "ready" && wait_reason(b, t).is_empty()
+    t.lane == "ready" && wait_reason(b, t).is_empty() && held_conflict(b, t).is_empty()
 }
 
 priv fn list_tasks(b: Board) -> str {
@@ -729,8 +729,50 @@ test "revision claim rejects stale plans after unrelated writes and replays ordi
             assert run_cli([root.clone(), "claim", "tail", "bee", "--if-revision", "4"])? == 1
             assert std.sys.Stdio.Capture.stderr_text()?.contains("working task kite")
             assert load_board(root)?.revision == 4
-            assert run_cli([root.clone(), "claim", "tail", "bee"])? == 0
+            assert run_cli([root.clone(), "claim", "tail", "bee"])? == 1
+            assert std.sys.Stdio.Capture.stderr_text()?.contains("working task kite")
+            assert load_board(root)?.revision == 4
+            assert run_cli([root.clone(), "claim", "hill", "bee"])? == 0
             assert load_board(root)?.revision == 5
+        }
+    }
+}
+
+test "next ready and all live claims enforce parent child slash overlaps while preserving replay" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let root = dir.join("scopes")?
+        provide { std.sys.Stdio.Capture } {
+            assert run_cli([root.clone(), "add", "A", "Parent", "pkg"])? == 0
+            assert run_cli([root.clone(), "add", "A_child", "Child", "pkg/child"])? == 0
+            assert run_cli([root.clone(), "add", "C", "Independent", "other"])? == 0
+            std.sys.Stdio.Capture.clear_stdout()
+            assert run_cli([root.clone(), "next", "--limit", "2"])? == 0
+            let picks = std.json.decode<Vec<Task>>(std.sys.Stdio.Capture.stdout_text()?)?
+            assert picks.len() == 2 && picks[0].id == "A" && picks[1].id == "C"
+
+            assert run_cli([root.clone(), "claim", "A", "fox"])? == 0
+            std.sys.Stdio.Capture.clear_stdout()
+            assert run_cli([root.clone(), "ready"])? == 0
+            let avail = std.json.decode<Vec<Task>>(std.sys.Stdio.Capture.stdout_text()?)?
+            assert avail.len() == 1 && avail[0].id == "C"
+
+            // Unguarded and guarded claims on A_child are both refused; independent C succeeds.
+            assert run_cli([root.clone(), "claim", "A_child", "owl"])? == 1
+            assert std.sys.Stdio.Capture.stderr_text()?.contains("working task A")
+            assert run_cli([root.clone(), "claim", "A_child", "owl", "--if-revision", "4"])? == 1
+            assert load_board(root)?.revision == 4
+            assert run_cli([root.clone(), "claim", "C", "owl"])? == 0
+            assert load_board(root)?.revision == 5
+
+            // Historical journal containing a legacy overlapping claim still replays cleanly.
+            let legacy = load_board(root)?
+            let old_claim = Command { action: "claim", id: "A_child", session: "jay", assignment: 0, value: "", scope: "" }
+            let .Applied(after) = decide(legacy, old_claim) else { assert false; return }
+            assert save_board(root, legacy, old_claim, after)?
+            let reopened = load_board(root)?
+            assert reopened.revision == 6 && reopened.tasks[1].lane == "working"
         }
     }
 }

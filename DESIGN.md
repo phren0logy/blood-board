@@ -61,7 +61,7 @@ full read queries (`ready`, `next`, `plan`, `recommend`, `summary`, `health`,
 | `discover ID TITLE SCOPE --from EXISTING_ID` | Pending follow-up with durable `origin` provenance distinct from `--after`. |
 | `promote ID REASON --if-revision N` | Pending only; moves to `ready` keeping ID, order, scopes and prerequisites. |
 | `decline ID REASON --if-revision N` | Pending only; final, excluded from completed work. |
-| `claim ID SESSION [--if-revision N]` | Ready only; increments assignment. With `--if-revision N`, checks revision and slash overlaps. |
+| `claim ID SESSION [--if-revision N]` | Ready only; increments assignment and checks slash overlaps against held scopes. With `--if-revision N`, also requires the current revision. |
 | `handoff ID SESSION N REFERENCE` | Active assignment; stores verbatim single-line reference (<=256 bytes). |
 | `block ID SESSION N REASON` | Working to blocked; keeps scopes. |
 | `resume ID SESSION N` | Blocked to working. |

@@ -187,7 +187,9 @@ priv fn request_error(board: Board, id: str) -> str {
     ""
 }
 
-// The revision is a live precondition. Replay validates the transition itself.
+// The revision and planner slash-overlap checks are live preconditions.
+// Replay validates the transition itself through decide() so historical
+// journals with earlier overlapping claims stay readable.
 priv fn decide_live(board: Board, command: Command, expected: Option<u64>) -> Decision {
     let review = proposal_decision(command.action)
     if review && expected.is_none() { return .Refused("proposal decisions require --if-revision") }
@@ -196,12 +198,12 @@ priv fn decide_live(board: Board, command: Command, expected: Option<u64>) -> De
         if revision != board.revision {
             return .Refused("stale board revision: expected $revision, current ${board.revision}")
         }
-        if command.action == "claim" {
-            let index = task_index(board, command.id)
-            if index < board.tasks.len() && board.tasks[index].lane == "ready" {
-                let conflict = held_conflict(board, board.tasks[index])
-                if !conflict.is_empty() { return .Refused(conflict) }
-            }
+    }
+    if command.action == "claim" {
+        let index = task_index(board, command.id)
+        if index < board.tasks.len() && board.tasks[index].lane == "ready" {
+            let conflict = held_conflict(board, board.tasks[index])
+            if !conflict.is_empty() { return .Refused(conflict) }
         }
     }
     decide(board, command)
@@ -277,11 +279,11 @@ pub fn decide(board: Board, command: Command) -> Decision {
     .Applied(next)
 }
 
-/// Preview the real claim without publishing a decision.
+/// Preview the real live claim (including slash-overlap checks) without publishing a decision.
 pub fn preview_claim(board: Board, task: Task) -> Decision {
-    decide(board, Command {
+    decide_live(board, Command {
         action: "claim", id: task.id.clone(), session: "probe", assignment: 0, value: "", scope: ""
-    })
+    }, .None)
 }
 
 pub fn wait_reason(board: Board, task: Task) -> str {

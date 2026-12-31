@@ -224,7 +224,11 @@ test "advisory batch checks reservations and proposals without changing exact cl
         assert batch.skipped[3].reason.contains("proposed task g")
         assert batch.skipped[4].reason == "waiting for prerequisite a"
         assert !std.json.encode(batch).contains("fox")
-        assert next_tasks(b, 1)[0].id == "b"
+        assert next_tasks(b, 1)[0].id == "c"
+        assert !claimable(b, b.tasks[1]) && !claimable(b, b.tasks[5]) && claimable(b, b.tasks[2])
+        assert decide_live(b, request("claim", "b", "owl", 0, ""), .None) is .Refused(_)
+        assert decide_live(b, request("claim", "f", "owl", 0, ""), .None) is .Refused(_)
+        assert decide(b, request("claim", "f", "owl", 0, "")) is .Applied(_)
     }
     b = accepted(b, request("done", "a", "fox", 1, "sealed"))
     assert plan_batch(b, 20).selected == ["b", "g", "h", "j"]

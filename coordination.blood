@@ -1,7 +1,8 @@
 namespace board
 
 /// Journal creation order breaks ties. Only the simulation holds the
-/// selected scopes. Return original tasks without hypothetical ownership.
+/// selected scopes, using live planner slash-overlap checks.
+/// Return original tasks without hypothetical ownership.
 pub fn next_tasks(board: Board, limit: u64) -> Vec<Task> {
     let selected: Vec<Task> = []
     let simulation = board.clone()
