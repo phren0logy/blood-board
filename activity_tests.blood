@@ -108,7 +108,7 @@ test "handoff samples exclude partial windows and unfinished retries" {
 2030-01-01T00:00:12Z	@	y	done
 2030-01-01T00:00:13Z	@	v	done
 """
-    let r = summarize_window(log, 1893456002)
+    let r = summarize_window(log, ActivityWindow { since: 1893456002 })
     assert r.first_utc == "2030-01-01T00:00:02Z" && r.working_seconds == 0
     assert r.closed_tasks == 4 && r.matched_landings == 2 && r.missing_landings == 2
     assert r.submission_to_landing_seconds == 3
@@ -118,7 +118,29 @@ test "handoff samples exclude partial windows and unfinished retries" {
     assert !std.json.encode(r).contains("owl")
     let full = summarize_activity(log)
     assert full.median_seconds == .Some(1.0) && full.returns == 2
-    let missing = summarize_window(log, 1893456012)
+    let missing = summarize_window(log, ActivityWindow { since: 1893456012 })
     assert missing.missing_landings == 2 && missing.matched_landings == 0
     assert missing.median_seconds.is_none() && missing.p90_seconds.is_none()
+}
+
+test "adjacent activity windows leave crossing intervals and handoffs incomplete" {
+    let prefix = """
+2030-01-01T00:00:00Z	owl	x	coding
+2030-01-01T00:00:01Z	@	x	submit
+"""
+    let grown = """
+$prefix
+2030-01-01T00:00:02Z	@	x	done
+2030-01-01T00:00:02Z	owl	x	end
+2030-01-01T00:00:03Z	owl	y	review
+2030-01-01T00:00:04Z	owl	y	end
+"""
+    let early = ActivityWindow { until: 1893456002 }
+    let left = summarize_window(grown, early)
+    assert std.json.encode(left) == std.json.encode(summarize_window(prefix, early))
+    assert left.closed_tasks == 0 && left.open_intervals == 1 && left.working_seconds == 0
+    let right = summarize_window(grown, ActivityWindow { since: 1893456002, until: 1893456005 })
+    assert right.closed_tasks == 1 && right.missing_landings == 1 && right.matched_landings == 0
+    assert right.median_seconds.is_none() && right.p90_seconds.is_none()
+    assert right.first_utc == "2030-01-01T00:00:02Z" && right.working_seconds == 1
 }

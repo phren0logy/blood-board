@@ -216,6 +216,7 @@ the information. No agent loop or timer is needed.
 ./bboard "$root" observe kiln A job-end
 ./bboard "$root" activity
 ./bboard "$root" activity --since 2030-01-01T00:00:00Z
+./bboard "$root" activity --since 2030-01-01T00:00:00Z --until 2030-01-02T00:00:00Z
 ```
 
 Use one short alias per concurrent agent or job, with the same token
@@ -245,8 +246,12 @@ contributes to submission_to_landing_seconds. This includes queue time.
 Claims imply no activity. Lost rows can distort totals, but have no
 effect on decisions. Activity reports omit aliases and card IDs.
 
-Compare reports with an inclusive `--since` UTC second (as shown above,
-1970 onward). Intervals already open at the cutoff contribute no time.
+Use either bound alone or both in either order, once each. Supply whole UTC
+seconds from 1970 onward as shown above. The start (`--since`) is inclusive
+and the end (`--until`) is exclusive. The end must follow the start.
+Adjacent windows count events at their shared boundary only in the later
+window. Both observations must fall inside the window to contribute time.
+An interval still open at the end stays open even if a later row closes it.
 A completion with earlier handoff transitions or no matching submission
 counts toward `closed_tasks` and `missing_landings` only. For the remaining
 `matched_landings`, `median_seconds` averages the middle pair for even

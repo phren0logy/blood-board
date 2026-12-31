@@ -19,7 +19,9 @@ Usage: bboard DIRECTORY ACTION [ARGUMENTS]
   enable-view               Create or refresh bboard.html and update it on saves
   enable-activity           Start optional local activity capture
   observe ALIAS ID PHASE    Append an observation without changing the board
-  activity [--since UTC]    JSON totals from an inclusive UTC second
+  activity [--since UTC] [--until UTC]
+                            JSON totals including since and excluding until
+                            UTC seconds YYYY-MM-DDTHH:MM:SSZ, either order
 
   add ID TITLE SCOPE [--scope LABEL]... [--after ID]...
   claim ID SESSION [--if-revision N]
@@ -128,18 +130,35 @@ priv fn run_cli(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys
         return output(HELP)?
     }
     if args.len() >= 2 && !args[0].is_empty() {
-        if args.len() == 2 && args[1] == "activity" {
-            return output(std.json.encode(read_activity(args[0])))?
-        }
-        if args.len() == 4 && args[1] == "activity" && args[2] == "--since" {
-            let usage = "Use activity --since YYYY-MM-DDTHH:MM:SSZ."
-            let .Ok(stamp) = try std.time.parse_rfc3339(args[3]) else {
-                return reject("Invalid UTC time", usage)
+        if args[1] == "activity" {
+            let usage = "Use activity [--since UTC] [--until UTC] with YYYY-MM-DDTHH:MM:SSZ."
+            let since: Option<u64> = .None
+            let until: Option<u64> = .None
+            let i: u64 = 2
+            while i < args.len() {
+                if i + 1 == args.len() { return reject("Missing UTC time", usage) }
+                let value = args[i + 1].clone()
+                let .Ok(stamp) = try std.time.parse_rfc3339(value) else {
+                    return reject("Invalid UTC time", usage)
+                }
+                if stamp.ns < 0 || value.len() != 20 || std.time.format_rfc3339(stamp) != value {
+                    return reject("Invalid UTC time", usage)
+                }
+                let at = (stamp.ns / 1000000000).to_u64()
+                if args[i] == "--since" && since.is_none() {
+                    since = .Some(at)
+                } else if args[i] == "--until" && until.is_none() {
+                    until = .Some(at)
+                } else {
+                    return reject("Unknown or repeated activity option", usage)
+                }
+                i += 2
             }
-            if stamp.ns < 0 || args[3].len() != 20 || std.time.format_rfc3339(stamp) != args[3] {
-                return reject("Invalid UTC time", usage)
+            let window = ActivityWindow { since: since ?? 0, until: until ?? std.u64.MAX }
+            if window.since >= window.until {
+                return reject("Empty activity window", "Choose an end after the start.")
             }
-            return output(std.json.encode(read_window(args[0], (stamp.ns / 1000000000).to_u64())))?
+            return output(std.json.encode(read_window(args[0], window)))?
         }
         if args.len() == 2 && args[1] == "enable-activity" {
             enable_activity(args[0])?
@@ -468,8 +487,52 @@ test "activity window validates UTC without enabling capture" {
         let root = dir.join("unused")?
         provide { std.sys.Stdio.Capture } {
             assert run_cli([root.clone(), "activity", "--since", "bad"])? == 1
+            let a = "2030-01-01T00:00:00Z"
+            let b = "2030-01-01T00:00:01Z"
+            for bad in ["", "bad", "2030-02-30T00:00:00Z", "2030-01-01T00:00:00.1Z",
+                "2030-01-01T00:00:00+00:00", "1969-12-31T23:59:59Z"] {
+                assert run_cli([root.clone(), "activity", "--until", bad.clone()])? == 1
+            }
+            assert run_cli([root.clone(), "activity", "--until"])? == 1
+            assert run_cli([root.clone(), "activity", "--until", a.clone(), "--until", b.clone()])? == 1
+            assert run_cli([root.clone(), "activity", "--since", a.clone(), "--since", b.clone()])? == 1
+            assert run_cli([root.clone(), "activity", "--since", a.clone(), "--until", a.clone()])? == 1
+            assert run_cli([root.clone(), "activity", "--until", a, "--since", b])? == 1
             assert run_cli([root.clone(), "activity", "--since", "2030-01-01T00:00:00Z"])? == 0
             assert !std.sys.Fs.exists(root)?
+        }
+    }
+}
+
+test "activity CLI applies either order of bounds without changing capture" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let root = dir.join("sample")?
+        std.sys.Fs.make_dir_all(root)?
+        let path = std.path.join(root, ACTIVITY_FILE)
+        let log = """
+2030-01-01T00:00:00Z	@	a	done
+2030-01-01T00:00:01Z	@	b	submit
+2030-01-01T00:00:02Z	@	b	done
+2030-01-01T00:00:03Z	@	c	done
+"""
+        std.sys.write_text(path, log)?
+        let start = "2030-01-01T00:00:01Z"
+        let end = "2030-01-01T00:00:03Z"
+        provide { std.sys.Stdio.Capture } {
+            assert run_cli([root.clone(), "activity", "--until", end.clone()])? == 0
+            let before = std.json.decode<Activity>(std.sys.Stdio.Capture.stdout_text()?)?
+            assert before.closed_tasks == 2 && before.missing_landings == 1
+            std.sys.Stdio.Capture.clear_stdout()
+            assert run_cli([root.clone(), "activity", "--since", start.clone(), "--until", end.clone()])? == 0
+            let output = std.sys.Stdio.Capture.stdout_text()?
+            let report = std.json.decode<Activity>(output)?
+            assert report.closed_tasks == 1 && report.matched_landings == 1
+            std.sys.Stdio.Capture.clear_stdout()
+            assert run_cli([root.clone(), "activity", "--until", end, "--since", start])? == 0
+            assert std.sys.Stdio.Capture.stdout_text()? == output
+            assert std.sys.Fs.read_text(path)? == log
         }
     }
 }
