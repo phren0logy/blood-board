@@ -18,6 +18,28 @@ untouched.
   closed disclosures, or use `./bboard "$root" history`.
 * Reload the local file in your browser to see updates—there is no background
   process. Reads and refused commands do not touch the page.
+
+## Lightweight capabilities view
+
+Group related cards by an optional capability and record an explicit evidence
+level (`design`, `simulation`, `local`, `real-world`, or `unknown`), extra
+concrete evidence, or remaining limitations on any existing card—including
+`done` cards—without reopening the card, advancing the journal revision, or
+changing claims:
+
+```sh
+./bboard "$root" context A --capability colors --evidence-level local --limitation "not tested under load"
+./bboard "$root" capabilities
+./bboard "$root" capabilities --capability colors
+```
+
+Context entries append to `.board-context.jsonl` beside the decision journal,
+so existing journals stay readable and older clients safely ignore it.
+`capabilities` and `bboard.html` reuse each card's recorded landing and
+submission evidence, keep historical cards without context ungrouped and
+`unknown`, and never treat `done` cards as automatic capability completion.
+When automatic HTML views are enabled (`.board-view`), `context` refreshes
+`bboard.html` to include the Capabilities section.
 * On Linux, this version serializes CLI and MCP decision saves through the
   refresh with a nonblocking directory lock. Keep manual view changes separate,
   use one coordinator and compare the displayed revision with `json` if unsure;

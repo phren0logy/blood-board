@@ -1,0 +1,387 @@
+namespace board
+
+priv const CONTEXT_FILE: str = ".board-context.jsonl"
+priv const CONTEXT_LIMIT: u64 = 4194304
+
+// Optional append-only card context stored outside decision-N.md so existing
+// journals stay readable, old clients stay safe, and done cards can gain
+// capability/evidence context without reopening or rewriting history.
+@derive(Eq, std.Json)
+priv struct ContextEntry {
+    pub id: str
+    @std.Json(omit_empty)
+    pub capability: Option<str> = .None
+    @std.Json(omit_empty)
+    pub evidence_level: Option<str> = .None
+    @std.Json(omit_empty)
+    pub evidence: Option<str> = .None
+    @std.Json(omit_empty)
+    pub limitation: Option<str> = .None
+}
+
+@derive(Eq)
+priv struct CardContext {
+    capability: str = ""
+    evidence_level: str = ""
+    evidence: str = ""
+    limitation: str = ""
+}
+
+@derive(Copy, Eq, std.Json)
+priv struct EvidenceCounts {
+    pub design: u64 = 0
+    pub simulation: u64 = 0
+    pub local: u64 = 0
+    pub real_world: u64 = 0
+    pub unknown: u64 = 0
+}
+
+@derive(Copy, Eq, std.Json)
+priv struct CapabilityLaneCounts {
+    pub total: u64 = 0
+    pub ready: u64 = 0
+    pub working: u64 = 0
+    pub blocked: u64 = 0
+    pub review: u64 = 0
+    pub done: u64 = 0
+    pub proposed: u64 = 0
+    pub declined: u64 = 0
+}
+
+@derive(Eq, std.Json)
+priv struct CapabilityCard {
+    pub id: str
+    pub title: str
+    pub lane: str
+    pub evidence_level: str
+    pub evidence: Vec<str> = []
+    pub limitation: str = ""
+}
+
+@derive(Eq, std.Json)
+priv struct CapabilityGroup {
+    pub capability: str
+    pub highest_evidence_level: str = "unknown"
+    pub status_note: str = "Cards do not automatically complete a capability; review evidence levels and limitations."
+    pub evidence_counts: EvidenceCounts = EvidenceCounts {}
+    pub lane_counts: CapabilityLaneCounts = CapabilityLaneCounts {}
+    pub evidence: Vec<str> = []
+    pub limitations: Vec<str> = []
+    pub cards: Vec<CapabilityCard> = []
+}
+
+@derive(Eq, std.Json)
+priv struct CapabilitiesReport {
+    pub revision: u64
+    pub note: str = "Optional capability grouping from local context and existing journal records. Historical unknowns stay unknown, done cards never auto-complete a capability, and queue depth is advisory."
+    pub capabilities: Vec<CapabilityGroup> = []
+    pub ungrouped_count: u64 = 0
+    pub ungrouped: Vec<str> = []
+}
+
+@derive(Eq, std.Json)
+priv struct ContextSaved {
+    pub revision: u64
+    pub id: str
+    pub lane: str
+    pub capability: str
+    pub evidence_level: str
+    pub evidence: Vec<str>
+    pub limitation: str
+}
+
+priv fn valid_evidence_level(level: str) -> bool {
+    match level {
+        "design" | "simulation" | "local" | "real-world" | "unknown" => true
+        _ => false
+    }
+}
+
+priv fn evidence_rank(level: str) -> u64 {
+    match level {
+        "design" => 1
+        "simulation" => 2
+        "local" => 3
+        "real-world" => 4
+        _ => 0
+    }
+}
+
+priv fn valid_context_text(value: str) -> bool {
+    !value.trim_view().is_empty() && value.len() <= 512 &&
+        !value.contains("\n") && !value.contains("\r")
+}
+
+priv fn valid_context_entry(entry: ContextEntry) -> bool {
+    if !valid_token(entry.id) { return false }
+    let has_any = false
+    if entry.capability is .Some(cap) {
+        if !valid_token(cap) { return false }
+        has_any = true
+    }
+    if entry.evidence_level is .Some(level) {
+        if !valid_evidence_level(level) { return false }
+        has_any = true
+    }
+    if entry.evidence is .Some(ev) {
+        if !valid_context_text(ev) { return false }
+        has_any = true
+    }
+    if entry.limitation is .Some(lim) {
+        if !valid_context_text(lim) { return false }
+        has_any = true
+    }
+    has_any
+}
+
+priv fn parse_context_lines(text: str) -> Map<str, CardContext> fails { std.Malformed } {
+    let contexts: Map<str, CardContext> = Map.new()
+    if text.is_empty() { return contexts }
+    let lines = text.split("\n")
+    for i in 0..lines.len() {
+        let line = lines[i]
+        if line.is_empty() {
+            if i + 1 == lines.len() { continue }
+            fail std.Malformed { at: i }
+        }
+        let entry = std.json.decode<ContextEntry>(line) catch {
+            std.json.Bad { .. } => fail std.Malformed { at: i }
+        }
+        if !valid_context_entry(entry) { fail std.Malformed { at: i } }
+        let current = contexts.get(entry.id) ?? CardContext {}
+        if entry.capability is .Some(cap) { current.capability = cap.clone() }
+        if entry.evidence_level is .Some(level) { current.evidence_level = level.clone() }
+        if entry.evidence is .Some(ev) { current.evidence = ev.clone() }
+        if entry.limitation is .Some(lim) { current.limitation = lim.clone() }
+        contexts.insert(entry.id.clone(), current)
+    }
+    contexts
+}
+
+priv fn read_context(root: str) -> Map<str, CardContext> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let path = std.path.join(root, CONTEXT_FILE)
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow(path, CONTEXT_LIMIT) catch {
+        std.sys.IoError { kind: .NotFound, .. } => return Map.new()
+        e => fail e
+    }
+    parse_context_lines(bytes.to_str()?)?
+}
+
+priv fn append_context(root: str, entry: ContextEntry) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(root)?
+    let path = std.path.join(root, CONTEXT_FILE)
+    if !std.sys.Fs.exists(path)? {
+        let stage = std.sys.AtomicFile.create(path, 0o600)?
+        let (tmp, fd) = std.sys.AtomicFile.into_parts(move stage)
+        defer { let _ = try std.sys.Fs.remove_os(tmp) }
+        std.sys.Fs.close(move fd)?
+        let _ = try std.sys.Fs.link_os(tmp, std.path.OsPath.from_str(path))
+    }
+    let info = std.sys.Fs.lstat(path)?
+    if info.kind != .File { return false }
+    let row = "${std.json.encode(entry)}\n"
+    if info.len > CONTEXT_LIMIT - row.len() { return false }
+    let fd = std.sys.Fs.open(path, .Append)?
+    defer std.sys.Fs.close(move fd)?
+    std.sys.Fs.write_all(fd, row)?
+    true
+}
+
+priv fn card_evidence(task: Task, ctx: CardContext) -> Vec<str> {
+    let items: Vec<str> = []
+    if !task.landing.is_empty() { items.push(task.landing.clone()) }
+    let show_submission = !task.submission.is_empty() &&
+        (task.handoff.is_empty() || task.submission != task.handoff)
+    if show_submission && !items.contains(task.submission) {
+        items.push(task.submission.clone())
+    }
+    if !ctx.evidence.is_empty() && !items.contains(ctx.evidence) {
+        items.push(ctx.evidence.clone())
+    }
+    items
+}
+
+priv fn effective_level(ctx: CardContext) -> str {
+    if ctx.evidence_level.is_empty() { return "unknown" }
+    ctx.evidence_level.clone()
+}
+
+priv fn build_capabilities(board: Board, contexts: Map<str, CardContext>, filter: str = "") -> CapabilitiesReport {
+    let report = CapabilitiesReport { revision: board.revision }
+    let groups: Vec<CapabilityGroup> = []
+    let group_index: Map<str, u64> = Map.new()
+    for task in board.tasks {
+        let ctx = contexts.get(task.id) ?? CardContext {}
+        if ctx.capability.is_empty() {
+            if filter.is_empty() { report.ungrouped.push(task.id.clone()) }
+            continue
+        }
+        if !filter.is_empty() && ctx.capability != filter { continue }
+        let idx = match group_index.lookup(ctx.capability) {
+            .Some(i) => i
+            .None => {
+                let i = groups.len()
+                group_index.insert(ctx.capability.clone(), i)
+                groups.push(CapabilityGroup { capability: ctx.capability.clone() })
+                i
+            }
+        }
+        let level = effective_level(ctx)
+        let ev = card_evidence(task, ctx)
+        if evidence_rank(level) > evidence_rank(groups[idx].highest_evidence_level) {
+            groups[idx].highest_evidence_level = level.clone()
+        }
+        match level {
+            "design" => groups[idx].evidence_counts.design += 1
+            "simulation" => groups[idx].evidence_counts.simulation += 1
+            "local" => groups[idx].evidence_counts.local += 1
+            "real-world" => groups[idx].evidence_counts.real_world += 1
+            _ => groups[idx].evidence_counts.unknown += 1
+        }
+        groups[idx].lane_counts.total += 1
+        match task.lane {
+            "ready" => groups[idx].lane_counts.ready += 1
+            "working" => groups[idx].lane_counts.working += 1
+            "blocked" => groups[idx].lane_counts.blocked += 1
+            "review" => groups[idx].lane_counts.review += 1
+            "done" => groups[idx].lane_counts.done += 1
+            "proposed" => groups[idx].lane_counts.proposed += 1
+            "declined" => groups[idx].lane_counts.declined += 1
+            _ => ()
+        }
+        for item in ev {
+            if !groups[idx].evidence.contains(item) { groups[idx].evidence.push(item.clone()) }
+        }
+        if !ctx.limitation.is_empty() && !groups[idx].limitations.contains(ctx.limitation) {
+            groups[idx].limitations.push(ctx.limitation.clone())
+        }
+        groups[idx].cards.push(CapabilityCard {
+            id: task.id.clone(), title: task.title.clone(), lane: task.lane.clone(),
+            evidence_level: level, evidence: ev, limitation: ctx.limitation.clone()
+        })
+    }
+    report.capabilities = groups
+    report.ungrouped_count = report.ungrouped.len()
+    report
+}
+
+priv fn capabilities_html(root: str, board: Board) -> str needs { std.sys.Fs } {
+    let contexts = read_context(root) catch {
+        std.sys.IoError { .. } | std.Malformed { .. } => return "<section id='capabilities' class='capabilities' tabindex='-1'><h2>Capabilities</h2><p>Capability context unavailable.</p></section>"
+    }
+    render_capabilities_html(build_capabilities(board, contexts))
+}
+
+priv fn render_capabilities_html(report: CapabilitiesReport) -> str {
+    if report.capabilities.is_empty() { return "" }
+    let out = "<section id='capabilities' class='capabilities' tabindex='-1'>"
+    out.push("<h2>Capabilities <span>${report.capabilities.len()}</span></h2>")
+    out.push("<p>Grouped by optional capability context. Done cards do not automatically complete a capability; historical unknowns stay unknown.</p>")
+    for group in report.capabilities {
+        let name = view_text(group.capability, true)
+        let ec = group.evidence_counts
+        let lc = group.lane_counts
+        out.push("<article><small>Capability</small><h3><bdi>$name</bdi></h3>")
+        out.push("<p><span>Evidence level</span> <bdi>${group.highest_evidence_level}</bdi> · design ${ec.design}, simulation ${ec.simulation}, local ${ec.local}, real-world ${ec.real_world}, unknown ${ec.unknown}</p>")
+        out.push("<p><span>Cards</span> ${lc.total} total (${lc.done} done, ${lc.review} review, ${lc.working} working, ${lc.blocked} blocked, ${lc.ready} ready, ${lc.proposed} proposed)</p>")
+        let ev_text = if group.evidence.is_empty() { "None recorded" } else { std.text.join(group.evidence, "; ") }
+        view_field(mut out, "Evidence", ev_text, true)
+        let lim_text = if group.limitations.is_empty() { "None recorded (verify before treating as complete)" } else { std.text.join(group.limitations, "; ") }
+        view_field(mut out, "Limitations", lim_text, true)
+        out.push("<details><summary>Cards (${group.cards.len()})</summary>")
+        for card in group.cards {
+            let cid = view_text(card.id, true)
+            let ctitle = view_text(card.title, true)
+            let cev = if card.evidence.is_empty() { "none" } else { view_text(std.text.join(card.evidence, "; "), true) }
+            let clim = if card.limitation.is_empty() { "none recorded" } else { view_text(card.limitation, true) }
+            out.push("<p><small>$cid</small> <bdi>$ctitle</bdi> · ${card.lane} · evidence ${card.evidence_level} (<bdi>$cev</bdi>) · limitation: <bdi>$clim</bdi></p>")
+        }
+        out.push("</details></article>")
+    }
+    if report.ungrouped_count > 0 {
+        out.push("<p>${report.ungrouped_count} cards have no capability context and stay ungrouped/unknown.</p>")
+    }
+    out.push("</section>")
+    out
+}
+
+priv fn parse_context_args(args: Vec<str>) -> Option<ContextEntry> {
+    if args.len() < 5 || !valid_token(args[2]) { return .None }
+    let entry = ContextEntry { id: args[2].clone() }
+    let i: u64 = 3
+    while i < args.len() {
+        if i + 1 >= args.len() { return .None }
+        let flag = args[i]
+        let val = args[i + 1]
+        match flag {
+            "--capability" => {
+                if entry.capability.is_some() || !valid_token(val) { return .None }
+                entry.capability = .Some(val.clone())
+            }
+            "--evidence-level" => {
+                if entry.evidence_level.is_some() || !valid_evidence_level(val) { return .None }
+                entry.evidence_level = .Some(val.clone())
+            }
+            "--evidence" => {
+                if entry.evidence.is_some() || !valid_context_text(val) { return .None }
+                entry.evidence = .Some(val.clone())
+            }
+            "--limitation" => {
+                if entry.limitation.is_some() || !valid_context_text(val) { return .None }
+                entry.limitation = .Some(val.clone())
+            }
+            _ => return .None
+        }
+        i += 2
+    }
+    if !valid_context_entry(entry) { return .None }
+    .Some(entry)
+}
+
+priv fn capabilities_cli(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    let root = args[0]
+    if args[1] == "capabilities" {
+        let usage = "Use capabilities [--capability NAME] with a valid capability token."
+        let filter = ""
+        if args.len() == 4 && args[2] == "--capability" && valid_token(args[3]) {
+            filter = args[3].clone()
+        } else if args.len() != 2 {
+            return reject("Invalid capabilities arguments", usage)
+        }
+        let b = load_board(root)?
+        let contexts = read_context(root)?
+        return output(std.json.encode(build_capabilities(b, contexts, filter)))?
+    }
+    let usage = "Use context ID [--capability NAME] [--evidence-level design|simulation|local|real-world|unknown] [--evidence TEXT] [--limitation TEXT]."
+    let .Some(entry) = parse_context_args(args) else {
+        return reject("Invalid context arguments", usage)
+    }
+    let completed: Vec<u64> = []
+    let b = replay(root, mut completed)?
+    let idx = task_index(b, entry.id)
+    if idx == b.tasks.len() {
+        return reject("Unknown task ID: ${entry.id}", "Inspect existing cards with list or show before adding context.")
+    }
+    let _ = read_context(root)?
+    if !append_context(root, entry)? {
+        return reject("Could not append capability context", "Check .board-context.jsonl is a regular file under 4 MiB.")
+    }
+    let contexts = read_context(root)?
+    let ctx = contexts.get(entry.id) ?? CardContext {}
+    let task = b.tasks[idx]
+    let warning = ""
+    refresh_view(root, b, completed) catch {
+        std.sys.IoError { .. } => {
+            warning = std.json.encode(ViewWarning {
+                warning: "Context saved, but bboard.html could not be refreshed.",
+                next: "Do not repeat the context update. Check folder permissions and rerun enable-view."
+            })
+        }
+    }
+    if !warning.is_empty() { std.sys.Stdio.eprintln(warning) }
+    output(std.json.encode(ContextSaved {
+        revision: b.revision, id: task.id.clone(), lane: task.lane.clone(),
+        capability: ctx.capability, evidence_level: effective_level(ctx),
+        evidence: card_evidence(task, ctx), limitation: ctx.limitation
+    }))?
+}

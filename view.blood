@@ -7,8 +7,9 @@ pub fn render_html(board: Board) -> str {
 
 priv fn journal_html(root: str, board: Board, completed: Vec<u64>) -> str needs { std.sys.Fs } {
     let activity = activity_html(read_activity(root))
-    if activity.is_empty() && completed.is_empty() { return render_html(board) }
-    snapshot_with_activity(board, true, completed, activity)
+    let caps = capabilities_html(root, board)
+    if activity.is_empty() && caps.is_empty() && completed.is_empty() { return render_html(board) }
+    snapshot_with_extras(board, true, completed, activity, caps)
 }
 
 pub fn render_markdown(board: Board) -> str {
@@ -120,6 +121,10 @@ priv fn view_snapshot(board: Board, html: bool, completed: Vec<u64>) -> str {
 }
 
 priv fn snapshot_with_activity(board: Board, html: bool, completed: Vec<u64>, activity: str) -> str {
+    snapshot_with_extras(board, html, completed, activity, "")
+}
+
+priv fn snapshot_with_extras(board: Board, html: bool, completed: Vec<u64>, activity: str, capabilities: str) -> str {
     let revision = board.revision
     let total = board.tasks.len()
     let summary = "Snapshot · Revision $revision · Tasks $total"
@@ -182,12 +187,16 @@ priv fn snapshot_with_activity(board: Board, html: bool, completed: Vec<u64>, ac
         if html { body.push("</section>") }
     }
     if html {
+        if !capabilities.is_empty() {
+            counts.push("<a class='capabilities' href='#capabilities'><strong>Cap</strong> Capabilities</a>")
+        }
         let links = std.text.join(counts, "")
         out.push("<p>$summary · Compatible choices ${report.compatible} of ${report.ready} ready")
         if !report.alert.is_empty() { out.push(" · <strong>${report.alert}</strong>") }
         out.push("</p><p>Of those ready, ${report.occupied} overlap occupied scopes and ${report.conflicting} conflict with earlier plan selections. ")
         out.push("The oldest-first plan gives a lower bound. Another order may fit more.</p>")
         out.push("<nav aria-label='Tasks by status'>$links</nav><p>$note</p>$activity</header><main>")
+        out.push(capabilities)
     } else {
         let totals = std.text.join(counts, " · ")
         out.push("$summary\n\n**$totals**\n\n$note\n")
@@ -212,14 +221,14 @@ p,small,aside{color:#536069}
 main{display:grid;grid-template-columns:minmax(0,1fr);gap:1.25rem;align-items:start}
 @media(min-width:48rem){main{grid-template-columns:repeat(6,minmax(0,1fr))}section{grid-column:span 2}section.ready,section.waiting,section.proposed,section.declined{grid-column:span 3}section.ready:nth-last-child(2){grid-column:1/-1}}
 aside{grid-column:1/-1;padding:2rem;text-align:center;background:white;border-radius:.6rem}
-.working{--ink:#225b90}.blocked{--ink:#a03925}.review{--ink:#71458a}.done{--ink:#22664c}
+.working{--ink:#225b90}.blocked{--ink:#a03925}.review{--ink:#71458a}.done{--ink:#22664c}.capabilities{--ink:#3d5a58}
 h2,summary{margin:0;padding:.7rem 0;border-top:3px solid;font-size:1rem;font-weight:650;color:var(--ink,#536069)}
 nav{width:100%;display:grid;grid-template-columns:repeat(auto-fit,minmax(min(9rem,100%),1fr));gap:.65rem;margin-top:1rem}
 nav a{background:white;color:var(--ink,#394953);border-top:4px solid;border-radius:.5rem;padding:.7rem 1rem;font-weight:600;text-underline-offset:.2em}
 nav strong{display:block;font-size:2rem;line-height:1.2;font-variant-numeric:tabular-nums}
 nav a:hover,nav a:focus-visible,section:target,summary:focus-visible{outline:3px solid var(--ink,#394953);outline-offset:3px}
 section{scroll-margin-top:1rem}
-section.done{grid-column:1/-1}
+section.done,section.capabilities{grid-column:1/-1}
 details{overflow-wrap:anywhere;border-bottom:1px solid #dedfdb;padding:.5rem 0}
 summary{cursor:pointer;border:0;padding:.2rem 0;font-size:.9rem}
 .archive>summary{font-size:1.1rem}

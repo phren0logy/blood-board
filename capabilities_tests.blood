@@ -1,0 +1,103 @@
+namespace board
+
+test "capabilities group cards reuse existing evidence keep historical unknowns and never auto-complete" {
+    let b = Board { revision: 0, tasks: [] }
+    b = accepted(b, add_task("knot", "rope"))
+    b = accepted(b, request("claim", "knot", "fox", 0, ""))
+    b = accepted(b, request("submit", "knot", "fox", 1, "patch-knot"))
+    b = accepted(b, request("done", "knot", "fox", 1, "commit-knot"))
+    b = accepted(b, add_task("sail", "cloth"))
+    b = accepted(b, request("claim", "sail", "owl", 0, ""))
+    b = accepted(b, add_task("old", "hull"))
+    b = accepted(b, request("claim", "old", "jay", 0, ""))
+    b = accepted(b, request("submit", "old", "jay", 1, "patch-old"))
+    b = accepted(b, request("done", "old", "jay", 1, "commit-old"))
+
+    let raw = std.text.join([
+        std.json.encode(ContextEntry { id: "knot", capability: .Some("rigging"), evidence_level: .Some("local") }),
+        std.json.encode(ContextEntry { id: "knot", limitation: .Some("dry bench test only") }),
+        std.json.encode(ContextEntry { id: "sail", capability: .Some("rigging"), evidence_level: .Some("design"), evidence: .Some("sketch-v1") })
+    ], "\n")
+    let contexts = parse_context_lines(raw)?
+    let report = build_capabilities(b, contexts)
+    assert report.revision == b.revision
+    assert report.capabilities.len() == 1
+    assert report.ungrouped_count == 1 && report.ungrouped == ["old"]
+
+    let cap = report.capabilities[0]
+    assert cap.capability == "rigging"
+    assert cap.highest_evidence_level == "local"
+    assert cap.evidence_counts.local == 1 && cap.evidence_counts.design == 1 && cap.evidence_counts.unknown == 0
+    assert cap.lane_counts.total == 2 && cap.lane_counts.done == 1 && cap.lane_counts.working == 1
+    assert cap.evidence == ["commit-knot", "patch-knot", "sketch-v1"]
+    assert cap.limitations == ["dry bench test only"]
+    assert cap.status_note.contains("do not automatically complete")
+    assert cap.cards[0].id == "knot" && cap.cards[0].evidence_level == "local"
+    assert cap.cards[0].evidence == ["commit-knot", "patch-knot"]
+    assert cap.cards[0].limitation == "dry bench test only"
+
+    // A capability whose cards are all done still keeps unknown evidence level when unrecorded.
+    let only_done = parse_context_lines(std.json.encode(ContextEntry { id: "old", capability: .Some("hull-care") }))?
+    let hist = build_capabilities(b, only_done, "hull-care")
+    assert hist.capabilities.len() == 1
+    assert hist.capabilities[0].lane_counts.done == 1
+    assert hist.capabilities[0].highest_evidence_level == "unknown"
+    assert hist.capabilities[0].evidence_counts.unknown == 1
+    assert hist.capabilities[0].evidence == ["commit-old", "patch-old"]
+}
+
+test "capabilities CLI appends context to done cards without touching journal and updates bboard.html" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let root = dir.join("harbor")?
+        let page = dir.join("harbor/bboard.html")?
+        provide { std.sys.Stdio.Capture } {
+            assert run_cli([root.clone(), "add", "lamp", "Light <lamp>", "deck"])? == 0
+            assert run_cli([root.clone(), "claim", "lamp", "fox"])? == 0
+            assert run_cli([root.clone(), "submit", "lamp", "fox", "1", "patch-lamp"])? == 0
+            assert run_cli([root.clone(), "done", "lamp", "fox", "1", "commit-lamp"])? == 0
+            assert run_cli([root.clone(), "add", "bell", "Ring bell", "mast"])? == 0
+            assert run_cli([root.clone(), "enable-view"])? == 0
+            let before = load_board(root)?
+            let rev_before = before.revision
+
+            // Legacy board without context file reports all cards ungrouped and does not create files on read.
+            std.sys.Stdio.Capture.clear_stdout()
+            assert run_cli([root.clone(), "capabilities"])? == 0
+            let initial = std.json.decode<CapabilitiesReport>(std.sys.Stdio.Capture.stdout_text()?)?
+            assert initial.capabilities.is_empty() && initial.ungrouped_count == 2
+            assert !std.sys.Fs.exists(dir.join("harbor/$CONTEXT_FILE")?)?
+
+            // Adding context to a done card never reopens it, never advances journal revision, and refreshes bboard.html.
+            std.sys.Stdio.Capture.clear_stdout()
+            assert run_cli([root.clone(), "context", "lamp",
+                "--capability", "signals", "--evidence-level", "real-world",
+                "--limitation", "calm sea <only>"])? == 0
+            let saved = std.json.decode<ContextSaved>(std.sys.Stdio.Capture.stdout_text()?)?
+            assert saved.revision == rev_before && saved.lane == "done"
+            assert saved.capability == "signals" && saved.evidence_level == "real-world"
+            assert saved.evidence == ["commit-lamp", "patch-lamp"]
+            assert saved.limitation == "calm sea <only>"
+            assert load_board(root)? == before
+
+            // Reopen and query capabilities + inspect refreshed bboard.html.
+            std.sys.Stdio.Capture.clear_stdout()
+            assert run_cli([root.clone(), "capabilities", "--capability", "signals"])? == 0
+            let report = std.json.decode<CapabilitiesReport>(std.sys.Stdio.Capture.stdout_text()?)?
+            assert report.capabilities.len() == 1 && report.capabilities[0].highest_evidence_level == "real-world"
+            let html = std.sys.Fs.read_text(page)?
+            assert html.contains("id='capabilities'") && html.contains("signals")
+            assert html.contains("real-world") && html.contains("commit-lamp")
+            assert html.contains("calm sea &lt;only&gt;") && !html.contains("calm sea <only>")
+            assert html.contains("1 cards have no capability context")
+
+            // Invalid context arguments and unknown task IDs fail cleanly without altering the board.
+            assert run_cli([root.clone(), "context", "missing", "--capability", "signals"])? == 1
+            assert run_cli([root.clone(), "context", "lamp", "--evidence-level", "guessed"])? == 1
+            assert run_cli([root.clone(), "context", "lamp"])? == 1
+            assert run_cli([root.clone(), "capabilities", "--capability", "bad/name"])? == 1
+            assert load_board(root)? == before
+        }
+    }
+}

@@ -18,6 +18,10 @@ Usage: bboard DIRECTORY ACTION [ARGUMENTS]
                             With N writers, show how many more choices two batches need
   changes --since REVISION  Ordered journal delta after REVISION with current revision cursor
   proposals                 JSON revision and pending tasks in creation order
+  capabilities [--capability NAME]
+                            Group cards by optional capability with evidence levels and limitations
+  context ID [--capability NAME] [--evidence-level design|simulation|local|real-world|unknown] [--evidence TEXT] [--limitation TEXT]
+                            Append optional context for an existing card (including done) outside the journal
   history [--search TERM] [--page N]
                             Completed tasks newest first, 25 per page
   active                    Unfinished JSON tasks with private handoffs
@@ -180,6 +184,7 @@ priv fn run_cli(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys
     if args.len() >= 2 && !args[0].is_empty() {
         if args[1] == "mcp" { return mcp_cli(args) }
         if args[1] == "reserve" { return reserve_cli(args)? }
+        if args[1] == "capabilities" || args[1] == "context" { return capabilities_cli(args)? }
         if args[1] == "health" && args.len() > 2 {
             let usage = "Use health --writers N with a positive writer count up to 9223372036854775807."
             if args.len() != 4 || args[2] != "--writers" || args[3].starts_with("+") {
