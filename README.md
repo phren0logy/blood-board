@@ -50,10 +50,46 @@ The default build writes `./bboard`. To install it into an existing directory
 on your PATH, use `blood build -o "$HOME/.local/bin/bboard"`. The package
 namespace remains `board`. Existing folders need no migration.
 
+## Review proposals
+
+Use `propose` for an idea that still needs a decision. It takes the same
+title, scopes and prerequisites as `add`. On a fresh board, try this sequence.
+
+```sh
+ideas=$(mktemp -d)
+./bboard "$ideas" add A "Mix ink" inks
+./bboard "$ideas" propose B "Print a kite" paper --scope press --after A
+./bboard "$ideas" propose C "Fold a boat" paper
+./bboard "$ideas" proposals
+./bboard "$ideas" promote B "Use the new ink" --if-revision 3
+./bboard "$ideas" proposals
+./bboard "$ideas" decline C "Save paper for the kite" --if-revision 4
+./bboard "$ideas" summary
+```
+
+`proposals` returns JSON with the board `revision` and pending `tasks` in
+creation order. Both decisions require a nonblank reason and that revision.
+After any change, read the queue again before deciding. A stale or repeated
+decision fails without a write. The reason stays in the journal and appears
+in `note` until a claim clears it.
+
+Promotion moves the same ID to Ready with its original creation order,
+scopes and prerequisites. B must still wait for A to land and for both
+labels to be free. Only a successful claim assigns work. A decline is final
+and keeps the ID reserved. Neither pending nor declined ideas hold scopes,
+appear in `active`, `list`, `ready`, `next`, `plan` or `history`, or qualify
+as prerequisites. Promote an idea before using its ID with `--after`.
+
+`summary` includes all IDs in `counts.total` and counts `proposed` and
+`declined` separately from `done`. Use `show ID` to inspect a decision.
+HTML and Markdown show Proposals and Declined sections when populated.
+Use this version for all readers and writers before recording proposals.
+Older versions cannot replay the new actions.
+
 ## Coordinator workflow
 
 * Use `add ID TITLE SCOPE` with optional, repeatable `--scope LABEL` and
-  `--after ID` pairs. Each prerequisite must already exist. The board
+  `--after ID` pairs. Each prerequisite must already be a task. The board
   fixes these links at creation, so they cannot form a cycle. Duplicate
   labels or duplicate prerequisites within a task are refused.
 * `ready` and the snapshots probe the same decision as bare `claim`. A task
@@ -72,7 +108,7 @@ namespace remains `board`. Existing folders need no migration.
 * `plan --limit N` adds an advisory overlap check. JSON includes the
   revision, selected IDs in creation order and skipped IDs with the first
   reason encountered before filling N slots. Working, blocked, review and
-  proposed tasks all reserve labels for this calculation. A literal
+  tasks already selected in this plan reserve labels for this calculation. A literal
   `paint` conflicts with `paint/red`, while `paint/red`, `paint/redder`
   and `paint/blue` can run together. Paths are never normalized. Use the
   same `contract:ink` label for shared interfaces. Labels starting with
@@ -104,7 +140,8 @@ namespace remains `board`. Existing folders need no migration.
   HTML and `summary` also show how many individually claimable tasks
   (`counts.ready`) fit together in the full plan (`counts.compatible`).
   The remaining ready tasks overlap a held scope (`counts.occupied`) or
-  an earlier proposal (`counts.conflicting`), checking held scopes first.
+  an earlier plan selection (`counts.conflicting`), checking held scopes first.
+  In a plan refusal, "proposed task" refers to that earlier selection.
   See `plan` for the IDs and reasons. Unfinished prerequisites and exact
   scope holds already appear in `waiting` and are excluded from ready.
   The snapshot and JSON `alert` warn at zero or one compatible choice.

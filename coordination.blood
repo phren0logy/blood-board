@@ -28,6 +28,8 @@ pub struct Counts {
     pub blocked: u64
     pub review: u64
     pub done: u64
+    pub proposed: u64
+    pub declined: u64
 }
 
 @derive(std.Json)
@@ -56,6 +58,8 @@ pub fn coordinator_summary(board: Board) -> Summary {
     let blocked: Vec<Attention> = []
     let review: Vec<str> = []
     let done: u64 = 0
+    let proposed: u64 = 0
+    let declined: u64 = 0
     for i in 0..board.tasks.len() {
         let task = board.tasks[i]
         match task.lane {
@@ -67,13 +71,16 @@ pub fn coordinator_summary(board: Board) -> Summary {
             "working" => active.push(task.id.clone())
             "blocked" => blocked.push(Attention { id: task.id.clone(), reason: task.note.clone() })
             "review" => review.push(task.id.clone())
-            _ => done += 1
+            "done" => done += 1
+            "proposed" => proposed += 1
+            "declined" => declined += 1
+            _ => ()
         }
     }
     let counts = Counts {
         total: board.tasks.len(), ready: ready.len(), waiting: waiting.len(),
         compatible: report.compatible, occupied: report.occupied, conflicting: report.conflicting,
-        active: active.len(), blocked: blocked.len(), review: review.len(), done: done
+        active: active.len(), blocked: blocked.len(), review: review.len(), done, proposed, declined
     }
     Summary {
         alert: report.alert,

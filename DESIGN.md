@@ -33,7 +33,7 @@ format or long-term file compatibility is promised.
 
 * `Task` has string fields `id, title, scope, lane, session, note, submission, landing`
   and a u64 `assignment`. Stable lane values are `ready`, `working`,
-  `blocked`, `review` and `done`.
+  `blocked`, `review` and `done`. Ideas use `proposed` and `declined`.
 * `Command` has string fields `action, id, session, value, scope` and a
   u64 `assignment`. Empty strings and zero denote unused fields.
 * `Board` has a u64 `revision` and `tasks: Vec<Task>`. The first empty
@@ -56,7 +56,7 @@ format or long-term file compatibility is promised.
 ## Command line
 
 Use `bboard DIRECTORY ACTION ...`. Read commands are `ready`, `next --limit N`,
-`summary`, `active`, `list`, `show ID`,
+`summary`, `proposals`, `active`, `list`, `show ID`,
 `json`, `html` and `markdown`. Send output to stdout so a user can
 save a page wherever they want. Send errors to stderr and exit nonzero.
 An HTML page is a snapshot. Regenerate after changes.
@@ -64,6 +64,9 @@ An HTML page is a snapshot. Regenerate after changes.
 | Action and arguments | Rule |
 | --- | --- |
 | `add ID TITLE SCOPE` | New unique ID. Put the title in value. |
+| `propose ID TITLE SCOPE` | Same plan options as add. No assignment or scope reservation. Only ordinary tasks can be prerequisites. |
+| `promote ID REASON --if-revision N` | Pending only. Keep the ID and plan. Move to Ready without claiming. |
+| `decline ID REASON --if-revision N` | Pending only. Final, excluded from completed work. |
 | `claim ID SESSION` | Ready only. Increment assignment. Refuse an exact scope already held by another active task. |
 | `claim ID SESSION --if-revision N` | Require board revision N and apply the plan's slash overlap checks to held scopes. Save an ordinary claim. |
 | `block ID SESSION N REASON` | Working to blocked. Keep the scope. |
@@ -73,6 +76,8 @@ An HTML page is a snapshot. Regenerate after changes.
 | `return ID SESSION N REASON` | Review to working. Clear submission. |
 | `done ID SESSION N EVIDENCE` | Review to done. Preserve both submitted and landed evidence. Free the scope. |
 
+Proposal decisions check the live revision from `proposals` and record the
+reason in value. Replay checks the transition and restores the reason in note.
 Outside `--if-revision`, N is the current assignment number. The last argument after N, when
 present, goes in value. Check current session and number on every assigned
 action. IDs and sessions are short ASCII tokens. Scopes are explicit

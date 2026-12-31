@@ -16,7 +16,7 @@ pub struct Task {
     pub prerequisites: Vec<str> = [],
 }
 
-// Only add-plan encodes this payload in Command.scope. Legacy add records
+// Only add-plan and propose-plan encode this payload in Command.scope. Legacy add records
 // keep their canonical JSON and every original label remains literal.
 @derive(std.Json)
 pub struct Plan {
@@ -59,6 +59,14 @@ priv fn holds_scope(task: Task) -> bool {
     task.lane == "working" || task.lane == "blocked" || task.lane == "review"
 }
 
+priv fn unfinished_work(task: Task) -> bool {
+    task.lane == "ready" || holds_scope(task)
+}
+
+priv fn proposal_decision(action: str) -> bool {
+    action == "promote" || action == "decline"
+}
+
 priv fn overlaps(a: Task, b: Task) -> bool {
     if a.scopes.is_empty() {
         if b.scopes.is_empty() { return a.scope == b.scope }
@@ -79,7 +87,15 @@ priv fn task_index(board: Board, id: str) -> u64 {
 }
 
 priv fn apply_to_task(board: Board, mut task: Task, c: Command) -> str {
-    if !c.scope.is_empty() { return "only add accepts a scope" }
+    if !c.scope.is_empty() { return "only add and propose accept a scope" }
+    if proposal_decision(c.action) {
+        if task.lane != "proposed" { return "only pending proposals can be promoted or declined" }
+        if !c.session.is_empty() || c.assignment != 0 { return "proposal decisions cannot assign work" }
+        if c.value.trim_view().is_empty() { return "${c.action} requires a reason" }
+        task.lane = if c.action == "promote" { "ready" } else { "declined" }
+        task.note = c.value.clone()
+        return ""
+    }
     if !valid_token(c.session) { return "session must be 1-64 ASCII letters, digits, dots, underscores or hyphens" }
     if c.action == "claim" {
         if c.assignment != 0 || !c.value.is_empty() { return "claim takes only an ID and session" }
@@ -167,17 +183,21 @@ priv fn request_error(board: Board, id: str) -> str {
     ""
 }
 
-// The revision is a live precondition. The journal keeps the ordinary claim.
+// The revision is a live precondition. Replay validates the transition itself.
 priv fn decide_live(board: Board, command: Command, expected: Option<u64>) -> Decision {
+    let review = proposal_decision(command.action)
+    if review && expected.is_none() { return .Refused("proposal decisions require --if-revision") }
     if expected is .Some(revision) {
-        if command.action != "claim" { return .Refused("only claim accepts --if-revision") }
+        if command.action != "claim" && !review { return .Refused("unexpected --if-revision") }
         if revision != board.revision {
             return .Refused("stale board revision: expected $revision, current ${board.revision}")
         }
-        let index = task_index(board, command.id)
-        if index < board.tasks.len() && board.tasks[index].lane == "ready" {
-            let conflict = held_conflict(board, board.tasks[index])
-            if !conflict.is_empty() { return .Refused(conflict) }
+        if command.action == "claim" {
+            let index = task_index(board, command.id)
+            if index < board.tasks.len() && board.tasks[index].lane == "ready" {
+                let conflict = held_conflict(board, board.tasks[index])
+                if !conflict.is_empty() { return .Refused(conflict) }
+            }
         }
     }
     decide(board, command)
@@ -189,13 +209,15 @@ pub fn decide(board: Board, command: Command) -> Decision {
     if !error.is_empty() { return .Refused(error) }
     let index = task_index(board, command.id)
     let next = board.clone()
-    if command.action == "add" || command.action == "add-plan" {
+    let proposing = command.action == "propose" || command.action == "propose-plan"
+    if proposing || command.action == "add" || command.action == "add-plan" {
+        let action = if proposing { "propose" } else { "add" }
         if index != board.tasks.len() { return .Refused("task ID already exists") }
         if !command.session.is_empty() || command.assignment != 0 {
-            return .Refused("add cannot assign a session or number")
+            return .Refused("$action cannot assign a session or number")
         }
-        if command.value.trim_view().is_empty() { return .Refused("add requires a title") }
-        let plan = if command.action == "add" {
+        if command.value.trim_view().is_empty() { return .Refused("$action requires a title") }
+        let plan = if command.action == action {
             Plan { scopes: [command.scope.clone()], prerequisites: [] }
         } else {
             let decoded = std.json.decode<Plan>(command.scope) catch {
@@ -204,10 +226,10 @@ pub fn decide(board: Board, command: Command) -> Decision {
             if std.json.encode(decoded) != command.scope { return .Refused("invalid task plan") }
             decoded
         }
-        if plan.scopes.is_empty() { return .Refused("add requires a scope") }
+        if plan.scopes.is_empty() { return .Refused("$action requires a scope") }
         let labels: Set<str> = Set.new()
         for label in plan.scopes {
-            if label.trim_view().is_empty() { return .Refused("add requires a scope") }
+            if label.trim_view().is_empty() { return .Refused("$action requires a scope") }
             if !labels.insert(label.clone()) { return .Refused("duplicate scope") }
         }
         // Immutable edges to earlier IDs strictly decrease creation order.
@@ -216,12 +238,18 @@ pub fn decide(board: Board, command: Command) -> Decision {
         for id in plan.prerequisites {
             if !valid_token(id) || id == command.id { return .Refused("invalid prerequisite ID") }
             if !ids.insert(id.clone()) { return .Refused("duplicate prerequisite") }
-            if task_index(board, id) == board.tasks.len() { return .Refused("unknown prerequisite $id") }
+            let i = task_index(board, id)
+            if i == board.tasks.len() { return .Refused("unknown prerequisite $id") }
+            // A prerequisite must already be work. A decline can never strand a dependent.
+            if board.tasks[i].lane == "proposed" || board.tasks[i].lane == "declined" {
+                return .Refused("pending or declined proposal $id cannot be a prerequisite")
+            }
         }
         next.tasks.push(Task {
             id: command.id.clone(), title: command.value.clone(), scope: std.text.join(plan.scopes, ", "),
             scopes: plan.scopes.clone(), prerequisites: plan.prerequisites.clone(),
-            lane: "ready", session: "", note: "", submission: "", landing: "", assignment: 0,
+            lane: if proposing { "proposed" } else { "ready" },
+            session: "", note: "", submission: "", landing: "", assignment: 0,
         })
     } else {
         if index == board.tasks.len() { return .Refused("unknown task ID") }

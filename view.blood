@@ -54,7 +54,11 @@ priv fn view_card(mut out: str, task: Task, waiting: str, html: bool) {
     } else {
         out.push("\n### $id · $title\n\n")
     }
-    if task.session.is_empty() {
+    if task.lane == "proposed" {
+        view_field(mut out, "Next", "Promote or decline this proposal.", html)
+    } else if task.lane == "declined" {
+        view_field(mut out, "Reason", task.note, html)
+    } else if task.session.is_empty() {
         out.push(if html { "<strong>Unassigned</strong>" } else { "**Unassigned**\n\n" })
     } else {
         let owner = view_text(task.session, html)
@@ -79,7 +83,7 @@ priv fn view_card(mut out: str, task: Task, waiting: str, html: bool) {
     }
     view_field(mut out, "Waiting because", waiting, html)
     let reason = if task.lane == "blocked" { "Blocked by" } else { "Note" }
-    view_field(mut out, reason, task.note, html)
+    if task.lane != "declined" { view_field(mut out, reason, task.note, html) }
     if show_submission { view_field(mut out, "Submitted", task.submission, html) }
     view_field(mut out, "Scope", task.scope, html)
     view_field(mut out, "Prerequisites", prerequisites, html)
@@ -132,13 +136,15 @@ priv fn snapshot_with_activity(board: Board, html: bool, completed: Vec<u64>, ac
     } else {
         for task in board.tasks { report.reasons.push(wait_reason(board, task)) }
     }
-    for lane in ["working", "blocked", "review", "ready", "waiting", "done"] {
+    for lane in ["working", "blocked", "review", "ready", "waiting", "proposed", "declined", "done"] {
         let name = match lane {
             "ready" => "Ready"
             "waiting" => "Waiting"
             "working" => "In progress"
             "blocked" => "Blocked"
             "review" => "Awaiting review"
+            "proposed" => "Proposals"
+            "declined" => "Declined"
             _ => "Done"
         }
         let cards: Vec<u64> = []
@@ -147,7 +153,7 @@ priv fn snapshot_with_activity(board: Board, html: bool, completed: Vec<u64>, ac
             if group == lane { cards.push(i) }
         }
         let count = cards.len()
-        if lane == "waiting" && count == 0 { continue }
+        if count == 0 && (lane == "waiting" || lane == "proposed" || lane == "declined") { continue }
         if !html {
             counts.push("$name $count")
             body.push("\n## $name ($count)\n")
@@ -168,7 +174,7 @@ priv fn snapshot_with_activity(board: Board, html: bool, completed: Vec<u64>, ac
         let links = std.text.join(counts, "")
         out.push("<p>$summary · Compatible choices ${report.compatible} of ${report.ready} ready")
         if !report.alert.is_empty() { out.push(" · <strong>${report.alert}</strong>") }
-        out.push("</p><p>Of those ready, ${report.occupied} overlap occupied scopes and ${report.conflicting} conflict with earlier proposals. ")
+        out.push("</p><p>Of those ready, ${report.occupied} overlap occupied scopes and ${report.conflicting} conflict with earlier plan selections. ")
         out.push("The oldest-first plan gives a lower bound. Another order may fit more.</p>")
         out.push("<nav aria-label='Tasks by status'>$links</nav><p>$note</p>$activity</header><main>")
     } else {
@@ -193,7 +199,7 @@ header{display:flex;align-items:baseline;justify-content:space-between;flex-wrap
 h1{font:normal 2.5rem Georgia,serif;letter-spacing:-.04em;margin:0}
 p,small,aside{color:#536069}
 main{display:grid;grid-template-columns:minmax(0,1fr);gap:1.25rem;align-items:start}
-@media(min-width:48rem){main{grid-template-columns:repeat(6,minmax(0,1fr))}section{grid-column:span 2}section.ready,section.waiting{grid-column:span 3}section.ready:nth-last-child(2){grid-column:1/-1}}
+@media(min-width:48rem){main{grid-template-columns:repeat(6,minmax(0,1fr))}section{grid-column:span 2}section.ready,section.waiting,section.proposed,section.declined{grid-column:span 3}section.ready:nth-last-child(2){grid-column:1/-1}}
 aside{grid-column:1/-1;padding:2rem;text-align:center;background:white;border-radius:.6rem}
 .working{--ink:#225b90}.blocked{--ink:#a03925}.review{--ink:#71458a}.done{--ink:#22664c}
 h2,summary{margin:0;padding:.7rem 0;border-top:3px solid;font-size:1rem;font-weight:650;color:var(--ink,#536069)}

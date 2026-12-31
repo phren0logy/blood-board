@@ -1,0 +1,144 @@
+namespace board
+
+test "proposal promotion preserves eligibility and grants no assignment" {
+    let b = accepted(Board { revision: 0, tasks: [] }, add_task("base", "paper"))
+    let p = Command { action: "propose-plan", ..planned("kite", ["string", "ink"], ["base"]) }
+    b = accepted(b, p)
+    let proposal = b.tasks[1].clone()
+    assert proposal.lane == "proposed" && proposal.assignment == 0 && proposal.session.is_empty()
+    let claim = request("claim", "kite", "owl", 0, "")
+    assert refused(b, claim)
+    assert decide_live(b, claim, .Some(b.revision)) is .Refused(_)
+    assert !claimable(b, proposal) && !holds_scope(proposal)
+    assert next_tasks(b, 2) == [b.tasks[0].clone()]
+    assert plan_candidates(b, 1, ["kite"]).selected.is_empty()
+    assert coordinator_summary(b).counts.done == 0
+    b = accepted(b, add_task("brush", "ink"))
+    b = accepted(b, request("claim", "brush", "bee", 0, ""))
+    let promote = request("promote", "kite", "", 0, "Use the new spool")
+    b = accepted(b, promote)
+    assert b.tasks[1] == Task { lane: "ready", note: promote.value.clone(), ..proposal }
+    assert refused(b, promote)
+    assert refused(b, request("decline", "kite", "", 0, "Changed plan"))
+    assert wait_reason(b, b.tasks[1]) == "waiting for prerequisite base"
+    b = accepted(b, planned("fly", ["sky"], ["kite"]))
+    for (id, owner) in [("base", "fox"), ("brush", "bee")] {
+        if id == "base" { b = accepted(b, request("claim", id, owner, 0, "")) }
+        else { assert wait_reason(b, b.tasks[1]) == "scope already held by task brush" }
+        assert refused(b, claim)
+        b = accepted(b, request("submit", id, owner, 1, "draft"))
+        b = accepted(b, request("done", id, owner, 1, "sealed"))
+    }
+    assert coordinator_summary(b).ready == ["kite"]
+    b = accepted(b, claim)
+    assert b.tasks[1].assignment == 1 && b.tasks[1].note.is_empty()
+    assert wait_reason(b, b.tasks[3]) == "waiting for prerequisite kite"
+}
+
+test "proposal decisions reject invalid fields and cannot strand dependents" {
+    let empty = Board { revision: 0, tasks: [] }
+    let p = Command { action: "propose", ..add_task("bell", "brass") }
+    assert refused(empty, Command { session: "owl", ..p.clone() })
+    assert refused(empty, Command { assignment: 1, ..p.clone() })
+    assert refused(empty, Command { value: "  ", ..p.clone() })
+    assert refused(empty, Command { scope: " ", ..p.clone() })
+    assert refused(empty, Command { action: "propose-plan", ..planned("bell", ["tin", "tin"], []) })
+    assert refused(empty, Command { action: "propose-plan", ..planned("bell", ["tin"], ["missing"]) })
+    let pending = accepted(empty, p)
+    let decline = request("decline", "bell", "", 0, "Too loud")
+    let closed = accepted(pending, decline)
+    assert closed.tasks[0].lane == "declined" && closed.tasks[0].note == "Too loud"
+    for b in [pending.clone(), closed.clone()] {
+        assert refused(b, p) && refused(b, add_task("bell", "clay"))
+        let child = planned("tower", ["tiles"], ["bell"])
+        assert refused(b, child)
+        assert refused(b, Command { action: "propose-plan", ..child })
+        assert refused(b, request("claim", "bell", "fox", 0, ""))
+        for action in ["handoff", "replace", "block", "resume", "submit", "return", "done"] {
+            assert refused(b, request(action, "bell", "fox", 1, "leaf"))
+        }
+        assert !claimable(b, b.tasks[0]) && !holds_scope(b.tasks[0])
+        assert list_tasks(b).is_empty() && next_tasks(b, 1).is_empty()
+        assert plan_batch(b, 1).selected.is_empty()
+        let counts = coordinator_summary(b).counts
+        assert counts.total == 1 && counts.done == 0 && counts.proposed + counts.declined == 1
+        assert counts.ready == 0 && counts.waiting == 0 && counts.compatible == 0
+    }
+    for action in ["promote", "decline"] {
+        let cmd = request(action, "bell", "", 0, "Review complete")
+        assert refused(empty, cmd) && refused(closed, cmd)
+        assert refused(pending, Command { value: " \t", ..cmd.clone() })
+        assert refused(pending, Command { session: "fox", ..cmd.clone() })
+        assert refused(pending, Command { assignment: 1, ..cmd.clone() })
+        assert refused(pending, Command { scope: "extra", ..cmd.clone() })
+        assert decide_live(pending, cmd, .None) is .Refused(_)
+        assert decide_live(pending, cmd, .Some(0)) is .Refused(_)
+        assert decide_live(pending, cmd, .Some(1)) is .Applied(_)
+    }
+}
+
+test "proposal CLI guards revisions and reopens a mixed journal without rewriting legacy records" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let root = dir.path()
+        let first = dir.join("decision-1.md")?
+        let old = "```json\n{\"action\":\"add\",\"id\":\"loom\",\"session\":\"\",\"value\":\"Weave\",\"scope\":\"red, blue\",\"assignment\":0}\n```\n"
+        std.sys.write_text(first, old)?
+        provide { std.sys.Stdio.Capture } {
+            assert run_cli([root.clone(), "enable-view"])? == 0
+            assert run_cli([root.clone(), "propose", "sail", "Cut <cloth>", "red", "--scope", "blue", "--after", "loom"])? == 0
+            let pending = load_board(root)?
+            assert pending.tasks[1].scopes == ["red", "blue"]
+            assert pending.tasks[1].prerequisites == ["loom"]
+            std.sys.Stdio.Capture.clear_stdout()
+            assert run_cli([root.clone(), "proposals"])? == 0
+            let queue = std.json.decode<Board>(std.sys.Stdio.Capture.stdout_text()?)?
+            assert queue.tasks == [pending.tasks[1].clone()] && queue.revision == 2
+            assert run_cli([root.clone(), "propose", "flag", "Sew", "red, blue"])? == 0
+            let before = load_board(root)?
+            assert before.tasks[2].scopes == ["red, blue"]
+            for action in ["promote", "decline"] {
+                assert run_cli([root.clone(), action.clone(), "sail", "reason"])? == 1
+                assert run_cli([root.clone(), action.clone(), "sail", " ", "--if-revision", "3"])? == 1
+                for bad in ["2", "+3", "-3", "3x", "18446744073709551616"] {
+                    assert run_cli([root.clone(), action.clone(), "sail", "reason", "--if-revision", bad.clone()])? == 1
+                }
+            }
+            assert std.sys.Stdio.Capture.stderr_text()?.contains("stale board revision")
+            assert run_cli([root.clone(), "claim", "flag", "owl", "--if-revision", "3"])? == 1
+            assert load_board(root)? == before
+            assert run_cli([root.clone(), "decline", "flag", "Skip <dye>", "--if-revision", "3"])? == 0
+            let mixed = load_board(root)?
+            let counts = coordinator_summary(mixed).counts
+            assert counts.proposed == 1 && counts.declined == 1 && counts.done == 0
+            assert counts.total == 3 && counts.ready == 1
+            let html = std.sys.Fs.read_text(dir.join("bboard.html")?)?
+            let md = render_markdown(mixed)
+            assert html.contains("href='#proposed'") && html.contains("href='#declined'")
+            assert md.contains("## Proposals (1)") && md.contains("## Declined (1)") && md.contains("## Done (0)")
+            for text in [html, md] {
+                assert text.contains("Cut &lt;cloth&gt;") && text.contains("Skip &lt;dye&gt;")
+                assert text.contains("Promote or decline")
+            }
+            std.sys.Stdio.Capture.clear_stdout()
+            assert run_cli([root.clone(), "active"])? == 0
+            assert std.json.decode<Vec<Task>>(std.sys.Stdio.Capture.stdout_text()?)? == [mixed.tasks[0].clone()]
+            assert run_cli([root.clone(), "promote", "sail", "Need shade", "--if-revision", "4"])? == 0
+            assert run_cli([root.clone(), "decline", "sail", "Too late", "--if-revision", "5"])? == 1
+            let completed: Vec<u64> = []
+            let saved = replay(root, mut completed)?
+            assert completed.is_empty() && saved.revision == 5
+            assert saved.tasks[1].lane == "ready" && saved.tasks[1].note == "Need shade"
+            assert wait_reason(saved, saved.tasks[1]) == "waiting for prerequisite loom"
+            assert std.sys.Fs.read_text(first)? == old
+            assert !std.sys.Fs.exists(dir.join(".board-revision-1")?)?
+            std.sys.Stdio.Capture.clear_stdout()
+            assert run_cli([root.clone(), "proposals"])? == 0
+            assert std.json.decode<Board>(std.sys.Stdio.Capture.stdout_text()?)? == Board { revision: 5, tasks: [] }
+            // Even a canonically encoded second decision on the same proposal must fail replay.
+            std.sys.write_text(dir.join("decision-6.md")?, record_text(request("decline", "sail", "", 0, "Late")))?
+            assert journal_rejected(root)
+        }
+    }
+}
