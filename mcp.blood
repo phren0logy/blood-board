@@ -1,0 +1,223 @@
+namespace board
+
+priv const MODERN: str = "2026-07-28"
+priv const LEGACY: str = "2025-11-25"
+priv const INFO: str = r#"{"name":"bboard","version":"1"}"#
+priv const VERSION_KEY: str = "io.modelcontextprotocol/protocolVersion"
+priv const CAPS_KEY: str = "io.modelcontextprotocol/clientCapabilities"
+priv const CLIENT_KEY: str = "io.modelcontextprotocol/clientInfo"
+
+priv struct BoardServer {
+    root: str
+    identity: std.sys.FileId
+    tools: Vec<BoardTool>
+}
+
+@derive(Copy)
+priv enum Handshake { New, Waiting, Ready }
+
+@derive(Copy)
+priv struct StreamState {
+    phase: Handshake = .New
+    second: u64 = 0
+    calls: u64 = 0
+}
+
+// DocNode decodes escaped member names and preserves duplicate members.
+// Check the small fixed envelope before looking up any individual field.
+priv fn rpc_fields(node: std.json.DocNode, allowed: Vec<str>) -> bool {
+    if !node.is_object() || node.len() > allowed.len() { return false }
+    let keys: Vec<str> = []
+    let fields = node.fields()
+    while fields.next(node) is .Some(field) {
+        let key = field.key_str()
+        if !allowed.contains(key) || keys.contains(key) { return false }
+        keys.push(move key)
+    }
+    true
+}
+
+priv fn rpc_text(node: std.json.DocNode, key: str) -> str {
+    let .Some(value) = node.get(key) else { return "" }
+    value.as_str() ?? ""
+}
+
+priv fn rpc_number(node: std.json.DocNode, key: str) -> u64 {
+    let .Some(value) = node.get(key) else { return 0 }
+    value.as_u64() ?? 0
+}
+
+priv fn rpc_error(id: str, code: i64, message: str, data: str = "") -> str {
+    let extra = if data.is_empty() { "" } else { ",\"data\":$data" }
+    "{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":$code,\"message\":${std.json.encode(message)}$extra}}"
+}
+
+// Only internal JSON fragments enter this envelope. All board text and
+// arbitrary IDs pass through std.json before interpolation.
+priv fn rpc_result(id: str, modern: bool, fields: str) -> str {
+    let body = ""
+    if modern {
+        body.push("\"resultType\":\"complete\",\"_meta\":{\"io.modelcontextprotocol/serverInfo\":$INFO}")
+        if !fields.is_empty() { body.push(",") }
+    }
+    body.push(fields)
+    "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{$body}}"
+}
+
+priv fn tool_result(json: str) -> str {
+    "\"content\":[{\"type\":\"text\",\"text\":${std.json.encode(json)}}],\"structuredContent\":$json,\"isError\":false"
+}
+
+priv fn tool_failure(message: str) -> str {
+    "\"content\":[{\"type\":\"text\",\"text\":${std.json.encode(message)}}],\"isError\":true"
+}
+
+priv fn rpc_call(server: BoardServer, id: str, modern: bool, params: std.json.DocNode, empty: std.json.DocNode)
+    -> str needs { std.sys.Fs, std.sys.Clock } {
+    if !rpc_fields(params, ["_meta", "name", "arguments"]) {
+        return rpc_error(id, -32602, "Invalid call parameters")
+    }
+    let name = rpc_text(params, "name")
+    for tool in server.tools {
+        if name != "board_${tool.action}" { continue }
+        let args = params.get("arguments") ?? empty
+        if !valid_arguments(tool, args) {
+            return rpc_result(id, modern, tool_failure("Invalid arguments. Check the tool schema."))
+        }
+        let result = board_call(server, tool, args) catch {
+            std.sys.IoError { .. } | std.Malformed { .. } => tool_failure("Board unavailable. Inspect the journal before repeating any change.")
+        }
+        return rpc_result(id, modern, result)
+    }
+    rpc_error(id, -32602, "Unknown or unavailable tool")
+}
+
+priv fn client_info(info: std.json.DocNode) -> bool {
+    !rpc_text(info, "name").is_empty() && !rpc_text(info, "version").is_empty()
+}
+
+priv fn rpc_dispatch(server: BoardServer, mut state: StreamState, request: std.json.DocNode, empty: std.json.DocNode)
+    -> str needs { std.sys.Fs, std.sys.Clock } {
+    let method = rpc_text(request, "method")
+    if !rpc_fields(request, ["jsonrpc", "method", "id", "params"]) ||
+        rpc_text(request, "jsonrpc") != "2.0" || method.is_empty() {
+        return rpc_error("null", -32600, "Invalid request")
+    }
+    let params = request.get("params") ?? empty
+    let .Some(token) = request.get("id") else {
+        // Notifications never execute tools or produce responses.
+        if method == "notifications/initialized" && state.phase is .Waiting &&
+            rpc_fields(params, ["_meta"]) && (params.get("_meta") ?? empty).is_object() {
+            state.phase = .Ready
+        }
+        return ""
+    }
+    if !token.is_str() && token.as_i64().is_none() && token.as_u64().is_none() {
+        return rpc_error("null", -32600, "Invalid request ID")
+    }
+    let id = token.encode()
+    let meta = params.get("_meta") ?? empty
+    if !params.is_object() || !meta.is_object() { return rpc_error(id, -32602, "Invalid parameters") }
+    let modern = meta.get(VERSION_KEY).is_some() || meta.get(CAPS_KEY).is_some() || meta.get(CLIENT_KEY).is_some()
+    if modern {
+        let fields = meta.fields()
+        let seen: Vec<str> = []
+        while fields.next(meta) is .Some(field) {
+            if field.key_eq(VERSION_KEY) || field.key_eq(CAPS_KEY) || field.key_eq(CLIENT_KEY) {
+                if seen.contains(field.key_str()) { return rpc_error(id, -32602, "Duplicate protocol metadata") }
+                seen.push(field.key_str())
+            }
+        }
+        let version = rpc_text(meta, VERSION_KEY)
+        let caps = meta.get(CAPS_KEY)
+        if version.is_empty() || caps.is_none() || !(caps ?? empty).is_object() {
+            return rpc_error(id, -32602, "Missing or invalid protocol metadata")
+        }
+        if version != MODERN {
+            let data = "{\"supported\":[\"$MODERN\",\"$LEGACY\"],\"requested\":${std.json.encode(version)}}"
+            return rpc_error(id, -32022, "Unsupported protocol version", data)
+        }
+        if meta.get(CLIENT_KEY) is .Some(info) {
+            if !client_info(info) { return rpc_error(id, -32602, "Invalid client information") }
+        }
+    } else if method == "initialize" {
+        if !(state.phase is .New) || !rpc_fields(params, ["_meta", "protocolVersion", "capabilities", "clientInfo"]) ||
+            rpc_text(params, "protocolVersion").is_empty() ||
+            !client_info(params.get("clientInfo") ?? empty) || params.get("capabilities").is_none() ||
+            !(params.get("capabilities") ?? empty).is_object() {
+            return rpc_error(id, -32602, "Invalid initialization")
+        }
+        state.phase = .Waiting
+        return rpc_result(id, false, "\"protocolVersion\":\"$LEGACY\",\"capabilities\":{\"tools\":{}},\"serverInfo\":$INFO")
+    } else if method != "ping" && (!(state.phase is .Ready) || method == "server/discover") {
+        return rpc_error(id, -32602, "Supply protocol metadata or complete initialization")
+    }
+    if method == "tools/call" {
+        let second = std.sys.Clock.now() / 1000000000
+        if state.second != second {
+            state.second = second
+            state.calls = 0
+        }
+        if state.calls >= 60 { return rpc_result(id, modern, tool_failure("Too many calls. Wait one second.")) }
+        state.calls += 1
+        return rpc_call(server, id, modern, params, empty)
+    }
+    if !rpc_fields(params, ["_meta"]) { return rpc_error(id, -32602, "Invalid parameters") }
+    match method {
+        "server/discover" => rpc_result(id, true, "\"supportedVersions\":[\"$MODERN\",\"$LEGACY\"],\"capabilities\":{\"tools\":{}}")
+        "ping" => rpc_result(id, modern, "")
+        "tools/list" => {
+            let schemas: Vec<str> = []
+            for tool in server.tools { schemas.push(tool_schema(tool)) }
+            rpc_result(id, modern, "\"tools\":[${std.text.join(schemas, ",")}]")
+        }
+        _ => rpc_error(id, -32601, "Method not found")
+    }
+}
+
+priv fn mcp_serve(server: BoardServer) -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
+    let empty = std.json.Doc.parse("{}") catch { std.json.Bad { .. } => return 1 }
+    let state = StreamState {}
+    let chunk = std.bytes.Bytes.new()
+    let line = std.bytes.Bytes.new()
+    // StdinLineReader also accepts an unterminated final line. Require LF
+    // here so disconnecting halfway through a frame cannot commit a change.
+    loop {
+        chunk.clear()
+        if std.sys.Stdio.read_in(mut chunk)? == 0 { return 0 }
+        let start: u64 = 0
+        while start < chunk.len() {
+            let end = std.bytes.find_byte(chunk, start, chunk.len(), '\n')
+            if line.len() + end - start > 65536 {
+                return reject("MCP frame too long", "Restart with requests of at most 65536 bytes.")
+            }
+            line.push_bytes(chunk.view_range(start, end))
+            if end == chunk.len() { break }
+            start = end + 1
+            let options = std.json.ParseOptions { max_depth: 24, surrogates: .Reject }
+            let response = match (try std.json.Doc.parse_bytes_with(line, options)) {
+                .Ok(doc) => rpc_dispatch(server, mut state, doc.root(), empty.root())
+                .Err(_) => rpc_error("null", -32700, "Parse error")
+            }
+            line.clear()
+            if !response.is_empty() { std.sys.Stdio.write_out_no_sigpipe("$response\n")? }
+        }
+    }
+}
+
+priv fn mcp_cli(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+    let write = args.len() == 3 && args[2] == "--write"
+    if args.len() != 2 && !write { return reject("Invalid MCP options", "Use bboard DIRECTORY mcp [--write].") }
+    if write && std.os.target() != .Linux { return reject("MCP writes require Linux", "Use read-only mode.") }
+    let invalid = "Choose a trusted existing board with a valid decision."
+    let .Ok(root) = try std.sys.Fs.resolve(args[0]) else { return reject("Board unavailable", invalid) }
+    let .Ok(stat) = try std.sys.Fs.lstat(root) else { return reject("Board unavailable", invalid) }
+    if stat.kind != .Dir { return reject("Board directory required", invalid) }
+    let .Some(identity) = stat.file_id() else { return reject("Missing board identity", invalid) }
+    let loaded: Option<Board> = try load_board(root)
+    let .Some(b) = loaded else { return reject("Invalid board", invalid) }
+    if b.revision == 0 { return reject("Existing journal required", invalid) }
+    mcp_serve(BoardServer { root, identity, tools: board_tools(write) }) catch {
+        std.sys.IoError { .. } => reject("MCP stream failed", "Inspect the board before repeating a change.")
+    }
+}

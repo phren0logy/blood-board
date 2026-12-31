@@ -3,6 +3,7 @@ namespace board
 priv const HELP: str = """
 Usage: bboard DIRECTORY ACTION [ARGUMENTS]
 
+  mcp [--write]             Serve one existing board on stdio (read-only by default)
   ready                     JSON tasks available to claim
   next --limit N            Up to N disjoint ready tasks, oldest first (N > 0)
   plan --limit N [--only ID]...
@@ -155,6 +156,7 @@ priv fn run_cli(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys
         return output(HELP)?
     }
     if args.len() >= 2 && !args[0].is_empty() {
+        if args[1] == "mcp" { return mcp_cli(args) }
         if args[1] == "reserve" { return reserve_cli(args)? }
         if args[1] == "trial-start" || args[1] == "trial-end" || args[1] == "trial-fixes" {
             return trial_cli(args, ActivityWindow {})
@@ -287,16 +289,10 @@ priv fn run_cli(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys
                     reject(reason, "Check bboard DIRECTORY show ID and bboard DIRECTORY active before issuing a new command.")
                 }
                 .Applied(after) => {
-                    if !save_board(root, b, cmd, after)? {
-                        return reject("Board changed before save", "Reload with bboard DIRECTORY json and reconcile the change before continuing.")
-                    }
-                    if is_transition(cmd.action) {
-                        // Optional capture cannot invalidate a saved decision.
-                        let _ = observe(root, alias: "@", card: cmd.id.clone(), phase: cmd.action.clone()) ?? false
-                    }
-                    if cmd.action == "done" { completed.push(task_index(after, cmd.id)) }
-                    refresh_view(root, after, completed) catch {
-                        std.sys.IoError { .. } => std.sys.Stdio.eprintln(std.json.encode(ViewWarning {
+                    match commit_change(root, b, cmd, after, mut completed)? {
+                        .Conflict => return reject("Board changed before save", "Reload with bboard DIRECTORY json and reconcile the change before continuing.")
+                        .Saved => ()
+                        .StaleView => std.sys.Stdio.eprintln(std.json.encode(ViewWarning {
                             warning: "Saved revision ${after.revision}. $VIEW_FILE may be stale.",
                             next: "Do not repeat the change. Check access and run bboard DIRECTORY enable-view.",
                         }))
@@ -306,6 +302,45 @@ priv fn run_cli(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys
             }
         }
     }
+}
+
+@derive(Copy)
+priv enum Publication { Conflict, Saved, StaleView }
+
+// Serialize the snapshot check through the last optional side effect. Lock
+// the directory itself so a refusal never needs to create a lock file.
+priv fn commit_change(root: str, before: Board, cmd: Command, after: Board, mut completed: Vec<u64>,
+    identity: Option<std.sys.FileId> = .None) -> Publication
+    needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, std.Malformed } {
+    if std.os.target() == .Linux {
+        if before.revision == 0 && identity.is_none() {
+            if record_text(cmd).len() > RECORD_LIMIT { fail std.Malformed { at: RECORD_LIMIT } }
+            std.sys.Fs.make_dir_all(root)?
+        }
+        let fd = std.sys.Fs.open(root, .ReadNonBlock)?
+        defer std.sys.Fs.close(move fd)?
+        if identity.is_some() && std.sys.Fs.stat_fd(fd)?.file_id() != identity { return .Conflict }
+        std.sys.Fs.lock(fd, .ExclusiveNonBlocking) catch {
+            std.sys.IoError { kind: .WouldBlock, .. } => return .Conflict
+            e => fail e
+        }
+        return publish_change(root, before, cmd, after, mut completed)?
+    }
+    publish_change(root, before, cmd, after, mut completed)?
+}
+
+priv fn publish_change(root: str, before: Board, cmd: Command, after: Board, mut completed: Vec<u64>)
+    -> Publication needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, std.Malformed } {
+    if !save_board(root, before, cmd, after)? { return .Conflict }
+    if is_transition(cmd.action) {
+        // Optional capture cannot invalidate a saved decision.
+        let _ = observe(root, alias: "@", card: cmd.id.clone(), phase: cmd.action.clone()) ?? false
+    }
+    if cmd.action == "done" { completed.push(task_index(after, cmd.id)) }
+    refresh_view(root, after, completed) catch {
+        std.sys.IoError { .. } => return .StaleView
+    }
+    .Saved
 }
 
 pub fn main() -> u8 {

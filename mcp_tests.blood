@@ -1,0 +1,304 @@
+namespace board
+
+priv const HELLO: str = r#"{"jsonrpc":"2.0","method":"initialize","id":"first","params":{"protocolVersion":"2025-11-25","clientInfo":{"name":"kite","version":"1"},"capabilities":{}}}"#
+priv const READY: str = r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#
+priv const LIST: str = r#"{"jsonrpc":"2.0","method":"tools/list","id":-1}"#
+priv const META: str = r#""_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}"#
+
+priv fn call_frame(name: str, args: str) -> str {
+    "{\"jsonrpc\":\"2.0\",\"id\":8,\"method\":\"tools/call\",\"params\":{$META,\"name\":\"board_$name\",\"arguments\":$args}}\n"
+}
+
+priv fn exchange(root: str, input: str, write: bool = false) -> Vec<str>
+    needs { std.sys.Fs, std.sys.Clock } fails { std.Malformed, std.sys.IoError } {
+    provide { std.sys.Stdio.Capture } {
+        std.sys.Stdio.Capture.feed_text(input)
+        let options: Vec<str> = [root.clone(), "mcp"]
+        if write { options.push("--write") }
+        if run_cli(options)? != 0 || !std.sys.Stdio.Capture.stderr_text()?.is_empty() {
+            fail std.Malformed { at: 0 }
+        }
+        let out = std.sys.Stdio.Capture.stdout_text()?
+        if out.is_empty() { return [] }
+        if !out.ends_with("\n") { fail std.Malformed { at: 1 } }
+        out.trim().split("\n")
+    }
+}
+
+test "MCP defaults to read only and supports handshake and stateless tools" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let root = dir.join("folds")?
+        provide { std.sys.Stdio.Capture } {
+            assert run_cli([root.clone(), "add", "leaf", "Fold", "paper"])? == 0
+            assert run_cli([root.clone(), "propose", "seed", "Try \"gold\"\nink", "ink"])? == 0
+        }
+        let before = load_board(root)?
+        let call = r#"{"jsonrpc":"2.0","method":"tools/call","id":"a\"b","params":{"name":"board_summary"}}"#
+        let claim = call_frame("claim", r#"{"revision":2,"id":"leaf","session":"owl"}"#)
+        let replies = exchange(root, "$LIST\n$HELLO\r\n$call\n$READY\n$LIST\n$call\n$claim")?
+        assert replies.len() == 6
+        assert replies[0].contains("-32602") && replies[2].contains("-32602")
+        let hello = std.json.Cursor.new(replies[1])
+        assert hello.field("id")?.as_str()? == "first"
+        assert hello.field("result")?.field("protocolVersion")?.as_str()? == LEGACY
+        let list = std.json.Cursor.new(replies[3])
+        assert list.field("id")?.as_i64()? == -1
+        let tools = list.field("result")?.field("tools")?
+        assert tools.decode<std.json.Value>()?.len() == 3
+        assert tools.index(1)?.field("name")?.as_str()? == "board_plan"
+        assert tools.index(1)?.field("annotations")?.field("readOnlyHint")?.as_bool()?
+        assert !replies[3].contains("board_claim")
+        let summary = std.json.Cursor.new(replies[4])
+        assert summary.field("id")?.as_str()? == "a\"b"
+        assert std.json.encode(summary.field("result")?.field("structuredContent")?.decode<Summary>()?) == std.json.encode(coordinator_summary(before))
+        assert replies[5].contains("-32602")
+        assert load_board(root)? == before
+
+        let discover = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"server/discover\",\"params\":{$META}}\n"
+        let plan = call_frame("plan", r#"{"limit":2,"only":["leaf"]}"#)
+        let proposals = call_frame("proposals", "{}")
+        let modern = exchange(root, "${discover.replace(MODERN, "other")}$discover$LIST\n$plan$proposals")?
+        assert modern.len() == 5
+        assert modern[0].contains("-32022") && modern[0].contains("supported")
+        let found = std.json.Cursor.new(modern[1]).field("result")?
+        assert found.field("supportedVersions")?.index(0)?.as_str()? == MODERN
+        assert found.field("resultType")?.as_str()? == "complete"
+        assert modern[2].contains("-32602")
+        let batch = std.json.Cursor.new(modern[3]).field("result")?
+        assert std.json.encode(batch.field("structuredContent")?.decode<Batch>()?) == std.json.encode(plan_batch(before, 2))
+        assert std.json.encode(std.json.decode<Batch>(batch.field("content")?.index(0)?.field("text")?.as_str()?)?) == std.json.encode(plan_batch(before, 2))
+        let proposal = std.json.Cursor.new(modern[4]).field("result")?.field("structuredContent")?
+        assert proposal.field("tasks")?.index(0)?.field("title")?.as_str()? == before.tasks[1].title
+        assert !modern[4].contains("handoff")
+        assert load_board(root)? == before
+    }
+}
+
+test "MCP refuses missing empty or damaged boards and fails closed on oversized frames" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let root = dir.path()
+        let missing = dir.join("absent")?
+        provide { std.sys.Stdio.Capture } {
+            assert run_cli([missing.clone(), "mcp", "--write"])? == 1
+            assert !std.sys.Fs.exists(missing)?
+            assert run_cli([root.clone(), "mcp"])? == 1
+            assert std.sys.Fs.list(root)?.is_empty()
+            assert run_cli([root.clone(), "add", "ice", "Chill", "blue"])? == 0
+            std.sys.Stdio.Capture.clear_stdout()
+            assert run_cli([root.clone(), "mcp", "--write", "extra"])? == 1
+            let claim = call_frame("claim", r#"{"revision":1,"id":"ice","session":"owl"}"#)
+            std.sys.Stdio.Capture.feed_text("${std.text.repeat(" ", 65537)}$claim")
+            assert run_cli([root.clone(), "mcp"])? == 1
+            assert std.sys.Stdio.Capture.stderr_text()?.contains("frame too long")
+            std.sys.write_text(dir.join("decision-2.md")?, "damaged")?
+            assert run_cli([root.clone(), "mcp"])? == 1
+            assert std.sys.Stdio.Capture.stdout_text()?.is_empty()
+            assert !std.sys.Stdio.Capture.stderr_text()?.contains(root)
+        }
+    }
+}
+
+@target(os: "linux")
+test "MCP malformed frames notifications and caller paths never invoke tools" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let root = dir.path()
+        provide { std.sys.Stdio.Capture } {
+            assert run_cli([root.clone(), "add", "leaf", "Fold", "paper"])? == 0
+        }
+        let claim = call_frame("claim", r#"{"revision":1,"id":"leaf","session":"owl"}"#)
+        let input = "{\n[]\n${claim.replace("\"id\":8,", "")}${claim.replace("\"id\":8", "\"id\":null")}"
+        input.push(claim.replace("\"id\":8", "\"id\":8,\"id\":2"))
+        input.push(claim.replace(META, r#""_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28"}"#))
+        input.push(claim.replace("board_claim", "board_handoff"))
+        let invalid = [
+            r#"{"revision":1,"id":"leaf","session":"owl","root":"elsewhere"}"#,
+            r#"{"id":"leaf","session":"owl"}"#,
+            r#"{"revision":1,"revis\u0069on":1,"id":"leaf","session":"owl"}"#,
+            r#"{"revision":1.0,"id":"leaf","session":"owl"}"#,
+            r#"{"revision":1,"id":"leaf","session":["owl"]}"#
+        ]
+        for args in invalid { input.push(call_frame("claim", args)) }
+        input.push(claim.trim())
+        let replies = exchange(root, input, true)?
+        assert replies.len() == 6 + invalid.len()
+        assert replies[0].contains("-32700")
+        for i in 1..4 { assert replies[i].contains("-32600") }
+        assert replies[4].contains("-32602") && replies[5].contains("-32602")
+        for i in 6..replies.len() { assert replies[i].contains("Invalid arguments") }
+        assert load_board(root)?.revision == 1
+        assert std.sys.Fs.list(root)?.len() == 2
+    }
+}
+
+@target(os: "linux")
+test "MCP opt in writes replay with CLI proposal and assignment decisions" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let root = dir.path()
+        provide { std.sys.Stdio.Capture } {
+            assert run_cli([root.clone(), "add", "ink", "Mix", "paint"])? == 0
+            assert run_cli([root.clone(), "enable-view"])? == 0
+            assert run_cli([root.clone(), "enable-activity"])? == 0
+        }
+        let input = "$HELLO\n$READY\n$LIST\n"
+        input.push(call_frame("propose", r#"{"revision":1,"id":"sky","title":"Paint","scopes":["blue","gray"],"prerequisites":["ink"]}"#))
+        input.push(call_frame("promote", r#"{"revision":1,"id":"sky","reason":"soon"}"#))
+        input.push(call_frame("promote", r#"{"revision":2,"id":"sky","reason":"soon"}"#))
+        input.push(call_frame("claim", r#"{"revision":3,"id":"sky","session":"owl"}"#))
+        input.push(call_frame("claim", r#"{"revision":3,"id":"ink","session":"fox"}"#))
+        input.push(call_frame("block", r#"{"revision":4,"id":"ink","session":"fox","assignment":1,"reason":"pause"}"#))
+        input.push(call_frame("resume", r#"{"revision":5,"id":"ink","session":"fox","assignment":1}"#))
+        input.push(call_frame("submit", r#"{"revision":6,"id":"ink","session":"fox","assignment":1,"reference":"draft"}"#))
+        input.push(call_frame("return", r#"{"revision":7,"id":"ink","session":"fox","assignment":1,"reason":"adjust"}"#))
+        input.push(call_frame("submit", r#"{"revision":8,"id":"ink","session":"fox","assignment":1,"reference":"patch"}"#))
+        input.push(call_frame("done", r#"{"revision":9,"id":"ink","session":"fox","assignment":1,"evidence":"landed"}"#))
+        let replies = exchange(root, input, true)?
+        assert replies.len() == 13
+        let tools = std.json.Cursor.new(replies[1]).field("result")?.field("tools")?
+        assert tools.decode<std.json.Value>()?.len() == 12
+        for i in 3..12 {
+            let tool = tools.index(i)?
+            assert !tool.field("annotations")?.field("readOnlyHint")?.as_bool()?
+            assert tool.field("inputSchema")?.field("required")?.decode<Vec<str>>()?.contains("revision")
+        }
+        assert replies[3].contains("stale board revision")
+        assert replies[5].contains("waiting for prerequisite")
+        assert std.json.Cursor.new(replies[6]).field("result")?.field("structuredContent")?.field("assignment")?.as_u64()? == 1
+        let b = load_board(root)?
+        assert b.revision == 10 && b.tasks[0].landing == "landed"
+        assert b.tasks[1].scopes == ["blue", "gray"] && claimable(b, b.tasks[1])
+        assert std.sys.Fs.read_text(dir.join(VIEW_FILE)?)?.contains("landed")
+        assert std.sys.Fs.read_text(dir.join(ACTIVITY_FILE)?)?.contains("\tink\tdone")
+        provide { std.sys.Stdio.Capture } {
+            assert run_cli([root.clone(), "propose", "snow", "Chill", "ice"])? == 0
+        }
+        let decline = call_frame("decline", r#"{"revision":11,"id":"snow","reason":"later"}"#)
+        assert exchange(root, decline, true)?[0].contains("declined")
+        assert load_board(root)?.revision == 12
+    }
+}
+
+@target(os: "linux")
+test "MCP stale ownership revision and overlap refusals preserve private state" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let root = dir.path()
+        provide { std.sys.Stdio.Capture } {
+            assert run_cli([root.clone(), "add", "ink", "Mix", "paint"])? == 0
+            assert run_cli([root.clone(), "add", "red", "Dip", "paint/red"])? == 0
+            assert run_cli([root.clone(), "claim", "ink", "fox"])? == 0
+            assert run_cli([root.clone(), "replace", "ink", "fox", "1", "owl"])? == 0
+            assert run_cli([root.clone(), "handoff", "ink", "owl", "2", "hidden-brief"])? == 0
+            assert run_cli([root.clone(), "block", "ink", "owl", "2", "hidden-reason"])? == 0
+            assert run_cli([root.clone(), "enable-view"])? == 0
+            assert run_cli([root.clone(), "enable-activity"])? == 0
+        }
+        let before = load_board(root)?
+        let count = std.sys.Fs.list(root)?.len()
+        std.sys.write_text(dir.join(VIEW_FILE)?, "unchanged")?
+        let log = std.sys.Fs.read_text(dir.join(ACTIVITY_FILE)?)?
+        let input = call_frame("summary", "{}")
+        input.push(call_frame("plan", r#"{"limit":1}"#))
+        input.push(call_frame("resume", r#"{"revision":5,"id":"ink","session":"owl","assignment":2}"#))
+        input.push(call_frame("resume", r#"{"revision":6,"id":"ink","session":"fox","assignment":2}"#))
+        input.push(call_frame("resume", r#"{"revision":6,"id":"ink","session":"owl","assignment":1}"#))
+        input.push(call_frame("claim", r#"{"revision":6,"id":"red","session":"fox"}"#))
+        let replies = exchange(root, input, true)?
+        assert replies.len() == 6
+        let output = std.text.join(replies, "")
+        assert !output.contains("hidden-") && !output.contains(root) && !output.contains("owl")
+        assert replies[2].contains("stale board revision")
+        assert replies[3].contains("does not own")
+        assert replies[4].contains("stale assignment")
+        assert replies[5].contains("overlaps")
+        assert load_board(root)? == before
+        assert std.sys.Fs.list(root)?.len() == count
+        assert std.sys.Fs.read_text(dir.join(VIEW_FILE)?)? == "unchanged"
+        assert std.sys.Fs.read_text(dir.join(ACTIVITY_FILE)?)? == log
+    }
+}
+
+@target(os: "linux")
+test "MCP and CLI both refuse a busy directory then accept only one revision winner" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let root = dir.path()
+        let claim = call_frame("claim", r#"{"revision":1,"id":"leaf","session":"owl"}"#)
+        provide { std.sys.Stdio.Capture } {
+            assert run_cli([root.clone(), "add", "leaf", "Fold", "paper"])? == 0
+            {
+                let fd = std.sys.Fs.open(root, .Read)?
+                defer std.sys.Fs.close(move fd)?
+                std.sys.Fs.lock(fd, .ExclusiveNonBlocking)?
+                assert run_cli([root.clone(), "claim", "leaf", "fox", "--if-revision", "1"])? == 1
+                assert exchange(root, claim, true)?[0].contains("busy or changed")
+                assert load_board(root)?.revision == 1 && std.sys.Fs.list(root)?.len() == 2
+            }
+            assert exchange(root, claim, true)?[0].contains("working")
+            assert run_cli([root.clone(), "claim", "leaf", "fox", "--if-revision", "1"])? == 1
+            assert load_board(root)?.tasks[0].session == "owl"
+            assert load_board(root)?.revision == 2
+        }
+    }
+}
+
+@target(os: "linux")
+test "MCP pins the launched directory and refuses a different journal at the same path" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let root = dir.join("paper")?
+        provide { std.sys.Stdio.Capture } {
+            assert run_cli([root.clone(), "add", "leaf", "Fold", "green"])? == 0
+            let .Some(identity) = std.sys.Fs.lstat(root)?.file_id() else { fail std.Malformed { at: 0 } }
+            let server = BoardServer { root: root.clone(), identity, tools: board_tools(true) }
+            std.sys.Fs.rename(root, dir.join("saved")?)?
+            assert run_cli([root.clone(), "add", "leaf", "Print", "blue"])? == 0
+            std.sys.Stdio.Capture.clear_stdout()
+            std.sys.Stdio.Capture.feed_text(call_frame("summary", "{}"))
+            std.sys.Stdio.Capture.feed_text(call_frame("claim", r#"{"revision":1,"id":"leaf","session":"fox"}"#))
+            assert mcp_serve(server)? == 0
+            let replies = std.sys.Stdio.Capture.stdout_text()?.trim().split("\n")
+            assert replies.len() == 2
+            for reply in replies { assert reply.contains("directory changed") && !reply.contains("leaf") }
+            assert load_board(root)?.revision == 1
+        }
+    }
+}
+
+@target(os: "linux")
+test "MCP throttles calls before execution and distinguishes saved changes from view failures" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let root = dir.path()
+        provide { std.sys.Stdio.Capture } {
+            assert run_cli([root.clone(), "add", "leaf", "Print", "green"])? == 0
+            assert run_cli([root.clone(), "enable-view"])? == 0
+        }
+        let claim = call_frame("claim", r#"{"revision":1,"id":"leaf","session":"owl"}"#)
+        provide { std.sys.Clock.Fixed } {
+            let input = std.text.repeat(call_frame("summary", "{}"), 60)
+            input.push(claim)
+            let replies = exchange(root, input, true)?
+            assert replies.len() == 61 && replies[60].contains("Too many calls")
+            assert load_board(root)?.revision == 1
+        }
+        std.sys.Fs.remove(dir.join(VIEW_FILE)?)?
+        std.sys.Fs.make_dir_all(dir.join(VIEW_FILE)?)?
+        let replies = exchange(root, claim, true)?
+        let result = std.json.Cursor.new(replies[0]).field("result")?
+        assert !result.field("isError")?.as_bool()?
+        assert result.field("structuredContent")?.field("warning")?.as_str()?.contains("Do not repeat")
+        assert load_board(root)?.revision == 2
+    }
+}

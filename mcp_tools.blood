@@ -1,0 +1,182 @@
+namespace board
+
+// One allowlist drives discovery and dispatch. Only the launcher can add
+// writers. Tool arguments never select a directory or a CLI verb.
+priv struct BoardTool {
+    action: str
+    description: str
+    fields: Vec<str> = []
+    write: bool = false
+}
+
+priv fn board_tools(write: bool) -> Vec<BoardTool> {
+    let tools = [
+        BoardTool { action: "summary", description: "Counts, IDs and readiness at one revision. Block notes omitted." },
+        BoardTool { action: "plan", description: "Plan up to limit compatible tasks, optionally restricted to only these IDs. Does not claim.", fields: ["limit", "only"] },
+        BoardTool { action: "proposals", description: "Pending IDs, titles, scopes and prerequisites at one revision." }
+    ]
+    if write {
+        tools.push(BoardTool { action: "propose", description: "Record an idea for review without assigning work.", fields: ["title", "scopes", "prerequisites"], write: true })
+        tools.push(BoardTool { action: "promote", description: "Accept a pending idea into Ready.", fields: ["reason"], write: true })
+        tools.push(BoardTool { action: "decline", description: "Permanently decline a pending idea.", fields: ["reason"], write: true })
+        tools.push(BoardTool { action: "claim", description: "Claim a ready task with overlap checks. Replan before another claim.", fields: ["session"], write: true })
+        tools.push(BoardTool { action: "block", description: "Pause an assignment and keep its scopes.", fields: ["session", "assignment", "reason"], write: true })
+        tools.push(BoardTool { action: "resume", description: "Resume a blocked assignment.", fields: ["session", "assignment"], write: true })
+        tools.push(BoardTool { action: "submit", description: "Submit a patch reference for review.", fields: ["session", "assignment", "reference"], write: true })
+        tools.push(BoardTool { action: "return", description: "Return reviewed work for correction.", fields: ["session", "assignment", "reason"], write: true })
+        tools.push(BoardTool { action: "done", description: "Close reviewed work with independently verified landing evidence.", fields: ["session", "assignment", "evidence"], write: true })
+        for tool in mut tools {
+            if tool.write {
+                tool.fields.push("id")
+                tool.fields.push("revision")
+            }
+        }
+    }
+    tools
+}
+
+priv fn optional_field(key: str) -> bool {
+    key == "only" || key == "prerequisites"
+}
+
+priv fn tool_schema(tool: BoardTool) -> str {
+    let properties: Vec<str> = []
+    let required: Vec<str> = []
+    for key in tool.fields {
+        let schema = match key {
+            "revision" | "assignment" | "limit" => r#"{"type":"integer","minimum":1}"#
+            "only" | "prerequisites" | "scopes" => r#"{"type":"array","items":{"type":"string"},"minItems":1}"#
+            _ => r#"{"type":"string"}"#
+        }
+        properties.push("\"$key\":$schema")
+        if !optional_field(key) { required.push(key.clone()) }
+    }
+    let fields = std.text.join(properties, ",")
+    let input = "{\"type\":\"object\",\"properties\":{$fields},\"required\":${std.json.encode(required)},\"additionalProperties\":false}"
+    let hints = "{\"readOnlyHint\":${!tool.write},\"openWorldHint\":false}"
+    "{\"name\":\"board_${tool.action}\",\"description\":${std.json.encode(tool.description)},\"inputSchema\":$input,\"annotations\":$hints}"
+}
+
+priv fn valid_arguments(tool: BoardTool, args: std.json.DocNode) -> bool {
+    if !rpc_fields(args, tool.fields) { return false }
+    for key in tool.fields {
+        let .Some(value) = args.get(key) else {
+            if optional_field(key) { continue }
+            return false
+        }
+        match key {
+            "revision" | "assignment" | "limit" => {
+                if (value.as_u64() ?? 0) == 0 { return false }
+            }
+            "only" | "prerequisites" | "scopes" => {
+                if !value.is_array() || value.len() == 0 { return false }
+                let items = value.elems()
+                while items.next(value) is .Some(item) {
+                    if !item.is_str() { return false }
+                }
+            }
+            _ => if !value.is_str() { return false }
+        }
+    }
+    true
+}
+
+priv fn rpc_strings(args: std.json.DocNode, key: str) -> Vec<str> {
+    let result: Vec<str> = []
+    if args.get(key) is .Some(values) {
+        let items = values.elems()
+        while items.next(values) is .Some(item) {
+            result.push(item.as_str() ?? "")
+        }
+    }
+    result
+}
+
+priv fn tool_command(tool: BoardTool, args: std.json.DocNode) -> Command {
+    let cmd = Command {
+        action: tool.action.clone(), id: rpc_text(args, "id"), session: rpc_text(args, "session"),
+        assignment: rpc_number(args, "assignment"), scope: "", value: rpc_text(args, "reason")
+    }
+    match tool.action {
+        "propose" => {
+            cmd.action = "propose-plan"
+            cmd.value = rpc_text(args, "title")
+            cmd.scope = std.json.encode(Plan { scopes: rpc_strings(args, "scopes"), prerequisites: rpc_strings(args, "prerequisites") })
+        }
+        "submit" => cmd.value = rpc_text(args, "reference")
+        "done" => cmd.value = rpc_text(args, "evidence")
+        _ => ()
+    }
+    cmd
+}
+
+@derive(std.Json)
+priv struct Idea {
+    pub id: str
+    pub title: str
+    pub scopes: Vec<str>
+    pub prerequisites: Vec<str>
+}
+
+priv fn planning_read(b: Board, action: str, args: std.json.DocNode) -> str {
+    match action {
+        "summary" => {
+            let report = coordinator_summary(b)
+            for item in mut report.blocked { item.reason = "" }
+            tool_result(std.json.encode(report))
+        }
+        "proposals" => {
+            let ideas: Vec<Idea> = []
+            for task in b.tasks {
+                if task.lane == "proposed" {
+                    ideas.push(Idea { id: task.id.clone(), title: task.title.clone(),
+                        scopes: task.scopes.clone(), prerequisites: task.prerequisites.clone() })
+                }
+            }
+            tool_result("{\"revision\":${b.revision},\"tasks\":${std.json.encode(ideas)}}")
+        }
+        "plan" => {
+            let only = rpc_strings(args, "only")
+            for id in only {
+                if task_index(b, id) == b.tasks.len() { return tool_failure("Unknown task ID in only") }
+            }
+            tool_result(std.json.encode(plan_candidates(b, rpc_number(args, "limit"), only)))
+        }
+        _ => tool_failure("Unsupported read")
+    }
+}
+
+@derive(std.Json)
+priv struct SavedDecision {
+    pub revision: u64
+    pub id: str
+    pub lane: str
+    pub assignment: u64
+    pub warning: str
+}
+
+priv fn board_call(server: BoardServer, tool: BoardTool, args: std.json.DocNode) -> str
+    needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, std.Malformed } {
+    if std.sys.Fs.lstat(server.root)?.file_id() != .Some(server.identity) {
+        return tool_failure("Board directory changed. Stop and check the board.")
+    }
+    let completed: Vec<u64> = []
+    let b = replay(server.root, mut completed)?
+    if b.revision == 0 { return tool_failure("Existing journal required") }
+    if !tool.write { return planning_read(b, tool.action, args) }
+    let cmd = tool_command(tool, args)
+    match decide_live(b, cmd, .Some(rpc_number(args, "revision"))) {
+        .Refused(reason) => tool_failure(reason)
+        .Applied(after) => {
+            if record_text(cmd).len() > RECORD_LIMIT { return tool_failure("Decision too large") }
+            let status = commit_change(server.root, b, cmd, after, mut completed, .Some(server.identity))?
+            if status is .Conflict { return tool_failure("Board busy or changed. Read again before deciding.") }
+            let task = after.tasks[task_index(after, cmd.id)]
+            let warning = if status is .StaleView { "Saved. View may be stale. Do not repeat." } else { "" }
+            tool_result(std.json.encode(SavedDecision {
+                revision: after.revision, id: task.id.clone(), lane: task.lane.clone(),
+                assignment: task.assignment, warning
+            }))
+        }
+    }
+}

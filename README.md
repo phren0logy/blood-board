@@ -50,6 +50,14 @@ The default build writes `./bboard`. To install it into an existing directory
 on your PATH, use `blood build -o "$HOME/.local/bin/bboard"`. The package
 namespace remains `board`. Existing folders need no migration.
 
+## Optional local MCP
+
+Start `./bboard "$root" mcp` for read-only planning on one existing board.
+Only a trusted coordinator should start `./bboard "$root" mcp --write`
+to enable decisions on Linux. The adapter uses stdin and stdout and
+exits at EOF. See [tools, privacy and operating limits](MCP.md) before
+giving a client access.
+
 ## Review proposals
 
 Use `propose` for an idea that still needs a decision. It takes the same
@@ -246,7 +254,9 @@ or use the CLI search below.
 Open the file locally and reload the browser tab to see changes. There is
 no background process. Reads and refused commands leave the page alone.
 An interruption, a failed refresh, an older writer or overlapping writers
-can leave it stale. Use one coordinator and compare the displayed revision
+can leave it stale. On Linux this version serializes CLI and MCP decision
+saves through the refresh with a nonblocking directory lock. Keep manual
+view changes separate. Use one coordinator and compare the displayed revision
 with `./bboard "$root" json` if unsure. The journal is authoritative.
 
 If a refresh fails after a save, the change still exits successfully and

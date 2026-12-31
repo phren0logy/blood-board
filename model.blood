@@ -188,7 +188,7 @@ priv fn decide_live(board: Board, command: Command, expected: Option<u64>) -> De
     let review = proposal_decision(command.action)
     if review && expected.is_none() { return .Refused("proposal decisions require --if-revision") }
     if expected is .Some(revision) {
-        if command.action != "claim" && !review { return .Refused("unexpected --if-revision") }
+        // CLI parsing limits --if-revision to claims and reviews. MCP requires it on every change.
         if revision != board.revision {
             return .Refused("stale board revision: expected $revision, current ${board.revision}")
         }
