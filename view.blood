@@ -165,6 +165,51 @@ priv fn snapshot_with_activity(board: Board, html: bool, completed: Vec<u64>, ac
     snapshot_with_extras(board, html, completed, activity, "")
 }
 
+priv fn resume_status_label(status: str) -> str {
+    match status {
+        "empty" => "Empty"
+        "complete" => "Complete"
+        "no_ready_work" => "No ready work"
+        _ => view_text(status, true)
+    }
+}
+
+priv fn resume_kind_label(kind: str) -> str {
+    match kind {
+        "add_work" => "Add work"
+        "outstanding_review" => "Outstanding review"
+        "interrupted_handoffs" => "Interrupted handoffs"
+        "pending_proposals" => "Pending proposals"
+        "blocked_scopes" => "Blocked scopes"
+        "blocked_prerequisites" => "Blocked prerequisites"
+        "active_work_in_progress" => "Active work in progress"
+        _ => view_text(kind, true)
+    }
+}
+
+priv fn resume_html(board: Board, is_empty: bool) -> str {
+    let resume = board_health(board).resume
+    if resume.options.is_empty() && !is_empty { return "" }
+    let out = "<aside class='resume' aria-label='Resume guidance'><h2>Resume guidance <span>${resume_status_label(resume.status)}</span></h2>"
+    if is_empty {
+        out.push("<p>No tasks yet. New tasks will appear in Ready.</p>")
+    }
+    for opt in resume.options {
+        let details: Vec<str> = []
+        if !opt.ids.is_empty() { details.push("tasks: ${std.text.join(opt.ids, ", ")}") }
+        if !opt.evidence.is_empty() { details.push("evidence: ${std.text.join(opt.evidence, ", ")}") }
+        let line = if details.is_empty() {
+            opt.next.clone()
+        } else {
+            "${std.text.join(details, " · ")} — ${opt.next}"
+        }
+        view_field(mut out, resume_kind_label(opt.kind), line, true)
+    }
+    view_field(mut out, "Note", resume.note, true)
+    out.push("</aside>")
+    out
+}
+
 priv fn snapshot_with_extras(board: Board, html: bool, completed: Vec<u64>, activity: str, capabilities: str) -> str {
     let revision = board.revision
     let total = board.tasks.len()
@@ -173,11 +218,6 @@ priv fn snapshot_with_extras(board: Board, html: bool, completed: Vec<u64>, acti
     let out = if html { view_head() } else { "# BloodBoard\n\n" }
     let body = ""
     let counts: Vec<str> = []
-    if total == 0 {
-        let empty = "No tasks yet. New tasks will appear in Ready."
-        if html { body.push("<aside>$empty</aside>") }
-        else { body.push("\n$empty\n") }
-    }
     let report = Readiness {}
     let conflicts = Map.new<str, str>()
     let positions = Map.new<str, u64>()
@@ -186,7 +226,13 @@ priv fn snapshot_with_extras(board: Board, html: bool, completed: Vec<u64>, acti
         let batch = scan_plan(board, total, [], mut report)
         report.compatible = batch.selected.len()
         for item in batch.skipped { conflicts.insert(item.id.clone(), item.reason.clone()) }
+        if report.compatible == 0 {
+            body.push(resume_html(board, total == 0))
+        }
     } else {
+        if total == 0 {
+            body.push("\nNo tasks yet. New tasks will appear in Ready.\n")
+        }
         for task in board.tasks { report.reasons.push(wait_reason(board, task)) }
     }
     // Like CLI ready, exclude held scopes but keep individually claimable alternatives.
@@ -310,7 +356,7 @@ a:hover,summary:hover{color:var(--mint);text-decoration:underline}
 :focus-visible,:target,.signal a:hover{outline:2px solid var(--mint);outline-offset:3px}
 main{display:grid;grid-template-columns:minmax(0,1fr);gap:1.4rem;align-items:start}
 [id]{scroll-margin-top:1rem}
-.blocked{--ink:#f6a7ba}.review{--ink:#cbb4ff}.ready{--ink:var(--mint)}.waiting{--ink:#f5d598}
+.blocked{--ink:#f6a7ba}.review{--ink:#cbb4ff}.ready{--ink:var(--mint)}.waiting,.resume{--ink:#f5d598}
 h2{margin:0;padding:.5rem 0;color:var(--ink);font-weight:bold}
 h2 span{float:right}
 article,aside{background:var(--panel);border:1px solid #626c91;padding:.85rem 1rem;margin-bottom:.75rem;break-inside:avoid}

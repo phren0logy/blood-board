@@ -265,3 +265,58 @@ test "Sonar links real prerequisites and origins using snapshot positions" {
     let unlinked = render_html(Board { revision: 1, tasks: [view_example("reef", "working")] })
     assert !unlinked.contains("class='route'") && !unlinked.contains("href='#task-")
 }
+
+test "HTML view shares health resume guidance when no compatible work exists" {
+    let blocked_board = Board {
+        revision: 11
+        tasks: [
+            Task { submission: "proof-4", handoff: "private-brief", scope: "hull", ..view_example("hull-1", "review") }
+            Task { note: "Waiting on rivets", handoff: "private-brief-2", scope: "deck", ..view_example("deck-1", "blocked") }
+            Task { session: "", assignment: 0, scope: "hull", ..view_example("hull-2", "ready") }
+            Task { session: "", assignment: 0, scope: "sail", prerequisites: ["hull-1"], ..view_example("sail-1", "ready") }
+            Task { session: "", assignment: 0, scope: "keel", ..view_example("keel-1", "proposed") }
+        ]
+    }
+    let expected = board_health(blocked_board).resume
+    assert expected.status == "no_ready_work"
+    let page = render_html(blocked_board)
+    assert page.contains("class='resume'")
+    assert page.contains("Resume guidance <span>No ready work</span>")
+    assert page.contains("Outstanding review") && page.contains("Interrupted handoffs")
+    assert page.contains("Pending proposals") && page.contains("Blocked scopes") && page.contains("Blocked prerequisites")
+    for opt in expected.options {
+        assert page.contains(opt.next)
+        for id in opt.ids { assert page.contains(id) }
+        for ev in opt.evidence { assert page.contains(ev) }
+    }
+    assert page.contains(expected.note)
+    assert !page.contains("private-brief")
+    assert page.contains("default-src 'none'") && !page.contains("<script")
+    assert !page.contains("conic-gradient") && !page.contains("border-radius")
+    assert page.find("class='resume'")? < page.find("id='working'")?
+
+    let ready_board = Board {
+        revision: 12
+        tasks: [
+            Task { session: "", assignment: 0, scope: "oar", ..view_example("oar-1", "ready") }
+        ]
+    }
+    assert !render_html(ready_board).contains("class='resume'")
+
+    let complete_board = Board {
+        revision: 13
+        tasks: [
+            Task { landing: "stamp-1", ..view_example("oar-1", "done") }
+        ]
+    }
+    let complete_page = render_html(complete_board)
+    assert complete_page.contains("class='resume'")
+    assert complete_page.contains("Resume guidance <span>Complete</span>")
+    assert complete_page.contains(board_health(complete_board).resume.options[0].next)
+
+    let empty_page = render_html(Board { revision: 0, tasks: [] })
+    assert empty_page.contains("class='resume'")
+    assert empty_page.contains("Resume guidance <span>Empty</span>")
+    assert empty_page.contains("No tasks yet. New tasks will appear in Ready.")
+    assert empty_page.contains("Add or propose tasks to start.")
+}

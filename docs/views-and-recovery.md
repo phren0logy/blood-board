@@ -14,6 +14,11 @@ untouched.
   that fit together in the oldest-first plan. Ready alternatives can be claimed
   individually but overlap a selected card. Cards that overlap held scopes
   appear in Waiting. Run `./bboard "$root" plan --limit 1` before claiming.
+* When `0 compatible` work is available, the view shows the same read-only
+  **Resume guidance** as `health` (distinguishing outstanding reviews,
+  interrupted handoffs, pending proposals, blocked scopes, blocked
+  prerequisites, active work, or empty/complete boards) without inferring idle
+  ownership or auto-reclaiming held scopes.
 * When work is waiting on an unfinished prerequisite, the overview links
   the first such pair. Follow any card’s Prerequisites or Origin links to
   inspect related work. An origin records where an idea came from and does
