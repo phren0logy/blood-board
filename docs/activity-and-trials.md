@@ -105,6 +105,14 @@ identity). Omitted optional fields default to `unknown`.
   and includes their latest results even if recorded later. Status is
   `unrecorded`, `empty_window` or `ok`. Groups keep original forecast dimensions
   including `risk`; divide `total` by `known` only when `known > 0`.
+  For difficulty (1 < 2 < 3), `difficulty_underestimated` counts forecasts below
+  the observed grade and `difficulty_overestimated` counts forecasts above it.
+  These counts plus `difficulty_correct.total` sum to `difficulty_correct.known`.
+  The same rule applies to `size_underestimated`, `size_overestimated` and
+  `size_correct` (S < M < L). A missing forecast or observation makes only
+  that comparison unknown. Missing or conflicting finishes make both unknown.
+  `surprises_by_reason` counts recorded surprise codes from consistent finishes,
+  excluding `none` and `unknown`, regardless of forecast accuracy.
   `failures_by_cause` counts each confirmed `failed=yes` assignment (using
   `unknown` when omitted) and sums to `failures.total`.
 * Submissions, returns, replacements and landings come only from validated

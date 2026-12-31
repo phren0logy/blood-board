@@ -21,9 +21,23 @@ priv fn measure(mut m: Measure, value: str) {
     m.total += count
 }
 
-priv fn accuracy(predicted: str, observed: str) -> str {
-    if predicted == "unknown" || observed == "unknown" { return "unknown" }
-    if predicted == observed { "yes" } else { "no" }
+priv fn trial_rank(code: str) -> Option<u64> {
+    match code {
+        "1" | "S" => .Some(1)
+        "2" | "M" => .Some(2)
+        "3" | "L" => .Some(3)
+        _ => .None
+    }
+}
+
+priv fn count_forecast(predicted: str, observed: str, mut correct: Measure,
+    mut underestimated: u64, mut overestimated: u64) {
+    let .Some(p) = trial_rank(predicted) else { correct.unknown += 1; return }
+    let .Some(o) = trial_rank(observed) else { correct.unknown += 1; return }
+    correct.known += 1
+    if p == o { correct.total += 1 }
+    else if p < o { underestimated += 1 }
+    else { overestimated += 1 }
 }
 
 @derive(std.Json)
@@ -37,7 +51,12 @@ priv struct TrialGroup {
     pub replacements: u64 = 0
     pub landings: u64 = 0
     pub difficulty_correct: Measure = Measure {}
+    pub difficulty_underestimated: u64 = 0
+    pub difficulty_overestimated: u64 = 0
     pub size_correct: Measure = Measure {}
+    pub size_underestimated: u64 = 0
+    pub size_overestimated: u64 = 0
+    pub surprises_by_reason: Map<str, u64> = Map.new()
     pub first_pass: Measure = Measure {}
     pub fixes: Measure = Measure {}
     pub escalations: Measure = Measure {}
@@ -77,8 +96,14 @@ priv fn count_trial(mut group: TrialGroup, t: Trial, e: Evidence) {
     } else {
         group.missing_finishes += 1
     }
-    measure(mut group.difficulty_correct, accuracy(t.cohort.pred, result.observed))
-    measure(mut group.size_correct, accuracy(t.cohort.size, result.actual_size))
+    count_forecast(t.cohort.pred, result.observed, mut group.difficulty_correct,
+        mut group.difficulty_underestimated, mut group.difficulty_overestimated)
+    count_forecast(t.cohort.size, result.actual_size, mut group.size_correct,
+        mut group.size_underestimated, mut group.size_overestimated)
+    if result.surprise != "unknown" && result.surprise != "none" {
+        let count = group.surprises_by_reason.get(result.surprise) ?? 0
+        group.surprises_by_reason.insert(result.surprise.clone(), count + 1)
+    }
     measure(mut group.first_pass, first)
     measure(mut group.fixes, result.fixes)
     measure(mut group.escalations, result.escalated)

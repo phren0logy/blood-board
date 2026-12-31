@@ -12,6 +12,32 @@ priv fn sample_outcome() -> Outcome {
         cause: "rule-interaction", surprise: "shared-default" }
 }
 
+test "trial equal accuracy can hide opposite forecast errors" {
+    let low = sample_launch("reed", "2030-01-01T00:00:00Z")
+    let high = sample_launch("pine", low.utc)
+    high.cohort.pred = "3"
+    high.cohort.size = "L"
+    let o = sample_outcome()
+    o.actual_size = "M"
+    o.failed = "yes"
+    low.finish = .Some(o.clone())
+    o.surprise = "none"
+    high.finish = .Some(o)
+    let r = trial_report([low, high], Map.new(), ActivityWindow {})
+    for g in r.groups {
+        assert g.difficulty_correct.known == 1 && g.difficulty_correct.total == 0
+        assert g.size_correct.known == 1 && g.size_correct.total == 0
+    }
+    let a = r.groups[0]
+    let b = r.groups[1]
+    assert a.difficulty_underestimated == 1 && a.difficulty_overestimated == 0
+    assert b.difficulty_underestimated == 0 && b.difficulty_overestimated == 1
+    assert a.size_underestimated == 1 && a.size_overestimated == 0
+    assert b.size_underestimated == 0 && b.size_overestimated == 1
+    assert a.surprises_by_reason.get("shared-default")? == 1
+    assert b.surprises_by_reason.is_empty()
+}
+
 test "trial launch window is half open even for later dispositions" {
     let a = sample_launch("before", "2030-01-01T00:00:00Z")
     let b = sample_launch("start", "2030-01-01T00:00:01Z")
@@ -27,6 +53,7 @@ test "trial launch window is half open even for later dispositions" {
     assert g.actual.get("sol/low+astra/high")? == 1
     assert g.difficulty_correct.total == 0 && g.difficulty_correct.known == 1
     assert g.size_correct.total == 1 && g.escalations.total == 1
+    assert g.size_underestimated == 0 && g.size_overestimated == 0
     assert g.first_pass.total == 0 && g.first_pass.known == 1
     assert g.returns == 1 && g.elapsed_s.total == 90 && g.tokens.unknown == 1
     assert g.fixes.known == 1 && g.fixes.total == 0
@@ -54,6 +81,9 @@ test "trial missing finishes never become successes even after a landing" {
     assert g.failures.known == 1 && g.failures.unknown == 1
     assert g.failures_by_cause.is_empty()
     assert g.size_correct.unknown == 2 && g.difficulty_correct.unknown == 2
+    assert g.size_underestimated + g.size_overestimated == 0
+    assert g.difficulty_underestimated + g.difficulty_overestimated == 0
+    assert g.surprises_by_reason.get("shared-default")? == 1
     assert g.tokens.known == 1 && g.tokens.total == 0 && g.tokens.unknown == 1
     assert g.escalations.unknown == 2 && g.actual.get("unknown")? == 1
 }
@@ -86,6 +116,8 @@ test "trial separates every launch dimension and excludes conflicting results" {
     for i in 1..r.groups.len() {
         let g = r.groups[i]
         assert g.conflicts == 1 && g.first_pass.known == 0
+        assert g.difficulty_correct.unknown == 1 && g.size_correct.unknown == 1
+        assert g.surprises_by_reason.is_empty()
         assert g.failures_by_cause.is_empty()
     }
 }
