@@ -1,0 +1,129 @@
+namespace board
+
+/// A self-contained snapshot. Only fixed lane names enter markup attributes.
+pub fn render_html(board: Board) -> str {
+    view_snapshot(board, true)
+}
+
+pub fn render_markdown(board: Board) -> str {
+    view_snapshot(board, false)
+}
+
+// Keep task data in text nodes only. std.text.replace also lets the Markdown
+// view quote inline punctuation and flatten line breaks without a parser.
+priv fn view_text(value: str, html: bool) -> str {
+    let text = value.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+    if html { return text }
+    text = text.replace("\r\n", " ").replace("\r", " ").replace("\n", " ").replace("\\", "\\\\")
+    for mark in ["`", "*", "_", "[", "]", "!", "~", "|", "$$", ":", "@", "."] {
+        text = text.replace(mark, "\\$mark")
+    }
+    text
+}
+
+priv fn view_field(mut out: str, label: str, value: str, html: bool) {
+    if value.is_empty() { return }
+    let text = view_text(value, html)
+    if html {
+        out.push("<p><span>$label</span> <bdi>$text</bdi></p>")
+    } else {
+        out.push("- **$label** $text\n")
+    }
+}
+
+priv fn view_card(mut out: str, task: Task, html: bool) {
+    let id = view_text(task.id, html)
+    let title = view_text(task.title, html)
+    if html {
+        out.push("<article><small>$id</small><h3><bdi>$title</bdi></h3>")
+    } else {
+        out.push("\n### $id · $title\n\n")
+    }
+    if task.session.is_empty() {
+        out.push(if html { "<strong>Unassigned</strong>" } else { "**Unassigned**\n\n" })
+    } else {
+        let owner = view_text(task.session, html)
+        let number = task.assignment
+        let role = if task.lane == "done" { "Completed by" } else { "Held by" }
+        if html {
+            out.push("<strong>$role <bdi>$owner</bdi></strong> <small>· #$number</small>")
+        } else {
+            out.push("**$role $owner** · #$number\n\n")
+        }
+    }
+    let reason = if task.lane == "blocked" { "Blocked by" } else { "Note" }
+    view_field(mut out, reason, task.note, html)
+    view_field(mut out, "Scope", task.scope, html)
+    view_field(mut out, "Submitted", task.submission, html)
+    view_field(mut out, "Landed", task.landing, html)
+    if html { out.push("</article>") }
+}
+
+priv fn view_snapshot(board: Board, html: bool) -> str {
+    let revision = board.revision
+    let total = board.tasks.len()
+    let summary = "Snapshot · Revision $revision · Tasks $total"
+    let out = if html { view_head() } else { "# Blood Board\n\n" }
+    if html { out.push("<p>$summary</p></header><main>") }
+    else { out.push("$summary\n") }
+    if total == 0 {
+        let empty = "No tasks yet. New tasks will appear in Ready."
+        if html { out.push("<aside>$empty</aside>") }
+        else { out.push("\n$empty\n") }
+    }
+    for lane in ["ready", "working", "blocked", "review", "done"] {
+        let name = match lane {
+            "ready" => "Ready"
+            "working" => "Working"
+            "blocked" => "Blocked"
+            "review" => "Awaiting review"
+            _ => "Done"
+        }
+        let count: u64 = 0
+        for task in board.tasks {
+            if task.lane == lane { count += 1 }
+        }
+        let history = lane == "done" && count > 4
+        if !html {
+            out.push("\n## $name ($count)\n")
+        } else if history {
+            out.push("<details class='done'><summary>$name <span>$count</span></summary>")
+        } else {
+            out.push("<section class='$lane'><h2>$name <span>$count</span></h2>")
+        }
+        for task in board.tasks {
+            if task.lane == lane { view_card(mut out, task, html) }
+        }
+        if html { out.push(if history { "</details>" } else { "</section>" }) }
+    }
+    if html { out.push("</main></body></html>") }
+    out
+}
+
+priv fn view_head() -> str {
+    r#"<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
+<title>Blood Board</title>
+<style>
+*{box-sizing:border-box}
+body{margin:auto;max-width:112rem;padding:clamp(1rem,3vw,4rem);background:#f6f6f2;color:#202b31;font:1rem/1.5 system-ui,sans-serif}
+header{display:flex;align-items:baseline;justify-content:space-between;flex-wrap:wrap;margin-bottom:2rem}
+h1{font:normal 2.5rem Georgia,serif;letter-spacing:-.04em;margin:0}
+p,small,aside{color:#536069}
+main{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,14rem),1fr));gap:1.25rem;align-items:start}
+aside{grid-column:1/-1;padding:2rem;text-align:center;background:white;border-radius:.6rem}
+.working{--ink:#225b90}.blocked{--ink:#a03925}.review{--ink:#71458a}.done{--ink:#22664c}
+h2,summary{margin:0;padding:.7rem 0;border-top:3px solid;font-size:1rem;font-weight:650;color:var(--ink,#536069)}
+summary{cursor:pointer}
+span{float:right;font-variant-numeric:tabular-nums}
+article{overflow-wrap:anywhere;background:white;border:1px solid #dedfdb;border-radius:.6rem;padding:1rem;margin-bottom:.8rem;font-size:.9rem;break-inside:avoid}
+small{font: .8rem ui-monospace,monospace}
+h3{margin:.3rem 0 .85rem;font-size:1.08rem;line-height:1.35;letter-spacing:-.015em}
+p{margin:.6rem 0 0}
+p span{float:none;font-weight:600;margin-right:.25rem}
+bdi{white-space:pre-wrap}
+.blocked article p:first-of-type{color:var(--ink)}
+</style></head><body><header><h1>Blood Board</h1>"#
+}
