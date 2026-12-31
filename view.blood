@@ -34,7 +34,16 @@ priv fn view_field(mut out: str, label: str, value: str, html: bool) {
 priv fn view_card(mut out: str, task: Task, waiting: str, html: bool) {
     let id = view_text(task.id, html)
     let title = view_text(task.title, html)
-    if html {
+    let done = task.lane == "done"
+    // Board has no completion order. Keep every landing above its disclosure.
+    if done {
+        let landing = view_text(task.landing, html)
+        if html {
+            out.push("<details><summary><small>$id</small> <bdi>$title</bdi> · Landed <bdi>$landing</bdi></summary>")
+        } else {
+            out.push("- **$id · $title** · Landed $landing · ")
+        }
+    } else if html {
         out.push("<article><small>$id</small><h3><bdi>$title</bdi></h3>")
     } else {
         out.push("\n### $id · $title\n\n")
@@ -44,20 +53,31 @@ priv fn view_card(mut out: str, task: Task, waiting: str, html: bool) {
     } else {
         let owner = view_text(task.session, html)
         let number = task.assignment
-        let role = if task.lane == "done" { "Completed by" } else { "Held by" }
+        let role = if done { "Completed by" } else { "Held by" }
         if html {
             out.push("<strong>$role <bdi>$owner</bdi></strong> <small>· #$number</small>")
+        } else if done {
+            out.push("$role $owner · #$number")
         } else {
             out.push("**$role $owner** · #$number\n\n")
         }
     }
+    let prerequisites = std.text.join(task.prerequisites, ", ")
+    if done && !html {
+        out.push(" · Submitted ${view_text(task.submission, false)} · Scope ${view_text(task.scope, false)}")
+        if !prerequisites.is_empty() { out.push(" · Prerequisites ${view_text(prerequisites, false)}") }
+        out.push("\n")
+        return
+    }
     view_field(mut out, "Waiting because", waiting, html)
     let reason = if task.lane == "blocked" { "Blocked by" } else { "Note" }
     view_field(mut out, reason, task.note, html)
-    view_field(mut out, "Scope", task.scope, html)
     view_field(mut out, "Submitted", task.submission, html)
-    view_field(mut out, "Landed", task.landing, html)
-    if html { out.push("</article>") }
+    view_field(mut out, "Scope", task.scope, html)
+    view_field(mut out, "Prerequisites", prerequisites, html)
+    if task.lane == "blocked" { view_field(mut out, "Next", "Resolve the blocker, then resume.", html) }
+    if task.lane == "review" { view_field(mut out, "Next", "Verify the submission, then record a landing or return for changes.", html) }
+    if html { out.push(if done { "</details>" } else { "</article>" }) }
 }
 
 // Use the same read-only claim probe as the CLI. Only the refusal text
@@ -78,16 +98,16 @@ priv fn view_snapshot(board: Board, html: bool) -> str {
     let total = board.tasks.len()
     let summary = "Snapshot · Revision $revision · Tasks $total"
     let out = if html { view_head() } else { "# BloodBoard\n\n" }
-    if html { out.push("<p>$summary</p></header><main>") }
-    else { out.push("$summary\n") }
+    let body = ""
+    let counts: Vec<str> = []
     if total == 0 {
         let empty = "No tasks yet. New tasks will appear in Ready."
-        if html { out.push("<aside>$empty</aside>") }
-        else { out.push("\n$empty\n") }
+        if html { body.push("<aside>$empty</aside>") }
+        else { body.push("\n$empty\n") }
     }
     let reasons: Vec<str> = []
     for task in board.tasks { reasons.push(view_wait_reason(board, task)) }
-    for lane in ["ready", "waiting", "working", "blocked", "review", "done"] {
+    for lane in ["blocked", "review", "ready", "working", "waiting", "done"] {
         let name = match lane {
             "ready" => "Ready"
             "waiting" => "Waiting"
@@ -103,17 +123,20 @@ priv fn view_snapshot(board: Board, html: bool) -> str {
         }
         let count = cards.len()
         if lane == "waiting" && count == 0 { continue }
-        let history = lane == "done" && count > 4
+        counts.push("$name $count")
         if !html {
-            out.push("\n## $name ($count)\n")
-        } else if history {
-            out.push("<details class='done'><summary>$name <span>$count</span></summary>")
+            body.push("\n## $name ($count)\n")
+            if lane == "done" && count > 0 { body.push("\n") }
         } else {
-            out.push("<section class='$lane'><h2>$name <span>$count</span></h2>")
+            body.push("<section class='$lane'><h2>$name <span>$count</span></h2>")
         }
-        for i in cards { view_card(mut out, board.tasks[i], reasons[i], html) }
-        if html { out.push(if history { "</details>" } else { "</section>" }) }
+        for i in cards { view_card(mut body, board.tasks[i], reasons[i], html) }
+        if html { body.push("</section>") }
     }
+    let totals = std.text.join(counts, " · ")
+    if html { out.push("<p>$summary</p><strong>$totals</strong></header><main>") }
+    else { out.push("$summary\n\n**$totals**\n") }
+    out.push(body)
     if html { out.push("</main></body></html>") }
     out
 }
@@ -130,11 +153,15 @@ body{margin:auto;max-width:112rem;padding:clamp(1rem,3vw,4rem);background:#f6f6f
 header{display:flex;align-items:baseline;justify-content:space-between;flex-wrap:wrap;margin-bottom:2rem}
 h1{font:normal 2.5rem Georgia,serif;letter-spacing:-.04em;margin:0}
 p,small,aside{color:#536069}
-main{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,14rem),1fr));gap:1.25rem;align-items:start}
+main{display:grid;grid-template-columns:minmax(0,1fr);gap:1.25rem;align-items:start}
+@media(min-width:48rem){main{grid-template-columns:repeat(6,minmax(0,1fr))}section{grid-column:span 2}.blocked,.review,.ready:nth-last-child(3),.working:nth-last-child(2){grid-column:span 3}}
 aside{grid-column:1/-1;padding:2rem;text-align:center;background:white;border-radius:.6rem}
 .working{--ink:#225b90}.blocked{--ink:#a03925}.review{--ink:#71458a}.done{--ink:#22664c}
 h2,summary{margin:0;padding:.7rem 0;border-top:3px solid;font-size:1rem;font-weight:650;color:var(--ink,#536069)}
-summary{cursor:pointer}
+header strong{width:100%;margin-top:.8rem;font-variant-numeric:tabular-nums}
+.done{grid-column:1/-1}
+details{overflow-wrap:anywhere;border-bottom:1px solid #dedfdb;padding:.5rem 0}
+summary{cursor:pointer;border:0;padding:.2rem 0;font-size:.9rem}
 span{float:right;font-variant-numeric:tabular-nums}
 article{overflow-wrap:anywhere;background:white;border:1px solid #dedfdb;border-radius:.6rem;padding:1rem;margin-bottom:.8rem;font-size:.9rem;break-inside:avoid}
 small{font: .8rem ui-monospace,monospace}
