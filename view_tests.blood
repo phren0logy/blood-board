@@ -71,7 +71,7 @@ test "long history folds without dropping tasks" {
     let page = render_html(Board { revision: 20, tasks })
     assert page.contains("<details")
     assert page.contains("map-4")
-    assert page.ends_with("</details></main></body></html>")
+    assert page.ends_with("</details></section></main></body></html>")
 }
 
 test "snapshots keep scope conflicts waiting until release" {
@@ -105,5 +105,48 @@ test "snapshots keep scope conflicts waiting until release" {
                 assert !text.contains("probe")
             }
         }
+    }
+}
+
+test "supervision puts decisions first and counts only claimable work as ready" {
+    let board = Board {
+        revision: 10
+        tasks: [
+            Task { note: "Need pigment", handoff: "hidden-draft", ..view_example("ink", "blocked") }
+            Task { submission: "proof-7", scope: "art", ..view_example("art", "review") }
+            Task { prerequisites: ["ink", "art"], session: "", assignment: 0, scope: "press",
+                   ..view_example("print", "ready") }
+            Task { scope: "box", session: "", assignment: 0, ..view_example("pack", "ready") }
+        ]
+    }
+    for text in [render_html(board), render_markdown(board)] {
+        assert text.contains("Blocked 1 · Awaiting review 1 · Ready 1 · Working 0 · Waiting 1 · Done 0")
+        assert text.find("Need pigment")? < text.find("proof-7")?
+        assert text.find("proof-7")? < text.find("pack")?
+        assert text.contains("waiting for prerequisite ink")
+        assert text.contains("Prerequisites")
+        assert text.contains("ink, art")
+        assert !text.contains("hidden-draft")
+    }
+}
+
+test "supervision keeps every landing visible without assuming completion order" {
+    let tasks: Vec<Task> = []
+    for i in 0..6 {
+        tasks.push(Task { landing: "stamp-$i", submission: "draft-$i", handoff: "hidden-proof",
+                          ..view_example("map-$i", "done") })
+    }
+    let board = Board { revision: 30, tasks }
+    let page = render_html(board)
+    let md = render_markdown(board)
+    for i in 0..6 {
+        assert page.contains("stamp-$i</bdi></summary>")
+        assert md.contains("stamp-$i")
+        assert md.contains("draft-$i")
+    }
+    assert !md.contains("### map-")
+    for text in [page, md] {
+        assert !text.contains("hidden-proof")
+        assert !text.contains("Latest")
     }
 }
