@@ -1,0 +1,83 @@
+namespace board
+
+priv fn journal_add(id: str) -> Command {
+    Command {
+        action: "add", id: id.clone(), value: "Fold paper",
+        scope: "craft", session: "", assignment: 0,
+    }
+}
+
+priv fn journal_rejected(root: str) -> bool needs { std.sys.Fs } {
+    try {
+        let _ = load_board(root)?
+        false
+    } catch {
+        std.Malformed { .. } | std.sys.IoError { .. } => true,
+    }
+}
+
+test "journal reopens a lost response and refuses both stale writers" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let root = dir.join("new/board")?
+        let empty = load_board(root)?
+        assert empty.revision == 0
+        assert !std.sys.Fs.exists(root)?
+        let owl = journal_add("owl")
+        let fox = journal_add("fox")
+        let .Applied(first) = decide(empty, owl) else { fail std.Malformed { at: 0 } }
+        let .Applied(other) = decide(empty, fox) else { fail std.Malformed { at: 0 } }
+        assert save_board(root, empty, owl, first)?
+        assert load_board(root)? == first
+        assert !save_board(root, empty, owl, first)?
+        assert !save_board(root, empty, fox, other)?
+        let .Applied(next) = decide(other, owl) else { fail std.Malformed { at: 0 } }
+        assert !save_board(root, other, owl, next)?
+        // Simulate the loser reaching link after passing its snapshot check.
+        assert !publish_record(root, 1, record_text(fox))?
+        assert load_board(root)? == first
+        assert std.sys.Fs.list(root)?.len() == 1
+    }
+}
+
+test "journal ignores notes and abandoned staging but refuses damaged history" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let root = dir.path()
+        std.sys.write_text(dir.join("notes.md")?, "Sketches")?
+        std.sys.write_text(dir.join(".pending.tmp")?, "```json")?
+        assert load_board(root)?.revision == 0
+        let path = dir.join("decision-1.md")?
+        let valid = record_text(journal_add("owl"))
+        for damaged in ["", "```json\n{\n```\n", "${valid}${valid}", std.text.repeat("x", 65537)] {
+            std.sys.write_text(path, damaged)?
+            assert journal_rejected(root)
+        }
+        std.sys.write_text(path, valid)?
+        assert load_board(root)?.revision == 1
+        std.sys.write_text(dir.join("decision-2.md")?, valid)?
+        assert journal_rejected(root)
+        std.sys.Fs.remove(path)?
+        assert journal_rejected(root)
+        std.sys.Fs.rename(dir.join("decision-2.md")?, dir.join("decision-01.md")?)?
+        assert journal_rejected(root)
+    }
+}
+
+test "journal replays revisions in numeric order" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let root = dir.path()
+        let board = load_board(root)?
+        for n in 1..=10 {
+            let command = journal_add("bird$n")
+            let .Applied(next) = decide(board, command) else { fail std.Malformed { at: n } }
+            assert save_board(root, board, command, next)?
+            board = next
+        }
+        assert load_board(root)? == board
+    }
+}
