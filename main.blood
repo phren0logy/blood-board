@@ -3,6 +3,15 @@ namespace board
 priv const HELP: str = """
 Usage: bboard DIRECTORY ACTION [ARGUMENTS]
 
+Quick workflow (prefer bounded plan/recommend and changes --since N for routine reads):
+  1. bboard DIR plan --limit 2                # or recommend --limit 2
+  2. bboard DIR claim ID SESSION --if-revision N
+  3. bboard DIR submit ID SESSION A REF       # A = assignment from claim/show
+  4. bboard DIR done ID SESSION A EVIDENCE    # verify landing first
+  5. bboard DIR context ID --capability echo-map --evidence-level local --limitation "bench only"
+  6. bboard DIR capabilities                  # context_revision advances outside journal revision
+  Lost a reply? Inspect changes --since N or show ID before retrying.
+
   mcp [--write]             Serve one existing board on stdio (read-only by default)
   ready                     JSON tasks available to claim (excludes held slash overlaps)
   next --limit N            Up to N disjoint ready tasks with slash overlap checks, oldest first (N > 0)
@@ -20,13 +29,14 @@ Usage: bboard DIRECTORY ACTION [ARGUMENTS]
   proposals                 JSON revision and pending tasks in creation order
   capabilities [--capability NAME]
                             Group cards by optional capability with evidence levels and limitations
+                            NAME uses 1-64 ASCII letters, digits, dots, underscores or hyphens (e.g. echo-map)
   context ID [--capability NAME] [--evidence-level design|simulation|local|real-world|unknown] [--evidence TEXT] [--limitation TEXT]
-                            Append optional context for an existing card (including done) outside the journal
+                            Append card context to .board-context.jsonl (including done) without changing journal revision
   history [--search TERM] [--page N]
                             Completed tasks newest first, 25 per page
   active                    Unfinished JSON tasks with private handoffs
   list                      Human summary of unfinished tasks
-  show ID                   JSON task, including completed work
+  show ID                   JSON task, including completed work and any linked capability/evidence context
   json                      Full board with revision
   html | markdown           Write a snapshot to stdout
   enable-view               Create or refresh bboard.html and update it on saves
@@ -164,9 +174,12 @@ priv fn list_tasks(b: Board) -> str {
     lines
 }
 
-priv fn show_task(b: Board, id: str) -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+priv fn show_task(root: str, b: Board, id: str) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
     for t in b.tasks {
-        if t.id == id { return output(std.json.encode(t))? }
+        if t.id == id {
+            let state = read_context_state(root)?
+            return output(std.json.encode(shown_task(t, state)))?
+        }
     }
     reject("Task not found", "Run bboard DIRECTORY json to check task IDs.")
 }
@@ -352,7 +365,7 @@ priv fn run_cli(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys
             revision: b.revision, tasks: b.tasks.filter { t => t.lane == "proposed" }
         }))?
         "list" => output(list_tasks(b))?
-        "show" => show_task(b, cmd.id)?
+        "show" => show_task(root, b, cmd.id)?
         "json" => output(std.json.encode(b))?
         "html" => output(journal_html(root, b, completed))?
         "enable-view" => {
@@ -385,7 +398,7 @@ priv fn run_cli(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys
                             next: "Do not repeat the change. Check access and run bboard DIRECTORY enable-view.",
                         }))
                     }
-                    show_task(after, cmd.id)?
+                    show_task(root, after, cmd.id)?
                 }
             }
         }

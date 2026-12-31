@@ -56,6 +56,11 @@ root=$(mktemp -d)
 ./bboard "$root" ready
 ./bboard "$root" submit B owl 1 patch-guide
 ./bboard "$root" done B owl 1 commit-guide
+# Record optional capability context (including on done cards) without advancing journal revision.
+# Capability names use 1-64 ASCII letters, digits, dots, underscores or hyphens (no spaces).
+./bboard "$root" context A --capability color-tools --evidence-level local --limitation "not tested under load"
+./bboard "$root" show A
+./bboard "$root" capabilities
 ./bboard "$root" ready
 ./bboard "$root" list
 ./bboard "$root" html > "$root/view.html"

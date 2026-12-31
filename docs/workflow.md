@@ -5,6 +5,17 @@ your repositories and avoid live synchronized copies. Session IDs are labels,
 not authentication; anyone with write access can alter the files. Keep secrets
 and private conversations out of the board.
 
+## First-use workflow
+
+For routine agent reads, prefer bounded planning (`plan` / `recommend`) and
+journal deltas (`changes --since N`) over full dumps:
+
+1. Pick disjoint work: `bboard DIR plan --limit 2` (or `recommend --limit 2`).
+2. Claim with the returned revision: `bboard DIR claim ID SESSION --if-revision N`.
+3. Submit and close with verified evidence: `submit ID SESSION A REF`, then `done ID SESSION A EVIDENCE`.
+4. Optionally link capability/evidence context (even on `done` cards): `bboard DIR context ID --capability echo-map --evidence-level local --limitation "bench only"`.
+5. If a reply is lost, inspect `changes --since N` or `show ID` before retrying.
+
 ## Add tasks and scopes
 
 Use `add ID TITLE SCOPE` with optional, repeatable `--scope LABEL` and
@@ -18,13 +29,12 @@ overlapping paths or shared interfaces a common label, even across checkouts.
 
 ## Plan and recommend work
 
-* `ready` probes the same exact-label decision as bare `claim`. A ready task
-  waits until every prerequisite is `done` and every requested label is free.
-  Working, blocked and review tasks hold their labels until `done`.
+* `ready` lists ready tasks whose prerequisites are `done` and whose scopes do
+  not slash-overlap any working, blocked or review task.
 * `next --limit N` returns a JSON array of up to `N` (positive unsigned decimal)
-  original tasks in creation order, reserving exact labels for the rest of the
-  query. It is maximal up to `N`—an older task can exclude newer ones—and saves
-  nothing. Claim each task before launching work.
+  original tasks in creation order using the same held-scope and slash-overlap
+  rules as live claims. It is maximal up to `N`—an older task can exclude newer
+  ones—and saves nothing. Claim each task before launching work.
 * `plan --limit N [--only ID]...` adds an advisory slash-overlap check against
   working, blocked, review and already-selected tasks. JSON includes `revision`,
   `selected` IDs in creation order and `skipped` IDs with the first refusal
@@ -54,9 +64,9 @@ overlapping paths or shared interfaces a common label, even across checkouts.
   Adding `--if-revision N` also requires board `revision` `N`. Any
   intervening change makes `N` stale; rerun `plan` or `recommend` before each
   claim, including after a successful claim. A refusal saves nothing; success
-  records an ordinary claim and advances the revision once. Bare `claim ID
-  SESSION` checks exact label matches only. Both require a ready task with
-  completed prerequisites.
+  records an ordinary claim and advances the revision once. Both guarded and
+  unguarded live claims require a ready task with completed prerequisites and
+  no held slash overlaps.
 * Every successful change prints the saved task as JSON. Use the session and
   assignment number from the latest `claim` or `replace` on `handoff`, `block`,
   `resume`, `replace`, `submit`, `return` and `done`. Verify the actual landing
@@ -105,7 +115,19 @@ overlapping paths or shared interfaces a common label, even across checkouts.
   plus `origin` when present). Pass `0` for the full journal or the current
   revision for an empty check; future or malformed revisions fail.
 * `active` returns unfinished tasks as a JSON array; `list` formats them for
-  people; `show ID` returns one task; `json` returns the revision and all tasks.
+  people; `show ID` returns one task (plus linked `capability`, `evidence_level`,
+  `evidence`, `limitation`, `context_updates` and `context_revision` when
+  present); `json` returns the revision and all tasks.
+* `context ID [--capability NAME] [--evidence-level LEVEL] [--evidence TEXT] [--limitation TEXT]`
+  appends card context to `.board-context.jsonl` (including on `done` cards)
+  without reopening the card or advancing the journal `revision`. Capability
+  names use 1–64 ASCII letters, digits, dots, underscores or hyphens with no
+  spaces (for example, `echo-map`). Evidence levels are `design`, `simulation`,
+  `local`, `real-world` and `unknown`.
+* `capabilities [--capability NAME]` groups cards by capability, reuses
+  recorded landing/submission evidence, reports `context_revision` separately
+  from journal `revision` so context freshness is clear, keeps historical
+  unknowns `unknown`, and never auto-completes a capability from `done` cards.
 * `history` returns completed tasks newest first, 25 per page (`page`, `count`,
   `total`, `tasks`), omitting handoffs and blanking matching submissions.
   `--search` matches a literal ASCII case-insensitive substring of ID, title,

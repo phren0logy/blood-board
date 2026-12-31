@@ -25,6 +25,17 @@ priv struct CardContext {
     evidence_level: str = ""
     evidence: str = ""
     limitation: str = ""
+    updates: u64 = 0
+}
+
+priv struct ContextState {
+    contexts: Map<str, CardContext> = Map.new()
+    context_revision: u64 = 0
+}
+
+priv enum ContextInput {
+    Valid { entry: ContextEntry }
+    Invalid { error: str, next: str }
 }
 
 @derive(Copy, Eq, std.Json)
@@ -73,7 +84,8 @@ priv struct CapabilityGroup {
 @derive(Eq, std.Json)
 priv struct CapabilitiesReport {
     pub revision: u64
-    pub note: str = "Optional capability grouping from local context and existing journal records. Historical unknowns stay unknown, done cards never auto-complete a capability, and queue depth is advisory."
+    pub context_revision: u64 = 0
+    pub note: str = "Optional capability grouping from local context (.board-context.jsonl; context_revision advances independently of journal revision). Historical unknowns stay unknown, done cards never auto-complete a capability, and queue depth is advisory."
     pub capabilities: Vec<CapabilityGroup> = []
     pub ungrouped_count: u64 = 0
     pub ungrouped: Vec<str> = []
@@ -82,12 +94,44 @@ priv struct CapabilitiesReport {
 @derive(Eq, std.Json)
 priv struct ContextSaved {
     pub revision: u64
+    pub context_revision: u64
+    pub context_note: str = "Saved to .board-context.jsonl; journal revision is unchanged."
     pub id: str
     pub lane: str
     pub capability: str
     pub evidence_level: str
     pub evidence: Vec<str>
     pub limitation: str
+}
+
+@derive(Eq, std.Json)
+priv struct ShownTask {
+    pub id: str
+    pub title: str
+    pub scope: str
+    pub lane: str
+    pub session: str
+    pub note: str
+    pub submission: str
+    pub landing: str
+    pub assignment: u64
+    pub handoff: str = ""
+    pub scopes: Vec<str> = []
+    pub prerequisites: Vec<str> = []
+    @std.Json(omit_empty)
+    pub origin: str = ""
+    @std.Json(omit_empty)
+    pub capability: str = ""
+    @std.Json(omit_empty)
+    pub evidence_level: str = ""
+    @std.Json(omit_empty)
+    pub evidence: Vec<str> = []
+    @std.Json(omit_empty)
+    pub limitation: str = ""
+    @std.Json(omit_empty)
+    pub context_updates: Option<u64> = .None
+    @std.Json(omit_empty)
+    pub context_revision: Option<u64> = .None
 }
 
 priv fn valid_evidence_level(level: str) -> bool {
@@ -134,9 +178,9 @@ priv fn valid_context_entry(entry: ContextEntry) -> bool {
     has_any
 }
 
-priv fn parse_context_lines(text: str) -> Map<str, CardContext> fails { std.Malformed } {
-    let contexts: Map<str, CardContext> = Map.new()
-    if text.is_empty() { return contexts }
+priv fn parse_context_state(text: str) -> ContextState fails { std.Malformed } {
+    let state = ContextState {}
+    if text.is_empty() { return state }
     let lines = text.split("\n")
     for i in 0..lines.len() {
         let line = lines[i]
@@ -148,23 +192,33 @@ priv fn parse_context_lines(text: str) -> Map<str, CardContext> fails { std.Malf
             std.json.Bad { .. } => fail std.Malformed { at: i }
         }
         if !valid_context_entry(entry) { fail std.Malformed { at: i } }
-        let current = contexts.get(entry.id) ?? CardContext {}
+        let current = state.contexts.get(entry.id) ?? CardContext {}
         if entry.capability is .Some(cap) { current.capability = cap.clone() }
         if entry.evidence_level is .Some(level) { current.evidence_level = level.clone() }
         if entry.evidence is .Some(ev) { current.evidence = ev.clone() }
         if entry.limitation is .Some(lim) { current.limitation = lim.clone() }
-        contexts.insert(entry.id.clone(), current)
+        current.updates += 1
+        state.contexts.insert(entry.id.clone(), current)
+        state.context_revision += 1
     }
-    contexts
+    state
+}
+
+priv fn parse_context_lines(text: str) -> Map<str, CardContext> fails { std.Malformed } {
+    parse_context_state(text)?.contexts
+}
+
+priv fn read_context_state(root: str) -> ContextState needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let path = std.path.join(root, CONTEXT_FILE)
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow(path, CONTEXT_LIMIT) catch {
+        std.sys.IoError { kind: .NotFound, .. } => return ContextState {}
+        e => fail e
+    }
+    parse_context_state(bytes.to_str()?)?
 }
 
 priv fn read_context(root: str) -> Map<str, CardContext> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
-    let path = std.path.join(root, CONTEXT_FILE)
-    let bytes = std.sys.Fs.read_regular_bounded_nofollow(path, CONTEXT_LIMIT) catch {
-        std.sys.IoError { kind: .NotFound, .. } => return Map.new()
-        e => fail e
-    }
-    parse_context_lines(bytes.to_str()?)?
+    read_context_state(root)?.contexts
 }
 
 priv fn append_context(root: str, entry: ContextEntry) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
@@ -175,7 +229,7 @@ priv fn append_context(root: str, entry: ContextEntry) -> bool needs { std.sys.F
         let (tmp, fd) = std.sys.AtomicFile.into_parts(move stage)
         defer { let _ = try std.sys.Fs.remove_os(tmp) }
         std.sys.Fs.close(move fd)?
-        let _ = try std.sys.Fs.link_os(tmp, std.path.OsPath.from_str(path))
+        std.sys.Fs.link_os(tmp, std.path.OsPath.from_str(path))?
     }
     let info = std.sys.Fs.lstat(path)?
     if info.kind != .File { return false }
@@ -206,8 +260,8 @@ priv fn effective_level(ctx: CardContext) -> str {
     ctx.evidence_level.clone()
 }
 
-priv fn build_capabilities(board: Board, contexts: Map<str, CardContext>, filter: str = "") -> CapabilitiesReport {
-    let report = CapabilitiesReport { revision: board.revision }
+priv fn build_capabilities(board: Board, contexts: Map<str, CardContext>, filter: str = "", context_revision: u64 = 0) -> CapabilitiesReport {
+    let report = CapabilitiesReport { revision: board.revision, context_revision }
     let groups: Vec<CapabilityGroup> = []
     let group_index: Map<str, u64> = Map.new()
     for task in board.tasks {
@@ -305,56 +359,122 @@ priv fn render_capabilities_html(report: CapabilitiesReport) -> str {
     out
 }
 
-priv fn parse_context_args(args: Vec<str>) -> Option<ContextEntry> {
-    if args.len() < 5 || !valid_token(args[2]) { return .None }
+priv fn shown_task(task: Task, state: ContextState) -> ShownTask {
+    let base = ShownTask {
+        id: task.id.clone(), title: task.title.clone(), scope: task.scope.clone(),
+        lane: task.lane.clone(), session: task.session.clone(), note: task.note.clone(),
+        submission: task.submission.clone(), landing: task.landing.clone(),
+        assignment: task.assignment, handoff: task.handoff.clone(),
+        scopes: task.scopes.clone(), prerequisites: task.prerequisites.clone(),
+        origin: task.origin.clone()
+    }
+    if state.contexts.lookup(task.id) is .Some(ctx) {
+        base.capability = ctx.capability.clone()
+        base.evidence_level = effective_level(ctx)
+        base.evidence = card_evidence(task, ctx)
+        base.limitation = ctx.limitation.clone()
+        base.context_updates = .Some(ctx.updates)
+        base.context_revision = .Some(state.context_revision)
+    }
+    base
+}
+
+priv fn parse_context_input(args: Vec<str>) -> ContextInput {
+    let usage = "Use context ID [--capability echo-map] [--evidence-level design|simulation|local|real-world|unknown] [--evidence TEXT] [--limitation TEXT]."
+    let cap_help = "Use 1-64 ASCII letters, digits, dots, underscores or hyphens without spaces (for example: --capability echo-map)."
+    if args.len() < 3 || !valid_token(args[2]) {
+        return .Invalid { error: "Invalid task ID for context", next: usage }
+    }
+    if args.len() < 5 {
+        return .Invalid { error: "Context update requires at least one field", next: usage }
+    }
     let entry = ContextEntry { id: args[2].clone() }
     let i: u64 = 3
     while i < args.len() {
-        if i + 1 >= args.len() { return .None }
         let flag = args[i]
+        if i + 1 >= args.len() {
+            return .Invalid { error: "Missing value for $flag", next: usage }
+        }
         let val = args[i + 1]
         match flag {
             "--capability" => {
-                if entry.capability.is_some() || !valid_token(val) { return .None }
+                if entry.capability.is_some() {
+                    return .Invalid { error: "Repeated context option: --capability", next: "Pass --capability at most once per context command." }
+                }
+                if !valid_token(val) {
+                    return .Invalid { error: "Invalid capability name: $val", next: cap_help }
+                }
                 entry.capability = .Some(val.clone())
             }
             "--evidence-level" => {
-                if entry.evidence_level.is_some() || !valid_evidence_level(val) { return .None }
+                if entry.evidence_level.is_some() {
+                    return .Invalid { error: "Repeated context option: --evidence-level", next: "Pass --evidence-level at most once per context command." }
+                }
+                if !valid_evidence_level(val) {
+                    return .Invalid {
+                        error: "Invalid evidence level: $val",
+                        next: "Use one of: design, simulation, local, real-world, unknown (for example: --evidence-level local)."
+                    }
+                }
                 entry.evidence_level = .Some(val.clone())
             }
             "--evidence" => {
-                if entry.evidence.is_some() || !valid_context_text(val) { return .None }
+                if entry.evidence.is_some() {
+                    return .Invalid { error: "Repeated context option: --evidence", next: "Pass --evidence at most once per context command." }
+                }
+                if !valid_context_text(val) {
+                    return .Invalid {
+                        error: "Invalid --evidence text",
+                        next: "Supply nonblank single-line text of at most 512 bytes (for example: --evidence \"unit-suite-pass\")."
+                    }
+                }
                 entry.evidence = .Some(val.clone())
             }
             "--limitation" => {
-                if entry.limitation.is_some() || !valid_context_text(val) { return .None }
+                if entry.limitation.is_some() {
+                    return .Invalid { error: "Repeated context option: --limitation", next: "Pass --limitation at most once per context command." }
+                }
+                if !valid_context_text(val) {
+                    return .Invalid {
+                        error: "Invalid --limitation text",
+                        next: "Supply nonblank single-line text of at most 512 bytes (for example: --limitation \"local check only\")."
+                    }
+                }
                 entry.limitation = .Some(val.clone())
             }
-            _ => return .None
+            _ => return .Invalid { error: "Unknown context option: $flag", next: usage }
         }
         i += 2
     }
-    if !valid_context_entry(entry) { return .None }
-    .Some(entry)
+    if !valid_context_entry(entry) {
+        return .Invalid { error: "Context update requires at least one field", next: usage }
+    }
+    .Valid { entry }
 }
 
 priv fn capabilities_cli(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
     let root = args[0]
     if args[1] == "capabilities" {
-        let usage = "Use capabilities [--capability NAME] with a valid capability token."
+        let usage = "Use capabilities [--capability echo-map] with 1-64 ASCII letters, digits, dots, underscores or hyphens."
         let filter = ""
-        if args.len() == 4 && args[2] == "--capability" && valid_token(args[3]) {
+        if args.len() == 4 && args[2] == "--capability" {
+            if !valid_token(args[3]) {
+                return reject(
+                    "Invalid capability name: ${args[3]}",
+                    "Use 1-64 ASCII letters, digits, dots, underscores or hyphens without spaces (for example: --capability echo-map)."
+                )
+            }
             filter = args[3].clone()
         } else if args.len() != 2 {
             return reject("Invalid capabilities arguments", usage)
         }
         let b = load_board(root)?
-        let contexts = read_context(root)?
-        return output(std.json.encode(build_capabilities(b, contexts, filter)))?
+        let state = read_context_state(root)?
+        return output(std.json.encode(build_capabilities(b, state.contexts, filter, state.context_revision)))?
     }
-    let usage = "Use context ID [--capability NAME] [--evidence-level design|simulation|local|real-world|unknown] [--evidence TEXT] [--limitation TEXT]."
-    let .Some(entry) = parse_context_args(args) else {
-        return reject("Invalid context arguments", usage)
+    let entry = match parse_context_input(args) {
+        .Valid { entry } => entry
+        .Invalid { error, next } => return reject(error, next)
     }
     let completed: Vec<u64> = []
     let b = replay(root, mut completed)?
@@ -362,12 +482,12 @@ priv fn capabilities_cli(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio
     if idx == b.tasks.len() {
         return reject("Unknown task ID: ${entry.id}", "Inspect existing cards with list or show before adding context.")
     }
-    let _ = read_context(root)?
+    let _ = read_context_state(root)?
     if !append_context(root, entry)? {
         return reject("Could not append capability context", "Check .board-context.jsonl is a regular file under 4 MiB.")
     }
-    let contexts = read_context(root)?
-    let ctx = contexts.get(entry.id) ?? CardContext {}
+    let state = read_context_state(root)?
+    let ctx = state.contexts.get(entry.id) ?? CardContext {}
     let task = b.tasks[idx]
     let warning = ""
     refresh_view(root, b, completed) catch {
@@ -380,7 +500,8 @@ priv fn capabilities_cli(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio
     }
     if !warning.is_empty() { std.sys.Stdio.eprintln(warning) }
     output(std.json.encode(ContextSaved {
-        revision: b.revision, id: task.id.clone(), lane: task.lane.clone(),
+        revision: b.revision, context_revision: state.context_revision,
+        id: task.id.clone(), lane: task.lane.clone(),
         capability: ctx.capability, evidence_level: effective_level(ctx),
         evidence: card_evidence(task, ctx), limitation: ctx.limitation
     }))?

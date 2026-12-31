@@ -75,16 +75,34 @@ test "capabilities CLI appends context to done cards without touching journal an
                 "--capability", "signals", "--evidence-level", "real-world",
                 "--limitation", "calm sea <only>"])? == 0
             let saved = std.json.decode<ContextSaved>(std.sys.Stdio.Capture.stdout_text()?)?
-            assert saved.revision == rev_before && saved.lane == "done"
+            assert saved.revision == rev_before && saved.context_revision == 1 && saved.lane == "done"
+            assert saved.context_note.contains("journal revision is unchanged")
             assert saved.capability == "signals" && saved.evidence_level == "real-world"
             assert saved.evidence == ["commit-lamp", "patch-lamp"]
             assert saved.limitation == "calm sea <only>"
             assert load_board(root)? == before
 
+            // show ID surfaces linked capability, evidence, limitation, and context freshness while keeping Task fields.
+            std.sys.Stdio.Capture.clear_stdout()
+            assert run_cli([root.clone(), "show", "lamp"])? == 0
+            let shown_raw = std.sys.Stdio.Capture.stdout_text()?
+            let shown = std.json.decode<ShownTask>(shown_raw)?
+            assert shown.id == "lamp" && shown.lane == "done" && shown.landing == "commit-lamp"
+            assert shown.capability == "signals" && shown.evidence_level == "real-world"
+            assert shown.evidence == ["commit-lamp", "patch-lamp"] && shown.limitation == "calm sea <only>"
+            assert shown.context_updates == .Some(1) && shown.context_revision == .Some(1)
+            // A card without context omits optional context fields in show.
+            std.sys.Stdio.Capture.clear_stdout()
+            assert run_cli([root.clone(), "show", "bell"])? == 0
+            let bell_raw = std.sys.Stdio.Capture.stdout_text()?
+            assert !bell_raw.contains("capability") && !bell_raw.contains("context_revision")
+            assert std.json.decode<Task>(bell_raw)?.id == "bell"
+
             // Reopen and query capabilities + inspect refreshed bboard.html.
             std.sys.Stdio.Capture.clear_stdout()
             assert run_cli([root.clone(), "capabilities", "--capability", "signals"])? == 0
             let report = std.json.decode<CapabilitiesReport>(std.sys.Stdio.Capture.stdout_text()?)?
+            assert report.context_revision == 1 && report.revision == rev_before
             assert report.capabilities.len() == 1 && report.capabilities[0].highest_evidence_level == "real-world"
             let html = std.sys.Fs.read_text(page)?
             assert html.contains("id='capabilities'") && html.contains("signals")
@@ -92,11 +110,21 @@ test "capabilities CLI appends context to done cards without touching journal an
             assert html.contains("calm sea &lt;only&gt;") && !html.contains("calm sea <only>")
             assert html.contains("1 cards have no capability context")
 
-            // Invalid context arguments and unknown task IDs fail cleanly without altering the board.
-            assert run_cli([root.clone(), "context", "missing", "--capability", "signals"])? == 1
+            // Invalid context arguments give actionable validation errors with examples.
+            std.sys.Stdio.Capture.clear_stderr()
+            assert run_cli([root.clone(), "context", "lamp", "--capability", "Echo Mapping"])? == 1
+            let cap_err = std.sys.Stdio.Capture.stderr_text()?
+            assert cap_err.contains("Invalid capability name: Echo Mapping") && cap_err.contains("echo-map")
+            std.sys.Stdio.Capture.clear_stderr()
             assert run_cli([root.clone(), "context", "lamp", "--evidence-level", "guessed"])? == 1
-            assert run_cli([root.clone(), "context", "lamp"])? == 1
+            let lvl_err = std.sys.Stdio.Capture.stderr_text()?
+            assert lvl_err.contains("Invalid evidence level: guessed") && lvl_err.contains("real-world")
+            std.sys.Stdio.Capture.clear_stderr()
             assert run_cli([root.clone(), "capabilities", "--capability", "bad/name"])? == 1
+            let flt_err = std.sys.Stdio.Capture.stderr_text()?
+            assert flt_err.contains("Invalid capability name: bad/name") && flt_err.contains("echo-map")
+            assert run_cli([root.clone(), "context", "missing", "--capability", "signals"])? == 1
+            assert run_cli([root.clone(), "context", "lamp"])? == 1
             assert load_board(root)? == before
         }
     }
