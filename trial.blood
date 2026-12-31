@@ -1,0 +1,263 @@
+namespace board
+
+priv const TRIAL_FILE: str = ".board-trials-v1.json"
+priv const TRIAL_BYTES: u64 = 1048576
+priv const TRIAL_ROWS: u64 = 2048
+
+// Only these closed categories can become report keys. No command, task,
+// session, handoff or other board text belongs in an aggregate.
+@derive(std.Json)
+priv struct Cohort {
+    pub component: str
+    pub kind: str
+    pub pred: str
+    pub size: str
+    pub risk: str
+    pub arm: str
+    pub model: str
+    pub effort: str
+}
+
+@derive(std.Json)
+priv struct Outcome {
+    pub observed: str
+    pub actual_size: str
+    pub actual: str
+    pub escalated: str
+    pub failed: str
+    pub fixes: str
+    pub elapsed_s: str
+    pub tokens: str
+    pub cause: str
+    pub surprise: str
+}
+
+@derive(std.Json)
+priv struct Trial {
+    pub id: str
+    pub assignment: u64
+    pub utc: str
+    pub cohort: Cohort
+    pub why: str
+    pub finish: Option<Outcome> = .None
+}
+
+priv fn allowed(options: Vec<str>, s: str) -> bool { options.contains(s) }
+
+priv fn model_code(s: str) -> bool {
+    allowed(["sol", "astra", "gpt-6.3-sol", "gpt-6.3-astra", "gpt-5.5", "gpt-5.4", "gpt-5.4-mini",
+        "gpt-5.3-codex", "other", "unknown"], s)
+}
+
+priv fn effort_code(s: str) -> bool {
+    allowed(["none", "minimal", "low", "medium", "high", "xhigh", "max", "unknown"], s)
+}
+
+priv fn actual_codes(s: str) -> bool {
+    if s == "unknown" { return true }
+    if s.is_empty() || s.len() > 192 { return false }
+    let attempts = s.split("+")
+    if attempts.len() > 8 { return false }
+    for attempt in attempts {
+        let .Ok(pair) = try std.text.split_once(attempt, "/") else { return false }
+        if !model_code(pair.before) || !effort_code(pair.after) { return false }
+    }
+    true
+}
+
+priv fn grade(s: str) -> bool { allowed(["1", "2", "3", "unknown"], s) }
+priv fn size_code(s: str) -> bool { allowed(["S", "M", "L", "unknown"], s) }
+priv fn indicator(s: str) -> bool { allowed(["yes", "no", "unknown"], s) }
+
+priv fn reason_code(s: str) -> bool {
+    allowed(["known-pattern", "rule-interaction", "ambiguity", "new-invariant", "shared-default",
+        "scope", "dependency", "review", "defect", "tooling", "interruption", "capacity",
+        "other", "none", "unknown"], s)
+}
+
+// Even a full file of maximum observations fits in each u64 total.
+priv fn measurement(s: str) -> bool {
+    if s == "unknown" { return true }
+    let n = std.num.parse_u64(s) ?? std.u64.MAX
+    n <= 1000000000000 && s == "$n"
+}
+
+priv fn valid_trial(t: Trial) -> bool {
+    let c = t.cohort
+    if !valid_token(t.id) || t.assignment == 0 || utc_seconds(t.utc).is_none() ||
+        !allowed(["board", "server", "client", "web", "desktop", "worker", "reader", "cli", "api",
+            "core", "data", "infra", "tools", "docs", "evals", "other", "unknown"], c.component) ||
+        !allowed(["feature", "fix", "test", "docs", "review", "research", "refactor", "ops",
+            "other", "unknown"], c.kind) ||
+        !allowed(["ordinary", "high", "unknown"], c.risk) ||
+        !allowed(["light", "usual", "sol", "astra", "strong", "protected", "unknown"], c.arm) ||
+        !grade(c.pred) || !size_code(c.size) || !model_code(c.model) ||
+        !effort_code(c.effort) || !reason_code(t.why) { return false }
+    if t.finish is .Some(o) { return valid_outcome(o) }
+    true
+}
+
+priv fn valid_outcome(o: Outcome) -> bool {
+    grade(o.observed) && size_code(o.actual_size) && actual_codes(o.actual) &&
+        indicator(o.escalated) && indicator(o.failed) && measurement(o.fixes) &&
+        measurement(o.elapsed_s) && measurement(o.tokens) && reason_code(o.cause) && reason_code(o.surprise)
+}
+
+priv fn read_trials(path: str) -> Vec<Trial> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow(path, TRIAL_BYTES) catch {
+        std.sys.IoError { kind: .NotFound, .. } => return []
+        e => fail e
+    }
+    let text = bytes.to_str()?
+    let .Ok(rows) = try std.json.decode<Vec<Trial>>(text) else { fail std.Malformed { at: 0 } }
+    if rows.len() > TRIAL_ROWS || text != "${std.json.encode(rows)}\n" { fail std.Malformed { at: 0 } }
+    let keys: Set<str> = Set.new()
+    for t in rows {
+        if !valid_trial(t) || !keys.insert("${t.id}:${t.assignment}") { fail std.Malformed { at: 0 } }
+    }
+    rows
+}
+
+priv fn save_trials(path: str, rows: Vec<Trial>) needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let text = "${std.json.encode(rows)}\n"
+    if rows.len() > TRIAL_ROWS || text.len() > TRIAL_BYTES { fail std.Malformed { at: 0 } }
+    let file = std.sys.AtomicFile.create(path, 0o600)?
+    file.write_all(text) catch {
+        e => {
+            std.sys.AtomicFile.abort(move file)
+            fail e
+        }
+    }
+    std.sys.AtomicFile.commit_durable(move file, .Stable)?
+}
+
+// The journal identifies each generation even when a session name recurs.
+// An unnumbered activity observation cannot safely supply this evidence.
+@derive(Copy)
+priv struct Evidence {
+    granted: bool = false
+    submissions: u64 = 0
+    returns: u64 = 0
+    replaced: bool = false
+    landed: bool = false
+}
+
+priv fn collect_evidence(mut facts: Map<str, Evidence>, c: Command) {
+    if c.action == "claim" || c.action == "replace" {
+        let next = "${c.id}:${c.assignment + 1}"
+        if facts.contains(next) { facts.insert(next, Evidence { granted: true }) }
+    }
+    if !is_transition(c.action) { return }
+    let key = "${c.id}:${c.assignment}"
+    let .Some(e) = facts.remove(key) else { return }
+    match c.action {
+        "submit" => e.submissions += 1
+        "return" => e.returns += 1
+        "replace" => e.replaced = true
+        "done" => e.landed = true
+        _ => ()
+    }
+    facts.insert(key, e)
+}
+
+priv fn trial_fields(args: Vec<str>) -> Option<Map<str, str>> {
+    let fields: Map<str, str> = Map.new()
+    for i in 5..args.len() {
+        if args[i].len() > 200 { return .None }
+        let .Ok(pair) = try std.text.split_once(args[i], "=") else { return .None }
+        if fields.contains(pair.before) { return .None }
+        fields.insert(pair.before.clone(), pair.after.clone())
+    }
+    .Some(fields)
+}
+
+// All trial decisions are local to the sidecar. They never authorize a
+// transition, modify a revision or change which model a writer must use.
+priv fn change_trial(mut rows: Vec<Trial>, args: Vec<str>, b: Board, facts: Map<str, Evidence>) -> str {
+    if args.len() < 6 || args.len() > 15 { return "Invalid trial arguments" }
+    let n = std.num.parse_u64(args[4]) ?? 0
+    let i = task_index(b, args[2])
+    if i == b.tasks.len() || n == 0 || args[4] != "$n" || b.tasks[i].session != args[3] ||
+        b.tasks[i].assignment != n { return "Unknown or stale assignment" }
+    let task = b.tasks[i]
+    let e = facts.get("${task.id}:$n") ?? Evidence {}
+    let invalid = "Invalid, missing or repeated trial field"
+    if args[1] == "trial-start" {
+        if task.lane != "working" || e.submissions != 0 || !e.granted {
+            return "Launch no longer eligible"
+        }
+        for t in rows {
+            if t.id == task.id && t.assignment == n { return "Forecast already recorded" }
+        }
+        let .Some(f) = trial_fields(args) else { return invalid }
+        let c = Cohort {
+            component: f.remove("component") ?? "", kind: f.remove("kind") ?? "",
+            pred: f.remove("pred") ?? "", size: f.remove("size") ?? "",
+            risk: f.remove("risk") ?? "unknown", arm: f.remove("arm") ?? "",
+            model: f.remove("model") ?? "", effort: f.remove("effort") ?? ""
+        }
+        let t = Trial { id: task.id.clone(), assignment: n, cohort: c,
+            utc: f.remove("utc") ?? "", why: f.remove("why") ?? "unknown" }
+        if f.len() != 0 || !valid_trial(t) { return invalid }
+        rows.push(t)
+        return ""
+    }
+    for t in mut rows {
+        if t.id != task.id || t.assignment != n { continue }
+        if args[1] == "trial-fixes" {
+            let .Some(o) = t.finish.clone() else { return "Missing finish" }
+            if task.lane != "done" || args.len() != 6 || !measurement(args[5]) ||
+                args[5] == "unknown" || (std.num.parse_u64(args[5]) ?? 0) < (std.num.parse_u64(o.fixes) ?? 0) {
+                return "Expected a cumulative fix count after landing"
+            }
+            o.fixes = args[5].clone()
+            t.finish = .Some(o)
+            return ""
+        }
+        if t.finish.is_some() { return "Finish already recorded" }
+        let .Some(f) = trial_fields(args) else { return invalid }
+        let o = Outcome {
+            observed: f.remove("observed") ?? "", actual_size: f.remove("actual_size") ?? "",
+            actual: f.remove("actual") ?? "", escalated: f.remove("escalated") ?? "",
+            failed: f.remove("failed") ?? "", fixes: f.remove("fixes") ?? "unknown",
+            elapsed_s: f.remove("elapsed_s") ?? "unknown", tokens: f.remove("tokens") ?? "unknown",
+            cause: f.remove("cause") ?? "unknown", surprise: f.remove("surprise") ?? "unknown"
+        }
+        if f.len() != 0 || !valid_outcome(o) { return invalid }
+        if (task.lane == "done") == (o.failed == "yes") { return "Expected landing or explicit terminal failure" }
+        t.finish = .Some(o)
+        return ""
+    }
+    "Missing forecast"
+}
+
+priv fn run_trial(args: Vec<str>, window: ActivityWindow) -> u8
+    needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    let path = std.path.join(args[0], TRIAL_FILE)
+    let rows = read_trials(path)?
+    let facts: Map<str, Evidence> = Map.new()
+    for t in rows { facts.insert("${t.id}:${t.assignment}", Evidence {}) }
+    if args[1] == "trial-start" && args.len() >= 5 {
+        facts.insert("${args[2]}:${args[4]}", Evidence {})
+    }
+    let completed: Vec<u64> = []
+    let b = replay_with(args[0], mut completed) { c => collect_evidence(mut facts, c) }?
+    for t in rows {
+        let .Ok(e) = try facts.get("${t.id}:${t.assignment}") else { fail std.Malformed { at: 0 } }
+        if !e.granted { fail std.Malformed { at: 0 } }
+    }
+    if args[1] == "trial-report" {
+        return output(std.json.encode(trial_report(rows, facts, window)))?
+    }
+    let error = change_trial(mut rows, args, b, facts)
+    if !error.is_empty() { return reject(error, "Check the assignment and trial fields before retrying.") }
+    save_trials(path, rows)?
+    output("{\"recorded\":true}")?
+}
+
+priv fn trial_cli(args: Vec<str>, window: ActivityWindow) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    run_trial(args, window) catch {
+        std.sys.IoError { .. } | std.Malformed { .. } =>
+            reject("Trial unavailable", "Check the journal and optional trial file before repeating a write.")
+    }
+}

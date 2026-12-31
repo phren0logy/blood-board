@@ -296,3 +296,81 @@ samples and `p90_seconds` uses nearest rank. Both are null without samples.
 `returns` and `replacements` count observed events on those matched tasks.
 `first_pass` counts tasks with one observed submission and neither event.
 Missing log rows can hide earlier attempts. These are observed counts only.
+
+## Optional assignment trials
+
+One coordinator can record a forecast at launch and the observed result at
+disposition. The choice is advisory. These commands never select a model,
+contact a provider, grant work or change the board revision. Use the
+current session and assignment number, just as for a submission.
+
+```sh
+demo=$(mktemp -d)
+./bboard "$demo" add K "Check kite folds" paper
+./bboard "$demo" claim K owl
+./bboard "$demo" trial-start K owl 1 utc=2030-01-01T00:00:00Z component=board \
+  kind=test pred=1 size=S risk=ordinary why=known-pattern arm=light model=sol effort=low
+./bboard "$demo" submit K owl 1 draft
+./bboard "$demo" return K owl 1 "Check both folds"
+./bboard "$demo" submit K owl 1 revised
+./bboard "$demo" done K owl 1 checked
+./bboard "$demo" trial-end K owl 1 observed=2 actual_size=M actual=sol/low+astra/high \
+  escalated=yes failed=no elapsed_s=900 fixes=0 cause=rule-interaction surprise=none
+./bboard "$demo" trial-fixes K owl 1 1
+./bboard "$demo" trial-report --since 2030-01-01T00:00:00Z --until 2030-01-01T01:00:00Z
+```
+
+Record one start while working, before the first submission. Use the
+confirmed launch time in whole UTC seconds. Supply each named field once,
+in any order. Use `unknown` for missing evidence except for the required
+time and assignment identity. Omitted optional fields default to `unknown`.
+
+| Field | Accepted values |
+| --- | --- |
+| component | board, server, client, web, desktop, worker, reader, cli, api, core, data, infra, tools, docs, evals, other |
+| kind | feature, fix, test, docs, review, research, refactor, ops, other |
+| pred, observed | 1 for a known pattern, 2 for interacting rules, 3 for ambiguity or a new invariant |
+| size, actual_size | S for one deliverable, M for two or three, L for four or more |
+| arm | light, usual, sol, astra, strong, protected |
+| model | sol, astra, gpt-6.3-sol, gpt-6.3-astra, gpt-5.5, gpt-5.4, gpt-5.4-mini, gpt-5.3-codex, other |
+| effort | none, minimal, low, medium, high, xhigh, max |
+| actual | Up to eight confirmed model/effort pairs in order, joined by + |
+| escalated, failed | yes, no |
+| Optional risk | ordinary, high |
+| Optional why, cause, surprise | known-pattern, rule-interaction, ambiguity, new-invariant, shared-default, scope, dependency, review, defect, tooling, interruption, capacity, other, none |
+| Optional fixes, elapsed_s, tokens | Whole decimal counts from 0 through 1000000000000, without leading zeroes |
+
+Keep reviews and high-risk work in the protected arm. Record one finish
+after `done`, or record a terminal failure with `failed=yes` before
+replacement. Leave unresolved assignments open. Replacement starts a new
+assignment even if an earlier session returns. An escalation within the
+same assignment keeps its forecast and original arm. Record all attempts
+together. Supply measured launch-to-disposition wall seconds and
+attributable provider token totals only when available. No cost is
+estimated. Use `trial-fixes` for a cumulative post-landing count. Repeating
+the same count has no effect on totals.
+
+The report selects launches in the same half-open UTC window as activity.
+It includes their latest results even if they arrived later. Status is
+`unrecorded` without forecasts, `empty_window` without matching launches,
+or `ok`. Each group holds the original forecast dimensions including risk.
+`actual` counts confirmed sequences and unknowns. For each measure, divide
+`total` by `known` for the rate or mean only when `known` is positive.
+`unknown` counts missing observations. Accuracy counts exact matches.
+
+Only validated journal decisions supply submissions, returns, replacements
+and landings for the same task and assignment. Do not enter them manually.
+A first pass needs a finish and a landing on one submission with no return.
+A missing finish or a failure contradicted by a later landing contributes
+to journal counts but leaves outcome measures unknown. The report counts
+these separately as `missing_finishes` and `conflicts`. Assignments without
+a forecast are outside the sample.
+
+Keep the private `.board-trials-v1.json` beside its own journal. It contains
+local task IDs and assignment numbers. Serialize writes with the board's
+single coordinator. Each write atomically replaces this file, capped at
+2,048 assignments and 1 MiB. Leave space for finishes. A damaged, oversized
+or ambiguous file stops trial commands. Ordinary board commands never read
+it. Check the private file before retrying an uncertain write and restore
+a verified copy if necessary. The report omits identifiers and free text.
+Small groups may still reveal individual results, so keep reports private.

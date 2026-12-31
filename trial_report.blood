@@ -1,0 +1,110 @@
+namespace board
+
+@derive(Copy, std.Json)
+priv struct Measure {
+    pub total: u64 = 0
+    pub known: u64 = 0
+    pub unknown: u64 = 0
+}
+
+priv fn measure(mut m: Measure, value: str) {
+    let n: Option<u64> = match value {
+        "yes" => .Some(1)
+        "no" => .Some(0)
+        _ => try std.num.parse_u64(value)
+    }
+    let .Some(count) = n else {
+        m.unknown += 1
+        return
+    }
+    m.known += 1
+    m.total += count
+}
+
+priv fn accuracy(predicted: str, observed: str) -> str {
+    if predicted == "unknown" || observed == "unknown" { return "unknown" }
+    if predicted == observed { "yes" } else { "no" }
+}
+
+@derive(std.Json)
+priv struct TrialGroup {
+    pub cohort: Cohort
+    pub launches: u64 = 0
+    pub missing_finishes: u64 = 0
+    pub conflicts: u64 = 0
+    pub submissions: u64 = 0
+    pub returns: u64 = 0
+    pub replacements: u64 = 0
+    pub landings: u64 = 0
+    pub difficulty_correct: Measure = Measure {}
+    pub size_correct: Measure = Measure {}
+    pub first_pass: Measure = Measure {}
+    pub fixes: Measure = Measure {}
+    pub escalations: Measure = Measure {}
+    pub failures: Measure = Measure {}
+    pub elapsed_s: Measure = Measure {}
+    pub tokens: Measure = Measure {}
+    pub actual: Map<str, u64> = Map.new()
+}
+
+@derive(std.Json)
+priv struct TrialReport {
+    pub status: str = "unrecorded"
+    pub launches: u64 = 0
+    pub groups: Vec<TrialGroup> = []
+}
+
+priv fn count_trial(mut group: TrialGroup, t: Trial, e: Evidence) {
+    group.launches += 1
+    group.submissions += e.submissions
+    group.returns += e.returns
+    if e.replaced { group.replacements += 1 }
+    if e.landed { group.landings += 1 }
+    let first = "unknown"
+    let result = Outcome { observed: "unknown", actual_size: "unknown", actual: "unknown",
+        escalated: "unknown", failed: "unknown", fixes: "unknown", elapsed_s: "unknown",
+        tokens: "unknown", cause: "unknown", surprise: "unknown" }
+    if t.finish is .Some(o) {
+        // A terminal failure can be contradicted by a later board landing.
+        // Never silently turn inconsistent evidence into a successful trial.
+        if e.landed == (o.failed == "yes") {
+            group.conflicts += 1
+        } else {
+            result = o.clone()
+            first = if e.landed && e.submissions == 1 && e.returns == 0 { "yes" } else { "no" }
+        }
+    } else {
+        group.missing_finishes += 1
+    }
+    measure(mut group.difficulty_correct, accuracy(t.cohort.pred, result.observed))
+    measure(mut group.size_correct, accuracy(t.cohort.size, result.actual_size))
+    measure(mut group.first_pass, first)
+    measure(mut group.fixes, result.fixes)
+    measure(mut group.escalations, result.escalated)
+    measure(mut group.failures, result.failed)
+    measure(mut group.elapsed_s, result.elapsed_s)
+    measure(mut group.tokens, result.tokens)
+    let count = group.actual.get(result.actual) ?? 0
+    group.actual.insert(result.actual.clone(), count + 1)
+}
+
+priv fn trial_report(rows: Vec<Trial>, facts: Map<str, Evidence>, window: ActivityWindow) -> TrialReport {
+    let report = TrialReport {}
+    if !rows.is_empty() { report.status = "empty_window" }
+    let indices: Map<str, u64> = Map.new()
+    for t in rows {
+        let .Some(at) = utc_seconds(t.utc) else { continue }
+        if at < window.since || at >= window.until { continue }
+        let key = std.json.encode(t.cohort)
+        let i = indices.get(key) ?? report.groups.len()
+        if i == report.groups.len() {
+            indices.insert(key, i)
+            report.groups.push(TrialGroup { cohort: t.cohort.clone() })
+        }
+        let e = facts.get("${t.id}:${t.assignment}") ?? Evidence {}
+        count_trial(mut report.groups[i], t, e)
+        report.status = "ok"
+        report.launches += 1
+    }
+    report
+}

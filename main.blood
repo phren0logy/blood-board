@@ -23,6 +23,14 @@ Usage: bboard DIRECTORY ACTION [ARGUMENTS]
   activity [--since UTC] [--until UTC]
                             JSON totals including since and excluding until
                             UTC seconds YYYY-MM-DDTHH:MM:SSZ, either order
+  trial-start ID SESSION N utc=UTC component=C kind=K pred=1|2|3 size=S|M|L
+                            arm=A model=M effort=E [risk=R] [why=W]
+  trial-end ID SESSION N observed=D actual_size=S actual=MODEL/EFFORT[+...]
+                            escalated=yes|no failed=yes|no [fixes=N] [elapsed_s=N]
+                            [tokens=N] [cause=C] [surprise=S]
+  trial-fixes ID SESSION N COUNT
+  trial-report [--since UTC] [--until UTC]
+                            Group by launch. Use unknown for missing evidence.
 
   add ID TITLE SCOPE [--scope LABEL]... [--after ID]...
   propose ID TITLE SCOPE [--scope LABEL]... [--after ID]...
@@ -134,39 +142,44 @@ priv fn show_task(b: Board, id: str) -> u8 needs { std.sys.Stdio } fails { std.s
     reject("Task not found", "Run bboard DIRECTORY json to check task IDs.")
 }
 
+priv fn utc_seconds(value: str) -> Option<u64> {
+    let .Ok(stamp) = try std.time.parse_rfc3339(value) else { return .None }
+    if stamp.ns < 0 || value.len() != 20 || std.time.format_rfc3339(stamp) != value { return .None }
+    .Some((stamp.ns / 1000000000).to_u64())
+}
+
 priv fn run_cli(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { std.sys.IoError, std.Malformed } {
     if args.len() == 1 && (args[0] == "--help" || args[0] == "-h" || args[0] == "help") {
         return output(HELP)?
     }
     if args.len() >= 2 && !args[0].is_empty() {
-        if args[1] == "activity" {
-            let usage = "Use activity [--since UTC] [--until UTC] with YYYY-MM-DDTHH:MM:SSZ."
+        if args[1] == "trial-start" || args[1] == "trial-end" || args[1] == "trial-fixes" {
+            return trial_cli(args, ActivityWindow {})
+        }
+        if args[1] == "activity" || args[1] == "trial-report" {
+            let usage = "Use ${args[1]} [--since UTC] [--until UTC] with YYYY-MM-DDTHH:MM:SSZ."
             let since: Option<u64> = .None
             let until: Option<u64> = .None
             let i: u64 = 2
             while i < args.len() {
                 if i + 1 == args.len() { return reject("Missing UTC time", usage) }
-                let value = args[i + 1].clone()
-                let .Ok(stamp) = try std.time.parse_rfc3339(value) else {
+                let .Some(at) = utc_seconds(args[i + 1]) else {
                     return reject("Invalid UTC time", usage)
                 }
-                if stamp.ns < 0 || value.len() != 20 || std.time.format_rfc3339(stamp) != value {
-                    return reject("Invalid UTC time", usage)
-                }
-                let at = (stamp.ns / 1000000000).to_u64()
                 if args[i] == "--since" && since.is_none() {
                     since = .Some(at)
                 } else if args[i] == "--until" && until.is_none() {
                     until = .Some(at)
                 } else {
-                    return reject("Unknown or repeated activity option", usage)
+                    return reject("Unknown or repeated ${args[1]} option", usage)
                 }
                 i += 2
             }
             let window = ActivityWindow { since: since ?? 0, until: until ?? std.u64.MAX }
             if window.since >= window.until {
-                return reject("Empty activity window", "Choose an end after the start.")
+                return reject("Empty ${args[1]} window", "Choose an end after the start.")
             }
+            if args[1] == "trial-report" { return trial_cli(args, window) }
             return output(std.json.encode(read_window(args[0], window)))?
         }
         if args.len() == 2 && args[1] == "enable-activity" {

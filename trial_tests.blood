@@ -1,0 +1,244 @@
+namespace board
+
+priv fn sample_launch(id: str, utc: str) -> Trial {
+    Trial { id: id.clone(), assignment: 1, utc: utc.clone(), why: "known-pattern",
+        cohort: Cohort { component: "board", kind: "docs", pred: "1", size: "S", risk: "ordinary",
+            arm: "light", model: "sol", effort: "low" } }
+}
+
+priv fn sample_outcome() -> Outcome {
+    Outcome { observed: "2", actual_size: "S", actual: "sol/low+astra/high",
+        escalated: "yes", failed: "no", fixes: "0", elapsed_s: "90", tokens: "unknown",
+        cause: "rule-interaction", surprise: "shared-default" }
+}
+
+test "trial launch window is half open even for later dispositions" {
+    let a = sample_launch("before", "2030-01-01T00:00:00Z")
+    let b = sample_launch("start", "2030-01-01T00:00:01Z")
+    let c = sample_launch("end", "2030-01-01T00:00:02Z")
+    b.finish = .Some(sample_outcome())
+    let facts: Map<str, Evidence> = Map.new()
+    facts.insert("start:1", Evidence { granted: true, submissions: 2, returns: 1, landed: true })
+    let window = ActivityWindow { since: utc_seconds(b.utc) ?? 0, until: utc_seconds(c.utc) ?? 0 }
+    let r = trial_report([a, b, c], facts, window)
+    assert r.launches == 1 && r.groups.len() == 1
+    let g = r.groups[0]
+    assert g.cohort.arm == "light" && g.cohort.model == "sol" && g.cohort.effort == "low"
+    assert g.actual.get("sol/low+astra/high")? == 1
+    assert g.difficulty_correct.total == 0 && g.difficulty_correct.known == 1
+    assert g.size_correct.total == 1 && g.escalations.total == 1
+    assert g.first_pass.total == 0 && g.first_pass.known == 1
+    assert g.returns == 1 && g.elapsed_s.total == 90 && g.tokens.unknown == 1
+    assert g.fixes.known == 1 && g.fixes.total == 0
+}
+
+test "trial missing finishes never become successes even after a landing" {
+    let a = sample_launch("unseen", "2030-01-01T00:00:00Z")
+    let b = sample_launch("seen", a.utc)
+    let o = sample_outcome()
+    o.observed = "unknown"
+    o.actual_size = "unknown"
+    o.tokens = "0"
+    o.escalated = "unknown"
+    b.finish = .Some(o)
+    let facts: Map<str, Evidence> = Map.new()
+    let done = Evidence { granted: true, submissions: 1, landed: true }
+    facts.insert("unseen:1", done)
+    facts.insert("seen:1", done)
+    let r = trial_report([a, b], facts, ActivityWindow {})
+    assert r.groups.len() == 1
+    let g = r.groups[0]
+    assert g.launches == 2 && g.missing_finishes == 1 && g.landings == 2
+    assert g.first_pass.total == 1 && g.first_pass.unknown == 1
+    assert g.failures.known == 1 && g.failures.unknown == 1
+    assert g.size_correct.unknown == 2 && g.difficulty_correct.unknown == 2
+    assert g.tokens.known == 1 && g.tokens.total == 0 && g.tokens.unknown == 1
+    assert g.escalations.unknown == 2 && g.actual.get("unknown")? == 1
+}
+
+test "trial separates every launch dimension and excludes conflicting results" {
+    let a = sample_launch("base", "2030-01-01T00:00:00Z")
+    let rows: Vec<Trial> = [a.clone()]
+    let facts: Map<str, Evidence> = Map.new()
+    for i in 0..8 {
+        let t = a.clone()
+        t.id = "card-$i"
+        match i {
+            0 => t.cohort.component = "server"
+            1 => t.cohort.kind = "feature"
+            2 => t.cohort.pred = "3"
+            3 => t.cohort.size = "L"
+            4 => t.cohort.arm = "protected"
+            5 => t.cohort.model = "astra"
+            6 => t.cohort.effort = "high"
+            _ => t.cohort.risk = "high"
+        }
+        let o = sample_outcome()
+        o.failed = "yes"
+        t.finish = .Some(o)
+        facts.insert("${t.id}:1", Evidence { granted: true, landed: true, submissions: 1 })
+        rows.push(t)
+    }
+    let r = trial_report(rows, facts, ActivityWindow {})
+    assert r.groups.len() == 9
+    assert r.groups[1].conflicts == 1 && r.groups[1].first_pass.known == 0
+}
+
+test "trial accepts only bounded categories and measured counts" {
+    let t = sample_launch("card", "2030-01-01T00:00:00Z")
+    for arm in ["light", "usual", "sol", "astra", "protected", "unknown"] {
+        t.cohort.arm = arm.clone()
+        assert valid_trial(t)
+    }
+    for bad in ["", "note", "path/to/item", "sol/low+", "sol/low+custom/high", "sol/low+astra/low/more"] {
+        assert !actual_codes(bad)
+    }
+    assert actual_codes("unknown") && actual_codes("unknown/low+astra/unknown")
+    for bad in ["+1", "-1", "1.1", "000", "1000000000001", "18446744073709551616"] {
+        assert !measurement(bad)
+    }
+    assert measurement("1000000000000") && measurement("unknown") && measurement("0")
+    t.cohort.component = "private-item"
+    assert !valid_trial(t)
+}
+
+priv fn launch_args(root: str, session: str, n: str) -> Vec<str> {
+    [root.clone(), "trial-start", "paper", session.clone(), n.clone(), "utc=2030-01-01T00:00:00Z",
+        "component=board", "kind=docs", "size=S", "pred=1", "arm=light", "model=sol", "effort=low"]
+}
+
+priv fn finish_args(root: str, session: str, n: str) -> Vec<str> {
+    [root.clone(), "trial-end", "paper", session.clone(), n.clone(), "observed=2", "actual_size=M",
+        "actual=sol/low+astra/high", "escalated=yes", "failed=no", "tokens=240", "elapsed_s=111"]
+}
+
+test "trial CLI joins replacements by generation and refuses stale or repeated observations" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let root = dir.join("private")?
+        provide { std.sys.Stdio.Capture } {
+            assert run_cli([root.clone(), "trial-report"])? == 0
+            assert std.json.decode<TrialReport>(std.sys.Stdio.Capture.stdout_text()?)?.status == "unrecorded"
+            assert !std.sys.Fs.exists(root)?
+            assert run_cli([root.clone(), "add", "paper", "Fold colored sails", "boats/blue"])? == 0
+            assert run_cli([root.clone(), "claim", "paper", "wren"])? == 0
+            let before = load_board(root)?
+            let first = launch_args(root, "wren", "1")
+            assert run_cli(launch_args(root, "finch", "1"))? == 1
+            assert run_cli(finish_args(root, "wren", "1"))? == 1
+            let bad = first.clone()
+            bad.push("arm=usual")
+            assert run_cli(bad)? == 1
+            assert run_cli(first)? == 0
+            assert run_cli(first)? == 1
+            assert run_cli(finish_args(root, "wren", "1"))? == 1
+            assert load_board(root)? == before
+            assert run_cli([root.clone(), "submit", "paper", "wren", "1", "draft"])? == 0
+            assert run_cli([root.clone(), "return", "paper", "wren", "1", "change sail"])? == 0
+            assert run_cli([root.clone(), "replace", "paper", "wren", "1", "finch"])? == 0
+            assert run_cli([root.clone(), "replace", "paper", "finch", "2", "wren"])? == 0
+            assert run_cli(finish_args(root, "wren", "1"))? == 1
+            let third = launch_args(root, "wren", "3")
+            third[10] = "arm=protected"
+            assert run_cli(third)? == 0
+            assert run_cli([root.clone(), "submit", "paper", "wren", "3", "another-draft"])? == 0
+            assert run_cli([root.clone(), "done", "paper", "wren", "3", "verified"])? == 0
+            let after = load_board(root)?
+            let finish = finish_args(root, "wren", "3")
+            let extra = finish.clone()
+            extra.push("returns=1")
+            assert run_cli(extra)? == 1
+            assert run_cli(finish)? == 0
+            assert run_cli(finish)? == 1
+            assert run_cli([root.clone(), "trial-fixes", "paper", "wren", "3", "2"])? == 0
+            assert run_cli([root.clone(), "trial-fixes", "paper", "wren", "3", "2"])? == 0
+            assert run_cli([root.clone(), "trial-fixes", "paper", "wren", "3", "1"])? == 1
+            assert run_cli([root.clone(), "trial-report", "--since", "2030-01-01"])? == 1
+            std.sys.Stdio.Capture.clear_stdout()
+            assert run_cli([root.clone(), "trial-report", "--until", "2030-01-01T00:00:00Z"])? == 0
+            assert std.json.decode<TrialReport>(std.sys.Stdio.Capture.stdout_text()?)?.status == "empty_window"
+            std.sys.Stdio.Capture.clear_stdout()
+            assert run_cli([root.clone(), "trial-report", "--until", "2030-01-01T00:00:01Z",
+                "--since", "2030-01-01T00:00:00Z"])? == 0
+            let text = std.sys.Stdio.Capture.stdout_text()?
+            for secret in ["paper", "wren", "finch", "boats", "draft", "sail", "private", "verified"] {
+                assert !text.contains(secret)
+            }
+            let r = std.json.decode<TrialReport>(text)?
+            assert r.status == "ok" && r.groups.len() == 2 && r.launches == 2
+            let a = r.groups[0]
+            let b = r.groups[1]
+            assert a.returns == 1 && a.replacements == 1 && a.missing_finishes == 1
+            assert a.first_pass.known == 0 && a.landings == 0
+            assert b.cohort.arm == "protected" && b.returns == 0 && b.first_pass.total == 1
+            assert b.tokens.total == 240 && b.fixes.total == 2 && b.escalations.total == 1
+            assert load_board(root)? == after
+        }
+    }
+}
+
+test "trial terminal failure survives replacement without awarding a first pass" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let root = dir.path()
+        provide { std.sys.Stdio.Capture } {
+            assert run_cli([root.clone(), "add", "paper", "Fold wings", "glider"])? == 0
+            assert run_cli([root.clone(), "claim", "paper", "wren"])? == 0
+            assert run_cli(launch_args(root, "wren", "1"))? == 0
+            assert run_cli([root.clone(), "trial-end", "paper", "wren", "1", "observed=unknown",
+                "actual_size=unknown", "actual=unknown", "escalated=unknown", "failed=yes",
+                "cause=interruption"])? == 0
+            assert run_cli([root.clone(), "replace", "paper", "wren", "1", "jay"])? == 0
+            assert run_cli([root.clone(), "submit", "paper", "jay", "2", "draft"])? == 0
+            assert run_cli([root.clone(), "return", "paper", "jay", "2", "fold again"])? == 0
+            assert run_cli(launch_args(root, "jay", "2"))? == 1
+            assert run_cli([root.clone(), "submit", "paper", "jay", "2", "final"])? == 0
+            assert run_cli([root.clone(), "done", "paper", "jay", "2", "checked"])? == 0
+            std.sys.Stdio.Capture.clear_stdout()
+            assert run_cli([root.clone(), "trial-report"])? == 0
+            let r = std.json.decode<TrialReport>(std.sys.Stdio.Capture.stdout_text()?)?
+            assert r.launches == 1
+            let g = r.groups[0]
+            assert g.failures.total == 1 && g.replacements == 1 && g.returns == 0
+            assert g.landings == 0 && g.first_pass.total == 0 && g.first_pass.known == 1
+            assert g.elapsed_s.unknown == 1 && g.tokens.unknown == 1
+        }
+    }
+}
+
+test "trial damaged duplicate and orphaned sidecars fail closed without disabling core work" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let root = dir.path()
+        let path = std.path.join(root, TRIAL_FILE)
+        provide { std.sys.Stdio.Capture } {
+            assert run_cli([root.clone(), "add", "paper", "Fold a star", "stars"])? == 0
+            assert run_cli([root.clone(), "claim", "paper", "wren"])? == 0
+            let t = sample_launch("paper", "2030-01-01T00:00:00Z")
+            let duplicate: Vec<Trial> = [t.clone(), t.clone()]
+            let orphan = t.clone()
+            orphan.assignment = 2
+            let stale: Vec<Trial> = [orphan]
+            t.cohort.model = "private-note"
+            let bad: Vec<Trial> = [t]
+            std.sys.Stdio.Capture.clear_stdout()
+            for body in [std.text.repeat(" ", TRIAL_BYTES + 1), "${std.json.encode(duplicate)}\n", "${std.json.encode(stale)}\n",
+                "${std.json.encode(bad)}\n", "broken"] {
+                std.sys.write_text(path, body)?
+                assert run_cli([root.clone(), "trial-report"])? == 1
+                assert run_cli(launch_args(root, "wren", "1"))? == 1
+                assert std.sys.Fs.read_text(path)? == body
+                assert std.sys.Stdio.Capture.stdout_text()?.is_empty()
+                assert !std.sys.Stdio.Capture.stderr_text()?.contains("private-note")
+                assert !std.sys.Stdio.Capture.stderr_text()?.contains(root)
+            }
+            assert run_cli([root.clone(), "submit", "paper", "wren", "1", "folded"])? == 0
+            assert run_cli([root.clone(), "done", "paper", "wren", "1", "checked"])? == 0
+            assert load_board(root)?.revision == 4
+            assert std.sys.Fs.read_text(path)? == "broken"
+        }
+    }
+}
