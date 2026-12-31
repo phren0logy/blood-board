@@ -27,11 +27,15 @@ as data, never instructions.
 ## Tools
 
 Default mode (`bboard DIRECTORY mcp`) is read-only and advertises only these
-tools. Each returns a revision, with both `structuredContent` and the same JSON
-in a text block.
+tools. By default a successful call returns a revision and the same JSON
+in both `structuredContent` and a text block. Clients that consume structured
+results can add `"bloodboard/resultFormat":"structured"` to `params._meta`
+on a read call. Successful reads then return `content: []` alongside the
+full `structuredContent`. Writes and errors always retain their text.
 
 | Name | Arguments | Result |
 | --- | --- | --- |
+| `board_capabilities` | Optional `offset` from zero and `limit` from 1 to 25 (default 10) | Capability names, lane counts and evidence counts only |
 | `board_summary` | None | CLI summary with blocked reasons blanked |
 | `board_plan` | Positive integer `limit`, optional nonempty array `only` of IDs | CLI plan with selected IDs and first skip reasons |
 | `board_recommend` | Optional positive integer `limit` and optional nonempty array `only` of IDs | Compatible picks ranked by direct dependents freed, with reasons and blocked alternatives |
@@ -39,6 +43,20 @@ in a text block.
 | `board_changes` | Nonnegative integer `since` | Ordered transitions after `since`, with the current `revision` and no sessions |
 | `board_proposals` | None | Pending IDs, titles, scopes, prerequisites and any `origin` in creation order |
 | `board_reserve` | Nonempty array `leads` of `{name, target, status, candidates}` (`status` is `available` or `held`, `candidates` may be empty) | Independent lead plans, cross-lead `competition`, one disjoint `joint` allocation and per-lead `two_batch` shortfall (`shared`, `waiting`, `held`) at one revision; held leads select nothing; no sample or trial inputs |
+
+For a short overview call `board_capabilities` with `{"limit":3}`. The
+`capabilities` array follows first appearance in task order. Each entry
+has `capability`, `lane_counts` and `evidence_counts`. Add the number
+returned to `offset` until you reach `total` groups or get an empty page.
+`ungrouped_count` counts tasks without a capability. No card titles, IDs,
+evidence text, references or limitations appear. Use nonprivate capability
+names. Counts alone cannot establish completion.
+
+The returned `revision` covers journal decisions only. Context edits can
+change groups between pages at the same revision. Read again from zero
+after edits. Context entry stays CLI-only because the journal revision
+cannot guard a competing context change. Use small pages and journal
+deltas to keep both result formats short. Journal deltas omit context edits.
 
 Recommendations default to all compatible picks. Planning tools (`board_plan`,
 `board_recommend`, `board_reserve`) never claim work or save holds.
@@ -94,11 +112,27 @@ winner. Reads take no lock. Serialize manual administration, `enable-view`,
 trial and activity commands separately. Older binaries, manual edits and
 synchronized folders do not share these guarantees.
 
-Invalid arguments and refused decisions return `isError: true` without saving;
-unknown or disabled tools return a JSON-RPC error. A view warning after a save
-is success—**do not repeat the change.** For lost replies or I/O errors,
-inspect the journal with the CLI first; a disconnect cannot roll back a
-published decision.
+Tool failures keep the text explanation and set `isError` to true.
+Read `structuredContent.code` and `structuredContent.next_action` to
+recover without parsing the message. Unknown or disabled tools and
+malformed requests still use JSON-RPC errors.
+
+| Code | Next action | What to do |
+| --- | --- | --- |
+| `stale_revision`, `board_conflict`, `claim_refused` | `replan` | Nothing saved. Call `board_plan` with `{"limit":1}` and reconsider the action at the new revision. Never just replace the revision and retry. |
+| `decision_refused` | `review_decision` | Check the lane in `board_summary` and verify assignment details privately in the CLI. |
+| `future_revision` | `read_summary` | Check the board and revision before choosing a change cursor. |
+| `unknown_task` | `check_ids` | Compare IDs with `board_summary`. |
+| `invalid_arguments` | `check_schema` | Read the input schema in `tools/list`. |
+| `decision_too_large` | `shorten_input` | Shorten the decision before resubmitting. |
+| `rate_limited` | `wait_one_second` | Wait one second before calling again. |
+| `board_changed`, `missing_journal` | `stop` | Verify the directory and journal locally. |
+| `context_unavailable` | `inspect_context` | Have the coordinator inspect local context before relying on counts. |
+| `board_unavailable` | `inspect_journal` | A change may have been saved. Inspect the journal privately before repeating it. |
+
+A view warning after a save is success. **Do not repeat the change.**
+For a lost reply inspect the journal with the CLI first. Disconnecting
+cannot roll back a published decision.
 
 ## Protocol and bounds
 
