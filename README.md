@@ -21,6 +21,7 @@ root=$(mktemp -d)
 ./bboard "$root" add C "Check both" samples --scope palette --after A --after B
 ./bboard "$root" ready
 ./bboard "$root" next --limit 2
+./bboard "$root" plan --limit 2
 ./bboard "$root" summary
 ./bboard "$root" claim A fox
 ./bboard "$root" claim B owl
@@ -68,6 +69,17 @@ namespace remains `board`. Existing folders need no migration.
   reserves its exact labels for the rest of this query. The result is
   maximal up to the limit. An older task can exclude several newer ones.
   No assignments are saved. Claim each task before launching work.
+* `plan --limit N` adds an advisory overlap check. JSON includes the
+  revision, selected IDs in creation order and skipped IDs with the first
+  reason encountered before filling N slots. Working, blocked, review and
+  proposed tasks all reserve labels for this calculation. A literal
+  `paint` conflicts with `paint/red`, while `paint/red`, `paint/redder`
+  and `paint/blue` can run together. Paths are never normalized. Use the
+  same `contract:ink` label for shared interfaces. Labels starting with
+  `contract:` match exactly, even with slashes. The query takes no lock
+  and saves nothing. Hold the coordinator's writer lock, rerun the plan
+  and recheck each selection before claiming. Claims still enforce only
+  exact labels and prerequisites.
 * `summary` returns the revision, counts (including total and done), and
   five disjoint groups. `ready`, `active` (working only) and `review` list IDs.
   `waiting` gives each ID and the first claim refusal. `blocked` gives each
@@ -179,6 +191,7 @@ the information. No agent loop or timer is needed.
 ./bboard "$root" observe fox A end
 ./bboard "$root" observe kiln A job-end
 ./bboard "$root" activity
+./bboard "$root" activity --since 2030-01-01T00:00:00Z
 ```
 
 Use one short alias per concurrent agent or job, with the same token
@@ -207,3 +220,13 @@ reserved alias @. Only the last uninterrupted submission before a closure
 contributes to submission_to_landing_seconds. This includes queue time.
 Claims imply no activity. Lost rows can distort totals, but have no
 effect on decisions. Activity reports omit aliases and card IDs.
+
+Compare reports with an inclusive `--since` UTC second (as shown above,
+1970 onward). Intervals already open at the cutoff contribute no time.
+A completion with earlier handoff transitions or no matching submission
+counts toward `closed_tasks` and `missing_landings` only. For the remaining
+`matched_landings`, `median_seconds` averages the middle pair for even
+samples and `p90_seconds` uses nearest rank. Both are null without samples.
+`returns` and `replacements` count observed events on those matched tasks.
+`first_pass` counts tasks with one observed submission and neither event.
+Missing log rows can hide earlier attempts. These are observed counts only.

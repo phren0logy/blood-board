@@ -21,6 +21,12 @@ priv struct Activity {
     pub closed_tasks: u64 = 0
     pub matched_landings: u64 = 0
     pub submission_to_landing_seconds: u64 = 0
+    pub median_seconds: Option<f64> = .None
+    pub p90_seconds: Option<u64> = .None
+    pub missing_landings: u64 = 0
+    pub first_pass: u64 = 0
+    pub returns: u64 = 0
+    pub replacements: u64 = 0
     pub skipped_rows: u64 = 0
 }
 
@@ -80,9 +86,53 @@ priv fn concurrency(mut report: Activity, mut starts: Vec<u64>, mut stops: Vec<u
 }
 
 priv fn summarize_activity(text: str) -> Activity {
+    summarize_window(text, 0)
+}
+
+priv struct Handoff {
+    submitted: Option<u64> = .None
+    submissions: u64 = 0
+    returns: u64 = 0
+    replacements: u64 = 0
+    partial: bool = false
+}
+
+priv fn transition_row(mut report: Activity, mut handoffs: Map<str, Handoff>, mut durations: Vec<u64>,
+    card: str, phase: str, at: u64) {
+    let h = handoffs.remove(card) ?? Handoff {}
+    if phase == "done" {
+        report.closed_tasks += 1
+        if !h.partial && h.submitted is .Some(start) {
+            durations.push(at - start)
+            report.matched_landings += 1
+            report.submission_to_landing_seconds += at - start
+            report.returns += h.returns
+            report.replacements += h.replacements
+            if h.submissions == 1 && h.returns == 0 && h.replacements == 0 {
+                report.first_pass += 1
+            }
+        } else {
+            report.missing_landings += 1
+        }
+        return
+    }
+    h.submitted = .None
+    if phase == "submit" {
+        h.submissions += 1
+        h.submitted = .Some(at)
+    } else if phase == "return" {
+        h.returns += 1
+    } else {
+        h.replacements += 1
+    }
+    handoffs.insert(card.clone(), h)
+}
+
+priv fn summarize_window(text: str, since: u64) -> Activity {
     let report = Activity { status: "empty" }
     let pending: Map<str, Observation> = Map.new()
-    let submissions: Map<str, u64> = Map.new()
+    let handoffs: Map<str, Handoff> = Map.new()
+    let durations: Vec<u64> = []
     let starts: Vec<u64> = []
     let stops: Vec<u64> = []
     let first: u64 = 0
@@ -114,6 +164,13 @@ priv fn summarize_activity(text: str) -> Activity {
             report.skipped_rows += 1
             continue
         }
+        if at < since {
+            // Remember only that this card's handoff crosses the cutoff.
+            if transition && phase != "done" {
+                handoffs.insert(row[2].clone(), Handoff { partial: true })
+            }
+            continue
+        }
         let utc = std.time.format_rfc3339(stamp)
         if report.status == "empty" {
             report.status = "observed"
@@ -124,15 +181,7 @@ priv fn summarize_activity(text: str) -> Activity {
         report.last_utc = utc.clone()
         report.elapsed_seconds = at - first
         if transition {
-            let submitted = submissions.remove(row[2])
-            if phase == "submit" { submissions.insert(row[2].clone(), at) }
-            if phase == "done" {
-                report.closed_tasks += 1
-                if submitted is .Some(start) {
-                    report.matched_landings += 1
-                    report.submission_to_landing_seconds += at - start
-                }
-            }
+            transition_row(mut report, mut handoffs, mut durations, row[2], phase, at)
             continue
         }
         let job = phase.starts_with("job-")
@@ -156,18 +205,30 @@ priv fn summarize_activity(text: str) -> Activity {
         if base != "end" { pending.insert(key.clone(), Observation { at, phase: base.clone() }) }
     }
     report.open_intervals = pending.len()
+    let n = durations.len()
+    if n > 0 {
+        durations.sort()
+        let middle = [durations[(n - 1) / 2].to_f64(), durations[n / 2].to_f64()]
+        report.median_seconds = .Some(std.perf.stats.median_sorted(middle))
+        // Nearest rank, without interpolation between observed seconds.
+        report.p90_seconds = .Some(durations[n - 1 - n / 10])
+    }
     concurrency(mut report, mut starts, mut stops)
     report
 }
 
 priv fn read_activity(root: str) -> Activity needs { std.sys.Fs } {
+    read_window(root, 0)
+}
+
+priv fn read_window(root: str, since: u64) -> Activity needs { std.sys.Fs } {
     let path = std.path.join(root, ACTIVITY_FILE)
     let bytes = std.sys.Fs.read_regular_bounded_nofollow(path, ACTIVITY_LIMIT) catch {
         std.sys.IoError { kind: .NotFound, .. } => return Activity { status: "disabled" }
         std.sys.IoError { .. } => return Activity { status: "unavailable" }
     }
     let .Ok(text) = try bytes.to_str() else { return Activity { status: "unavailable" } }
-    summarize_activity(text)
+    summarize_window(text, since)
 }
 
 priv fn enable_activity(root: str) needs { std.sys.Fs } fails { std.sys.IoError } {
@@ -230,8 +291,10 @@ priv fn activity_html(r: Activity) -> str {
     out.push(phase_summary("Agents", r.agent_seconds))
     out.push(phase_summary("Waiting", r.wait_seconds))
     out.push(phase_summary("Jobs", r.job_seconds))
-    if r.matched_landings > 0 {
-        out.push("<br>Submission to landing · ${r.submission_to_landing_seconds}s across ${r.matched_landings} tasks")
+    out.push("<br>Submission to landing · ${r.matched_landings} matched · ${r.missing_landings} missing")
+    if r.median_seconds is .Some(median) && r.p90_seconds is .Some(p90) {
+        out.push(" · total ${r.submission_to_landing_seconds}s · median ${median}s · p90 ${p90}s")
+        out.push(" · ${r.first_pass} first pass · ${r.returns} returns · ${r.replacements} replacements")
     }
     out.push("</p>")
     out

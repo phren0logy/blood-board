@@ -5,6 +5,7 @@ Usage: bboard DIRECTORY ACTION [ARGUMENTS]
 
   ready                     JSON tasks available to claim
   next --limit N            Up to N disjoint ready tasks, oldest first (N > 0)
+  plan --limit N            Advisory JSON batch with slash overlap checks
   summary                   JSON counts, task IDs and reasons by status
   history [--search TERM] [--page N]
                             Completed tasks newest first, 25 per page
@@ -16,7 +17,7 @@ Usage: bboard DIRECTORY ACTION [ARGUMENTS]
   enable-view               Create or refresh bboard.html and update it on saves
   enable-activity           Start optional local activity capture
   observe ALIAS ID PHASE    Append an observation without changing the board
-  activity                  JSON activity totals and observation window
+  activity [--since UTC]    JSON totals from an inclusive UTC second
 
   add ID TITLE SCOPE [--scope LABEL]... [--after ID]...
   claim ID SESSION
@@ -126,6 +127,16 @@ priv fn run_cli(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys
         if args.len() == 2 && args[1] == "activity" {
             return output(std.json.encode(read_activity(args[0])))?
         }
+        if args.len() == 4 && args[1] == "activity" && args[2] == "--since" {
+            let usage = "Use activity --since YYYY-MM-DDTHH:MM:SSZ."
+            let .Ok(stamp) = try std.time.parse_rfc3339(args[3]) else {
+                return reject("Invalid UTC time", usage)
+            }
+            if stamp.ns < 0 || args[3].len() != 20 || std.time.format_rfc3339(stamp) != args[3] {
+                return reject("Invalid UTC time", usage)
+            }
+            return output(std.json.encode(read_window(args[0], (stamp.ns / 1000000000).to_u64())))?
+        }
         if args.len() == 2 && args[1] == "enable-activity" {
             enable_activity(args[0])?
             return output("{\"activity\":\"enabled\"}")?
@@ -140,14 +151,16 @@ priv fn run_cli(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys
             return output("{\"observed\":true}")?
         }
     }
-    if args.len() >= 2 && args[1] == "next" {
-        let usage = "Run bboard DIRECTORY next --limit N with a positive decimal integer."
+    if args.len() >= 2 && (args[1] == "next" || args[1] == "plan") {
+        let usage = "Run bboard DIRECTORY ${args[1]} --limit N with a positive decimal integer."
         if args.len() != 4 || args[0].is_empty() || args[2] != "--limit" || args[3].starts_with("+") {
-            return reject("Invalid next arguments", usage)
+            return reject("Invalid ${args[1]} arguments", usage)
         }
         let limit = std.num.parse_u64(args[3]) ?? 0
         if limit == 0 { return reject("Invalid limit", usage) }
-        return output(std.json.encode(next_tasks(load_board(args[0])?, limit)))?
+        let board = load_board(args[0])?
+        if args[1] == "plan" { return output(std.json.encode(plan_batch(board, limit)))? }
+        return output(std.json.encode(next_tasks(board, limit)))?
     }
     let completed: Vec<u64> = []
     if args.len() >= 2 && args[1] == "history" {
@@ -391,6 +404,32 @@ test "coordinator reads select disjoint labels and recover current ownership on 
             let landed = load_board(root)?
             assert next_tasks(landed, 5) == [landed.tasks[3].clone()]
             assert coordinator_summary(landed).ready == ["c"]
+        }
+    }
+}
+
+test "advisory plan reads a missing folder without creating it" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let root = dir.join("unused")?
+        provide { std.sys.Stdio.Capture } {
+            assert run_cli([root.clone(), "plan", "--limit", "0"])? == 1
+            assert run_cli([root.clone(), "plan", "--limit", "1"])? == 0
+            assert !std.sys.Fs.exists(root)?
+        }
+    }
+}
+
+test "activity window validates UTC without enabling capture" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let root = dir.join("unused")?
+        provide { std.sys.Stdio.Capture } {
+            assert run_cli([root.clone(), "activity", "--since", "bad"])? == 1
+            assert run_cli([root.clone(), "activity", "--since", "2030-01-01T00:00:00Z"])? == 0
+            assert !std.sys.Fs.exists(root)?
         }
     }
 }

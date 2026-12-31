@@ -192,3 +192,40 @@ test "plans wait for every landing in claims and snapshots" {
     b = accepted(b, claim)
     assert b.tasks[2].lane == "working"
 }
+
+test "advisory batch checks reservations and proposals without changing exact claims" {
+    let b = Board { revision: 0, tasks: [] }
+    b = accepted(b, add_task("a", "paint/red"))
+    b = accepted(b, add_task("b", "paint"))
+    b = accepted(b, add_task("c", "paint/redder"))
+    b = accepted(b, add_task("d", "paint/blue"))
+    b = accepted(b, add_task("e", "paint/blue/tin"))
+    b = accepted(b, add_task("f", "paint/red/tin"))
+    b = accepted(b, add_task("g", "contract:ink"))
+    b = accepted(b, add_task("h", "contract:ink/type"))
+    b = accepted(b, parse_command(["dir", "add", "i", "Ink", "pen", "--scope", "contract:ink"]) ?? add_task("i", "pen"))
+    b = accepted(b, parse_command(["dir", "add", "j", "Ink", "cup", "--after", "a"]) ?? add_task("j", "cup"))
+    let initial = plan_batch(b, 2)
+    assert initial.selected == ["a", "c"]
+    assert initial.skipped[0].reason.contains("proposed task a")
+    b = accepted(b, request("claim", "a", "fox", 0, ""))
+    for lane in ["working", "blocked", "review"] {
+        if lane == "blocked" { b = accepted(b, request("block", "a", "fox", 1, "hold")) }
+        if lane == "review" {
+            b = accepted(b, request("resume", "a", "fox", 1, ""))
+            b = accepted(b, request("submit", "a", "fox", 1, "draft"))
+        }
+        let batch = plan_batch(b, 20)
+        assert batch.selected == ["c", "d", "g", "h"]
+        assert batch.skipped.len() == 5
+        assert batch.skipped[0].reason.contains("$lane task a")
+        assert batch.skipped[1].reason.contains("proposed task d")
+        assert batch.skipped[2].reason.contains("$lane task a")
+        assert batch.skipped[3].reason.contains("proposed task g")
+        assert batch.skipped[4].reason == "waiting for prerequisite a"
+        assert !std.json.encode(batch).contains("fox")
+        assert next_tasks(b, 1)[0].id == "b"
+    }
+    b = accepted(b, request("done", "a", "fox", 1, "sealed"))
+    assert plan_batch(b, 20).selected == ["b", "g", "h", "j"]
+}

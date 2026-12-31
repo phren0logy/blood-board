@@ -73,3 +73,61 @@ pub fn coordinator_summary(board: Board) -> Summary {
         active: active, blocked: blocked, review: review
     }
 }
+
+@derive(std.Json)
+priv struct Batch {
+    pub revision: u64
+    pub selected: Vec<str> = []
+    pub skipped: Vec<Attention> = []
+}
+
+priv fn planning_labels(task: Task) -> Vec<str> {
+    if task.scopes.is_empty() { return [task.scope.clone()] }
+    task.scopes.clone()
+}
+
+priv fn planning_conflict(task: Task, other: Task, source: str) -> str {
+    let held = planning_labels(other)
+    for a in planning_labels(task) {
+        for b in held {
+            if a == b || (!a.starts_with("contract:") && !b.starts_with("contract:") &&
+                (a.starts_with("$b/") || b.starts_with("$a/"))) {
+                return "scope $a overlaps $b on $source task ${other.id}"
+            }
+        }
+    }
+    ""
+}
+
+priv fn planning_reason(board: Board, task: Task, selected: Vec<u64>) -> str {
+    let reason = wait_reason(board, task)
+    if !reason.is_empty() { return reason }
+    for other in board.tasks {
+        if !holds_scope(other) { continue }
+        let conflict = planning_conflict(task, other, other.lane)
+        if !conflict.is_empty() { return conflict }
+    }
+    for index in selected {
+        let conflict = planning_conflict(task, board.tasks[index], "proposed")
+        if !conflict.is_empty() { return conflict }
+    }
+    ""
+}
+
+priv fn plan_batch(board: Board, limit: u64) -> Batch {
+    let batch = Batch { revision: board.revision }
+    let selected: Vec<u64> = []
+    for i in 0..board.tasks.len() {
+        if selected.len() == limit { break }
+        let task = board.tasks[i].clone()
+        if task.lane != "ready" { continue }
+        let reason = planning_reason(board, task, selected)
+        if reason.is_empty() {
+            selected.push(i)
+            batch.selected.push(task.id.clone())
+        } else {
+            batch.skipped.push(Attention { id: task.id.clone(), reason })
+        }
+    }
+    batch
+}
