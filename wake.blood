@@ -153,3 +153,232 @@ priv fn wake_cli(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails
     }
     output(std.json.encode(report))?
 }
+
+priv const ACK_LIMIT: u64 = 1048576
+
+@derive(Eq, std.Json)
+priv struct WakeAckState {
+    pub scope: Vec<str> = []
+    pub acked: Vec<str> = []
+}
+
+@derive(Eq, std.Json)
+pub struct WatchReport {
+    pub status: str
+    pub revision: u64
+    pub wakes: Vec<WakeSignal> = []
+    pub advisory_only: Vec<str> = []
+    pub acked_count: u64 = 0
+    pub polls: u64 = 1
+    pub replays: u64 = 1
+    pub note: str = "Opt-in local watch over the existing journal. Grants no claim, never executes board text, and never triggers reassignment."
+}
+
+@derive(Eq, std.Json)
+pub struct WakeAckResult {
+    pub status: str
+    pub key: str
+    pub acked_count: u64
+}
+
+priv fn sorted_scope(only: Vec<str>) -> Vec<str> {
+    let copy = only.clone()
+    copy.sort()
+    copy
+}
+
+priv fn valid_wake_key(key: str) -> bool {
+    if key.is_empty() || key.len() > 128 || key.contains("\n") || key.contains("\r") { return false }
+    if !key.starts_with("review:") && !key.starts_with("claim:") { return false }
+    for i in 0..key.len() {
+        let b = key.byte(i)
+        if !std.text.is_ascii_alnum(b) && b != 45 && b != 46 && b != 58 && b != 95 { return false }
+    }
+    true
+}
+
+priv fn read_ack_state(path: str) -> WakeAckState needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow(path, ACK_LIMIT) catch {
+        std.sys.IoError { kind: .NotFound, .. } => return WakeAckState {}
+        e => fail e
+    }
+    let text = bytes.to_str()?
+    std.json.decode<WakeAckState>(text) catch {
+        std.json.Bad { .. } => fail std.Malformed { at: 0 }
+    }
+}
+
+priv fn write_ack_state(path: str, state: WakeAckState) needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let text = "${std.json.encode(state)}\n"
+    if text.len() > ACK_LIMIT { fail std.Malformed { at: ACK_LIMIT } }
+    if (try std.path.parent(path)) is .Ok(parent) {
+        if !parent.is_empty() { std.sys.Fs.make_dir_all(parent)? }
+    }
+    let file = std.sys.AtomicFile.create(path, 0o600)?
+    file.write_all(text) catch {
+        e => {
+            std.sys.AtomicFile.abort(move file)
+            fail e
+        }
+    }
+    std.sys.AtomicFile.commit_durable(move file, .Stable)?
+}
+
+priv fn decision_count(root: str) -> u64 needs { std.sys.Fs } fails { std.sys.IoError } {
+    let listing = std.sys.Fs.list_lossless(root) catch {
+        std.sys.IoError { kind: .NotFound, .. } => return 0
+        e => fail e
+    }
+    let count: u64 = 0
+    for entry in listing.entries {
+        if entry.name.starts_with("decision-") { count += 1 }
+    }
+    count
+}
+
+priv fn pending_wakes(report: WakeReport, acked: Vec<str>) -> Vec<WakeSignal> {
+    let pending: Vec<WakeSignal> = []
+    for sig in report.wakes {
+        if !acked.contains(sig.dedupe_key) { pending.push(sig.clone()) }
+    }
+    pending
+}
+
+priv fn watch_cli(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { std.sys.IoError, std.Malformed } {
+    let usage = "Use watch --state PATH --only ID [--only ID]... [--interval-ms 50..60000] [--max-polls N | --once]."
+    let state_path = ""
+    let only: Vec<str> = []
+    let interval_ms: u64 = 500
+    let has_interval = false
+    let max_polls: u64 = 0
+    let has_max = false
+    let i: u64 = 2
+    while i < args.len() {
+        let flag = args[i]
+        if flag == "--once" && !has_max {
+            max_polls = 1
+            has_max = true
+            i += 1
+            continue
+        }
+        if i + 1 >= args.len() { return reject("Invalid watch arguments", usage) }
+        let val = args[i + 1]
+        if flag == "--state" && state_path.is_empty() {
+            if val.trim_view().is_empty() { return reject("Invalid watch state path", usage) }
+            state_path = val.clone()
+        } else if flag == "--only" {
+            if !valid_token(val) { return reject("Invalid task ID in --only", usage) }
+            if !only.contains(val) { only.push(val.clone()) }
+        } else if flag == "--interval-ms" && !has_interval {
+            if val.starts_with("+") { return reject("Invalid watch interval", usage) }
+            let parsed: Option<u64> = try std.num.parse_u64(val)
+            let .Some(ms) = parsed else { return reject("Invalid watch interval", usage) }
+            if ms < 50 || ms > 60000 { return reject("Invalid watch interval", usage) }
+            interval_ms = ms
+            has_interval = true
+        } else if flag == "--max-polls" && !has_max {
+            if val.starts_with("+") { return reject("Invalid watch poll limit", usage) }
+            let parsed: Option<u64> = try std.num.parse_u64(val)
+            let .Some(n) = parsed else { return reject("Invalid watch poll limit", usage) }
+            if n == 0 { return reject("Invalid watch poll limit", usage) }
+            max_polls = n
+            has_max = true
+        } else {
+            return reject("Invalid watch arguments", usage)
+        }
+        i += 2
+    }
+    if state_path.is_empty() || only.is_empty() {
+        return reject("Watch requires explicit --state and at least one --only ID", usage)
+    }
+    let scope = sorted_scope(only)
+    let ack_state = read_ack_state(state_path)?
+    if !ack_state.scope.is_empty() && ack_state.scope != scope {
+        return reject(
+            "Watch scope does not match state file",
+            "Pass the exact same --only IDs as the state file or use a separate --state file."
+        )
+    }
+    let root = args[0]
+    let b = load_board(root)?
+    for id in only {
+        if task_index(b, id) == b.tasks.len() {
+            return reject("Unknown task ID in --only", "Check task IDs with summary or json.")
+        }
+    }
+    let polls: u64 = 0
+    let replays: u64 = 0
+    let last_decisions: u64 = std.u64.MAX
+    let last_rev: u64 = 0
+    let last_advisory: Vec<str> = []
+    loop {
+        polls += 1
+        let current_decisions = decision_count(root)?
+        if replays == 0 || current_decisions != last_decisions {
+            replays += 1
+            last_decisions = current_decisions
+            let .Some(report) = load_wake(root, 0, only)? else {
+                return reject("Board unavailable for watch", "Inspect the board journal before retrying.")
+            }
+            last_rev = report.revision
+            last_advisory = report.advisory_only.clone()
+            let pending = pending_wakes(report, ack_state.acked)
+            if !pending.is_empty() {
+                return output(std.json.encode(WatchReport {
+                    status: "wake", revision: report.revision, wakes: pending,
+                    advisory_only: report.advisory_only, acked_count: ack_state.acked.len(),
+                    polls, replays
+                }))?
+            }
+        }
+        if has_max && polls >= max_polls {
+            return output(std.json.encode(WatchReport {
+                status: "quiet", revision: last_rev, wakes: [],
+                advisory_only: last_advisory, acked_count: ack_state.acked.len(),
+                polls, replays
+            }))?
+        }
+        std.sys.Clock.sleep(std.time.Duration { ns: (interval_ms * 1000000).to_i64() })
+    }
+}
+
+priv fn wake_ack_cli(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    let usage = "Use wake-ack --state PATH --key DEDUPE_KEY --only ID [--only ID]... to durably acknowledge one wake."
+    let state_path = ""
+    let key = ""
+    let only: Vec<str> = []
+    let i: u64 = 2
+    while i < args.len() {
+        if i + 1 >= args.len() { return reject("Invalid wake-ack arguments", usage) }
+        let flag = args[i]
+        let val = args[i + 1]
+        if flag == "--state" && state_path.is_empty() {
+            if val.trim_view().is_empty() { return reject("Invalid wake-ack state path", usage) }
+            state_path = val.clone()
+        } else if flag == "--key" && key.is_empty() {
+            if !valid_wake_key(val) { return reject("Invalid wake dedupe key", usage) }
+            key = val.clone()
+        } else if flag == "--only" {
+            if !valid_token(val) { return reject("Invalid task ID in --only", usage) }
+            if !only.contains(val) { only.push(val.clone()) }
+        } else {
+            return reject("Invalid wake-ack arguments", usage)
+        }
+        i += 2
+    }
+    if state_path.is_empty() || key.is_empty() || only.is_empty() {
+        return reject("wake-ack requires --state, --key, and at least one --only ID", usage)
+    }
+    let scope = sorted_scope(only)
+    let state = read_ack_state(state_path)?
+    if !state.scope.is_empty() && state.scope != scope {
+        return reject(
+            "wake-ack scope does not match state file",
+            "Pass the exact same --only IDs as the state file or use a separate --state file."
+        )
+    }
+    if state.scope.is_empty() { state.scope = scope }
+    if !state.acked.contains(key) { state.acked.push(key.clone()) }
+    write_ack_state(state_path, state)?
+    output(std.json.encode(WakeAckResult { status: "acked", key, acked_count: state.acked.len() }))?
+}

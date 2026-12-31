@@ -110,3 +110,61 @@ test "wake never triggers reassignment for blocked claims, shared sessions, old 
         }
     }
 }
+
+test "watch retains pending wakes across interruption, preserves simultaneous work on single ack, and skips unchanged replays" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let root = dir.join("harbor")?
+        let state = dir.join("launcher-ack.json")?
+        provide { std.sys.Stdio.Capture } {
+            assert run_cli([root.clone(), "add", "hull", "Build hull", "hull"])? == 0
+            assert run_cli([root.clone(), "add", "sail", "Trim sail", "sail"])? == 0
+            assert run_cli([root.clone(), "add", "extra", "Out of scope", "extra"])? == 0
+            assert run_cli([root.clone(), "claim", "hull", "fox"])? == 0
+            assert run_cli([root.clone(), "submit", "hull", "fox", "1", "patch-hull"])? == 0
+            // Now TWO simultaneous wakes exist in scope [hull, sail]:
+            // 1. review:hull:a1:r5 (unhandled submission)
+            // 2. claim:sail:a0 (eligible claim)
+
+            // First consumer run sees both wakes, then simulates interruption before ack.
+            std.sys.Stdio.Capture.clear_stdout()
+            assert run_cli([root.clone(), "watch", "--state", state.clone(), "--only", "hull", "--only", "sail", "--once"])? == 0
+            let first = std.json.decode<WatchReport>(std.sys.Stdio.Capture.stdout_text()?)?
+            assert first.status == "wake" && first.wakes.len() == 2 && first.replays == 1
+            assert first.wakes[0].dedupe_key == "review:hull:a1:r5"
+            assert first.wakes[1].dedupe_key == "claim:sail:a0"
+
+            // Restart without ack: both pending wakes are retained!
+            std.sys.Stdio.Capture.clear_stdout()
+            assert run_cli([root.clone(), "watch", "--state", state.clone(), "--only", "hull", "--only", "sail", "--once"])? == 0
+            let restarted = std.json.decode<WatchReport>(std.sys.Stdio.Capture.stdout_text()?)?
+            assert restarted.status == "wake" && restarted.wakes.len() == 2
+
+            // Durably acknowledge ONLY review:hull:a1:r5 -> claim:sail:a0 must be preserved!
+            std.sys.Stdio.Capture.clear_stdout()
+            assert run_cli([root.clone(), "wake-ack", "--state", state.clone(), "--key", "review:hull:a1:r5", "--only", "hull", "--only", "sail"])? == 0
+            let ack1 = std.json.decode<WakeAckResult>(std.sys.Stdio.Capture.stdout_text()?)?
+            assert ack1.status == "acked" && ack1.acked_count == 1
+
+            std.sys.Stdio.Capture.clear_stdout()
+            assert run_cli([root.clone(), "watch", "--state", state.clone(), "--only", "hull", "--only", "sail", "--once"])? == 0
+            let remaining = std.json.decode<WatchReport>(std.sys.Stdio.Capture.stdout_text()?)?
+            assert remaining.status == "wake" && remaining.wakes.len() == 1
+            assert remaining.wakes[0].dedupe_key == "claim:sail:a0"
+
+            // Silently broadening scope is refused!
+            assert run_cli([root.clone(), "watch", "--state", state.clone(), "--only", "hull", "--only", "sail", "--only", "extra", "--once"])? == 1
+
+            // Ack the second wake -> watch is quiet and avoids reprocessing unchanged board across polls!
+            assert run_cli([root.clone(), "wake-ack", "--state", state.clone(), "--key", "claim:sail:a0", "--only", "hull", "--only", "sail"])? == 0
+            provide { std.sys.Clock.Fixed } {
+                std.sys.Stdio.Capture.clear_stdout()
+                assert run_cli([root.clone(), "watch", "--state", state.clone(), "--only", "hull", "--only", "sail", "--interval-ms", "50", "--max-polls", "4"])? == 0
+                let quiet = std.json.decode<WatchReport>(std.sys.Stdio.Capture.stdout_text()?)?
+                assert quiet.status == "quiet" && quiet.wakes.is_empty()
+                assert quiet.polls == 4 && quiet.replays == 1 && quiet.acked_count == 2
+            }
+        }
+    }
+}

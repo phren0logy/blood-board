@@ -29,6 +29,10 @@ Quick workflow (prefer bounded plan/recommend and changes --since N for routine 
   changes --since REVISION  Ordered journal delta after REVISION with current revision cursor
   wake --since REVISION [--only ID]...
                             Dry-run wake check for newly eligible claims or unhandled submissions since REVISION
+  watch --state PATH --only ID... [--interval-ms N] [--max-polls N | --once]
+                            Opt-in local watch over existing journal with durable ack state (no busy loop)
+  wake-ack --state PATH --key DEDUPE_KEY --only ID...
+                            Durably acknowledge one wake key without discarding simultaneous pending wakes
   proposals                 JSON revision and pending tasks in creation order
   capabilities [--capability NAME]
                             Group cards by optional capability with evidence levels and limitations
@@ -201,6 +205,8 @@ priv fn run_cli(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys
         if args[1] == "mcp" { return mcp_cli(args) }
         if args[1] == "reserve" { return reserve_cli(args)? }
         if args[1] == "wake" { return wake_cli(args)? }
+        if args[1] == "watch" { return watch_cli(args)? }
+        if args[1] == "wake-ack" { return wake_ack_cli(args)? }
         if args[1] == "capabilities" || args[1] == "context" { return capabilities_cli(args)? }
         if args[1] == "health" && args.len() > 2 {
             let usage = "Use health [--writers N] [--as-of YYYY-MM-DDTHH:MM:SSZ --stale-after SECONDS]."
