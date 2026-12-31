@@ -1,0 +1,108 @@
+namespace board;
+
+priv fn request(action: str, id: str, session: str, assignment: u64, value: str) -> Command {
+    Command { action: action.clone(), id: id.clone(), session: session.clone(), assignment, value: value.clone(), scope: "" }
+}
+
+priv fn add_task(id: str, scope: str) -> Command {
+    Command { scope: scope.clone(), ..request("add", id, "", 0, "Draw a map") }
+}
+
+priv fn accepted(before: Board, c: Command) -> Board needs { std.test.Asserts } {
+    match decide(before, c) {
+        .Applied(after) => {
+            assert after.revision == before.revision + 1
+            after
+        },
+        .Refused(reason) => {
+            assert reason == "expected acceptance"
+            before.clone()
+        },
+    }
+}
+
+priv fn refused(before: Board, c: Command) -> bool {
+    if decide(before, c) is .Refused(reason) { return !reason.is_empty() }
+    false
+}
+
+test "parallel claims hold exact scopes through block and review" {
+    let b = Board { revision: 0, tasks: [] }
+    b = accepted(b, add_task("a", "map"))
+    b = accepted(b, add_task("b", "map/icons"))
+    b = accepted(b, add_task("c", "map"))
+    let first = request("claim", "a", "fox", 0, "")
+    let conflict = request("claim", "c", "owl", 0, "")
+    b = accepted(b, first)
+    assert refused(b, first)
+    assert refused(b, conflict)
+    b = accepted(b, request("claim", "b", "bee", 0, ""))
+    let parallel = b.tasks[1].clone()
+    b = accepted(b, request("block", "a", "fox", 1, "missing key"))
+    assert b.tasks[0].note == "missing key"
+    assert refused(b, conflict)
+    assert refused(b, request("submit", "a", "fox", 1, "patch"))
+    b = accepted(b, request("resume", "a", "fox", 1, ""))
+    assert b.tasks[0].note == ""
+    b = accepted(b, request("submit", "a", "fox", 1, "draft"))
+    assert refused(b, conflict)
+    b = accepted(b, request("return", "a", "fox", 1, "fix key"))
+    assert b.tasks[0].submission == ""
+    assert b.tasks[0].note == "fix key"
+    assert refused(b, request("done", "a", "fox", 1, "landed"))
+    b = accepted(b, request("submit", "a", "fox", 1, "final"))
+    b = accepted(b, request("done", "a", "fox", 1, "landed"))
+    assert b.tasks[0].lane == "done"
+    assert b.tasks[0].submission == "final"
+    assert b.tasks[0].landing == "landed"
+    assert refused(b, request("replace", "a", "fox", 1, "owl"))
+    b = accepted(b, conflict)
+    assert b.tasks[1] == parallel
+    assert b.tasks[2].session == "owl"
+}
+
+test "reused session cannot use stale assignment" {
+    let b = accepted(Board { revision: 0, tasks: [] }, add_task("a", "map"))
+    b = accepted(b, request("claim", "a", "fox", 0, ""))
+    b = accepted(b, request("block", "a", "fox", 1, "waiting"))
+    assert refused(b, request("replace", "a", "fox", 1, "fox"))
+    b = accepted(b, request("replace", "a", "fox", 1, "owl"))
+    assert b.tasks[0].note == ""
+    assert refused(b, request("submit", "a", "fox", 2, "obsolete"))
+    b = accepted(b, request("submit", "a", "owl", 2, "draft"))
+    b = accepted(b, request("replace", "a", "owl", 2, "fox"))
+    assert b.tasks[0].submission == ""
+    assert b.tasks[0].assignment == 3
+    assert refused(b, request("submit", "a", "fox", 1, "obsolete"))
+    b = accepted(b, request("submit", "a", "fox", 3, "new"))
+    assert refused(b, request("done", "a", "fox", 1, "obsolete"))
+    assert refused(b, request("done", "a", "owl", 3, "obsolete"))
+}
+
+test "replay checks tokens fields and evidence" {
+    let empty = Board { revision: 0, tasks: [] }
+    for bad in ["", "two words", "é", "x/y", "01234567890123456789012345678901234567890123456789012345678901234"] {
+        assert refused(empty, add_task(bad, "map"))
+    }
+    let add = add_task("map-1", "north bank")
+    assert refused(empty, Command { value: "  ", ..add.clone() })
+    assert refused(empty, Command { scope: "", ..add.clone() })
+    assert refused(empty, Command { assignment: 1, ..add.clone() })
+    let b = accepted(empty, add)
+    assert empty.tasks.is_empty()
+    assert refused(b, add)
+    assert refused(b, request("claim", "map-1", "bad session", 0, ""))
+    let claim = request("claim", "map-1", "fox.1", 0, "")
+    assert refused(b, Command { scope: "extra", ..claim.clone() })
+    let decoded = std.json.decode<Command>(std.json.encode(claim))?
+    assert decoded == claim
+    let working = accepted(b, claim)
+    assert accepted(b, decoded) == working
+    assert std.json.decode<Board>(std.json.encode(working))? == working
+    assert refused(working, request("resume", "map-1", "fox.1", 1, ""))
+    assert refused(working, request("submit", "map-1", "fox.1", 1, " "))
+    assert refused(working, request("unknown", "map-1", "fox.1", 1, ""))
+    let review = accepted(working, request("submit", "map-1", "fox.1", 1, "patch"))
+    assert refused(review, request("done", "map-1", "fox.1", 1, ""))
+    assert refused(review, request("return", "map-1", "fox.1", 1, ""))
+}
