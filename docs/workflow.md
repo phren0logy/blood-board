@@ -128,7 +128,7 @@ overlapping paths or shared interfaces a common label, even across checkouts.
   check for an external launcher without waking a planner. It compares the
   board at `REVISION` against the current board and emits `status: "wake"` with
   role-targeted signals (`reviewer` for `unhandled_submission`, `worker` for
-  `newly_eligible_claim`), stable `dedupe_key` (`review:ID:aN` or
+  `newly_eligible_claim`), stable `dedupe_key` (`review:ID:aN:rSUBMIT_REV` or
   `claim:ID:aN`), and `revision_guard`. Repeating with `next_cursor` returns
   `status: "quiet"` when state is unchanged; passing `--since 0` on restart
   catches any open submission in `review`. Blocked claims, shared sessions, old

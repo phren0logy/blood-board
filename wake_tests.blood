@@ -23,7 +23,7 @@ test "wake detects missed completion and unhandled review, stays quiet after ack
             let rev_wake = std.json.decode<WakeReport>(std.sys.Stdio.Capture.stdout_text()?)?
             assert rev_wake.status == "wake" && rev_wake.next_cursor == 5 && rev_wake.wakes.len() == 1
             assert rev_wake.wakes[0].id == "hull" && rev_wake.wakes[0].role == "reviewer"
-            assert rev_wake.wakes[0].reason == "unhandled_submission" && rev_wake.wakes[0].dedupe_key == "review:hull:a1"
+            assert rev_wake.wakes[0].reason == "unhandled_submission" && rev_wake.wakes[0].dedupe_key == "review:hull:a1:r5"
             assert rev_wake.wakes[0].revision_guard == 5
 
             // Repeating with acknowledged cursor 5 is quiet while unchanged.
@@ -32,30 +32,55 @@ test "wake detects missed completion and unhandled review, stays quiet after ack
             let quiet_rev = std.json.decode<WakeReport>(std.sys.Stdio.Capture.stdout_text()?)?
             assert quiet_rev.status == "quiet" && quiet_rev.wakes.is_empty()
 
-            // Cold restart (--since 0) still catches the unhandled submission in review.
+            // Cold restart (--since 0) still catches the unhandled submission in review with the same stable key.
             std.sys.Stdio.Capture.clear_stdout()
             assert run_cli([root.clone(), "wake", "--since", "0", "--only", "hull", "--only", "paint"])? == 0
             let restart = std.json.decode<WakeReport>(std.sys.Stdio.Capture.stdout_text()?)?
             assert restart.status == "wake" && restart.wakes.len() == 1
-            assert restart.wakes[0].dedupe_key == "review:hull:a1"
+            assert restart.wakes[0].dedupe_key == "review:hull:a1:r5"
 
-            // Missed completion: hull lands done (rev 6), making paint newly eligible.
-            // Launcher still checks from cursor 4 (missed both rev 5 and rev 6).
+            // Return (rev 6) + resubmit with identical ref (rev 7) keeps assignment 1;
+            // checking from cursor 5 must wake reviewer with a new stable dedupe_key.
+            assert run_cli([root.clone(), "return", "hull", "fox", "1", "fix seam"])? == 0
+            assert run_cli([root.clone(), "submit", "hull", "fox", "1", "patch-hull"])? == 0
+            std.sys.Stdio.Capture.clear_stdout()
+            assert run_cli([root.clone(), "wake", "--since", "5", "--only", "hull", "--only", "paint"])? == 0
+            let resub = std.json.decode<WakeReport>(std.sys.Stdio.Capture.stdout_text()?)?
+            assert resub.status == "wake" && resub.revision == 7 && resub.next_cursor == 7
+            assert resub.wakes.len() == 1 && resub.wakes[0].dedupe_key == "review:hull:a1:r7"
+            assert resub.wakes[0].revision_guard == 7
+
+            // Quiet after ack at cursor 7, and key stays review:hull:a1:r7 across unrelated change (rev 8) and cold restart.
+            std.sys.Stdio.Capture.clear_stdout()
+            assert run_cli([root.clone(), "wake", "--since", "7", "--only", "hull", "--only", "paint"])? == 0
+            assert std.json.decode<WakeReport>(std.sys.Stdio.Capture.stdout_text()?)?.status == "quiet"
+            assert run_cli([root.clone(), "add", "extra", "Extra", "extra"])? == 0
+            std.sys.Stdio.Capture.clear_stdout()
+            assert run_cli([root.clone(), "wake", "--since", "7", "--only", "hull", "--only", "paint"])? == 0
+            assert std.json.decode<WakeReport>(std.sys.Stdio.Capture.stdout_text()?)?.status == "quiet"
+            std.sys.Stdio.Capture.clear_stdout()
+            assert run_cli([root.clone(), "wake", "--since", "0", "--only", "hull", "--only", "paint"])? == 0
+            let cold = std.json.decode<WakeReport>(std.sys.Stdio.Capture.stdout_text()?)?
+            assert cold.status == "wake" && cold.wakes.len() == 1
+            assert cold.wakes[0].dedupe_key == "review:hull:a1:r7" && cold.wakes[0].revision_guard == 8
+
+            // Missed completion: hull lands done (rev 9), making paint newly eligible.
+            // Launcher still checks from cursor 4 (missed submit, return, resubmit, and done).
             assert run_cli([root.clone(), "done", "hull", "fox", "1", "commit-hull"])? == 0
             std.sys.Stdio.Capture.clear_stdout()
             assert run_cli([root.clone(), "wake", "--since", "4", "--only", "hull", "--only", "paint"])? == 0
             let missed = std.json.decode<WakeReport>(std.sys.Stdio.Capture.stdout_text()?)?
-            assert missed.status == "wake" && missed.revision == 6 && missed.next_cursor == 6
+            assert missed.status == "wake" && missed.revision == 9 && missed.next_cursor == 9
             assert missed.wakes.len() == 1
             assert missed.wakes[0].id == "paint" && missed.wakes[0].role == "worker"
             assert missed.wakes[0].reason == "newly_eligible_claim"
-            assert missed.wakes[0].dedupe_key == "claim:paint:a0" && missed.wakes[0].revision_guard == 6
+            assert missed.wakes[0].dedupe_key == "claim:paint:a0" && missed.wakes[0].revision_guard == 9
 
-            // Repeat with acknowledged cursor 6: quiet!
+            // Repeat with acknowledged cursor 9: quiet!
             std.sys.Stdio.Capture.clear_stdout()
-            assert run_cli([root.clone(), "wake", "--since", "6", "--only", "hull", "--only", "paint"])? == 0
+            assert run_cli([root.clone(), "wake", "--since", "9", "--only", "hull", "--only", "paint"])? == 0
             let after_ack = std.json.decode<WakeReport>(std.sys.Stdio.Capture.stdout_text()?)?
-            assert after_ack.status == "quiet" && after_ack.wakes.is_empty() && after_ack.next_cursor == 6
+            assert after_ack.status == "quiet" && after_ack.wakes.is_empty() && after_ack.next_cursor == 9
         }
     }
 }

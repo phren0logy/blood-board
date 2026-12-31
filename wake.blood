@@ -31,31 +31,30 @@ pub struct WakeReport {
     pub note: str = "Dry-run wake check only; grants no claim and never triggers reassignment for blocked claims, shared sessions, old observations, empty queues, or unknown authority."
 }
 
-priv fn wake_decide(prev: Board, now: Board, since: u64, only: Vec<str>) -> WakeReport {
+priv fn wake_decide(prev: Board, now: Board, since: u64, only: Vec<str>, submit_rev: Map<str, u64>) -> WakeReport {
     let wakes: Vec<WakeSignal> = []
     let health = board_health(now)
 
-    // 1. Unhandled submissions currently in review that were not already in
-    //    review at the same assignment at cursor `since` (since == 0 catches
-    //    all open reviews on launcher restart).
+    // 1. Unhandled submissions currently in review whose latest submit event
+    //    occurred after cursor `since` (since == 0 catches all open reviews
+    //    on launcher restart). Key includes the latest submit revision so a
+    //    return + resubmit on the same assignment (even with identical ref)
+    //    produces a new wake and distinct stable dedupe_key.
     for id in health.outstanding_review {
         if !only.is_empty() && !only.contains(id) { continue }
         let idx = task_index(now, id)
         if idx == now.tasks.len() { continue }
         let task = now.tasks[idx]
-        let prev_idx = task_index(prev, id)
-        let already_in_review = prev_idx < prev.tasks.len() &&
-            prev.tasks[prev_idx].lane == "review" &&
-            prev.tasks[prev_idx].assignment == task.assignment
-        if !already_in_review {
+        let srev = submit_rev.get(id) ?? 0
+        if srev > since {
             wakes.push(WakeSignal {
                 id: task.id.clone(),
                 role: "reviewer",
                 reason: "unhandled_submission",
                 assignment: task.assignment,
                 revision_guard: now.revision,
-                dedupe_key: "review:${task.id}:a${task.assignment}",
-                summary: "Task ${task.id} (assignment ${task.assignment}) awaits review at revision ${now.revision}; verify and record done or return."
+                dedupe_key: "review:${task.id}:a${task.assignment}:r$srev",
+                summary: "Task ${task.id} (assignment ${task.assignment}, submitted at revision $srev) awaits review at revision ${now.revision}; verify and record done or return."
             })
         }
     }
@@ -111,11 +110,13 @@ priv fn load_wake(root: str, since: u64, only: Vec<str>) -> Option<WakeReport>
     needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
     let completed: Vec<u64> = []
     let snapshot = Board { revision: 0, tasks: [] }
-    let now = replay_with(root, mut completed) { _, _, after =>
+    let submit_rev: Map<str, u64> = Map.new()
+    let now = replay_with(root, mut completed) { _, cmd, after =>
+        if cmd.action == "submit" { submit_rev.insert(cmd.id.clone(), after.revision) }
         if after.revision == since { snapshot = after.clone() }
     }?
     if since > now.revision { return .None }
-    .Some(wake_decide(snapshot, now, since, only))
+    .Some(wake_decide(snapshot, now, since, only, submit_rev))
 }
 
 priv fn wake_cli(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
