@@ -21,6 +21,7 @@ root=$(mktemp -d)
 ./board "$root" ready
 ./board "$root" claim A fox
 ./board "$root" claim B owl
+./board "$root" handoff A fox 1 briefs/colors
 ./board "$root" active
 
 # Preserve fox's work before handing A to lynx. B continues independently.
@@ -47,6 +48,12 @@ root=$(mktemp -d)
 * Each successful change prints the saved task as JSON. Use the session
   and assignment from the latest claim or replacement. Use `block` and
   `resume` to pause work, or `return` to request a correction in review.
+* Use `handoff ID SESSION N REFERENCE` while working, blocked or in review.
+  Supply a nonblank, single-line label or path of up to 256 bytes. The board
+  stores it verbatim without opening it. Read `handoff` in `active` or
+  `show ID` before replacing a session. Replacement clears the field.
+  Earlier references remain in the local journal, so keep credentials and
+  brief contents out of references.
 * On failure, read `error` and `next` on stderr. If a reply is lost or a
   write is uncertain, inspect the board and decision records before retrying.
 

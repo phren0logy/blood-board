@@ -12,6 +12,7 @@ Usage: board DIRECTORY ACTION [ARGUMENTS]
 
   add ID TITLE SCOPE
   claim ID SESSION
+  handoff ID SESSION N REFERENCE
   block ID SESSION N REASON
   resume ID SESSION N
   replace ID SESSION N NEW_SESSION
@@ -51,7 +52,7 @@ priv fn parse_command(args: Vec<str>) -> Option<Command> {
         "show" => 3
         "claim" => 4
         "add" | "resume" => 5
-        "block" | "replace" | "submit" | "return" | "done" => 6
+        "handoff" | "block" | "replace" | "submit" | "return" | "done" => 6
         _ => return .None
     }
     if args.len() != count { return .None }
@@ -144,7 +145,7 @@ test "CLI maps positional operands to command fields" {
     assert parse_command(["root", "resume", "a", "fox", "2"]) == .Some(Command {
         action: "resume", id: "a", value: "", scope: "", session: "fox", assignment: 2
     })
-    for action in ["replace", "block", "submit", "return", "done"] {
+    for action in ["replace", "handoff", "block", "submit", "return", "done"] {
         assert parse_command(["root", action.clone(), "a", "fox", "2", "owl"]) == .Some(Command {
             action: action.clone(), id: "a", value: "owl", scope: "", session: "fox", assignment: 2
         })
