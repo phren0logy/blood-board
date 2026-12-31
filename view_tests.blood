@@ -62,3 +62,37 @@ test "long history folds without dropping tasks" {
     assert page.contains("map-4")
     assert page.ends_with("</details></main></body></html>")
 }
+
+test "snapshots keep scope conflicts waiting until release" {
+    for lane in ["working", "blocked", "review", "done"] {
+        let board = Board {
+            revision: 7
+            tasks: [
+                Task { scope: "parser", ..view_example("A", lane.clone()) }
+                Task { session: "", assignment: 0, ..view_example("B", "ready") }
+                Task { scope: "parser", session: "", assignment: 0, ..view_example("C", "ready") }
+            ]
+        }
+        let page = render_html(board)
+        let md = render_markdown(board)
+        if lane == "done" {
+            assert page.contains("Ready <span>2</span>")
+            assert md.contains("## Ready (2)")
+            assert page.contains("<small>C</small>")
+            assert md.contains("### C · Fold map")
+            for text in [page, md] {
+                assert !text.contains("Waiting")
+                assert !text.contains("scope already held")
+            }
+        } else {
+            assert page.contains("Ready <span>1</span></h2><article><small>B</small>")
+            assert md.contains("## Ready (1)\n\n### B")
+            assert page.contains("Waiting <span>1</span></h2><article><small>C</small>")
+            assert md.contains("## Waiting (1)\n\n### C · Fold map\n\n**Unassigned**")
+            for text in [page, md] {
+                assert text.contains("scope already held by task A")
+                assert !text.contains("probe")
+            }
+        }
+    }
+}
