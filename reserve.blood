@@ -231,21 +231,33 @@ priv fn reserves(b: Board, leads: Vec<Lead>, rows: Vec<Trial>) -> Reserves {
     result
 }
 
+priv fn unknown_reserve_task(b: Board, leads: Vec<Lead>) -> Option<Attention> {
+    for lead in leads {
+        for id in lead.candidates {
+            if task_index(b, id) == b.tasks.len() {
+                return .Some(Attention { id: id.clone(), reason: lead.name.clone() })
+            }
+        }
+        for id in lead.samples {
+            if task_index(b, id) == b.tasks.len() {
+                return .Some(Attention { id: id.clone(), reason: lead.name.clone() })
+            }
+        }
+    }
+    .None
+}
+
 priv fn reserve_cli(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
     let .Some(leads) = reserve_query(args) else {
         return reject("Invalid reserve arguments", "Repeat --lead NAME TARGET available|held (--empty or repeated --only ID) [--sample ID]...")
     }
     let b = load_board(args[0])?
+    if unknown_reserve_task(b, leads) is .Some(missing) {
+        return reject("Unknown task ID: ${missing.id}", "Check IDs for ${missing.reason}.")
+    }
     let samples = false
     for lead in leads {
         if !lead.samples.is_empty() { samples = true }
-        for ids in [lead.candidates.clone(), lead.samples.clone()] {
-            for id in ids {
-                if task_index(b, id) == b.tasks.len() {
-                    return reject("Unknown task ID: $id", "Check IDs for ${lead.name}.")
-                }
-            }
-        }
     }
     let rows = if samples { read_trials(std.path.join(args[0], TRIAL_FILE))? } else { [] }
     output(std.json.encode(reserves(b, leads, rows)))?

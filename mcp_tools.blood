@@ -16,7 +16,8 @@ priv fn board_tools(write: bool) -> Vec<BoardTool> {
         BoardTool { action: "proposals", description: "Pending IDs, titles, scopes, prerequisites and any origin at one revision." },
         BoardTool { action: "recommend", description: "Rank compatible tasks by direct dependents freed. Optionally restrict IDs or limit picks. Does not claim.", fields: ["limit", "only"] },
         BoardTool { action: "health", description: "Show available work, blockers and reviews that could unblock tasks. Supply writers to check for two batches of compatible choices. Waiting tasks still require completed prerequisites.", fields: ["writers"] },
-        BoardTool { action: "changes", description: "Return ordered transitions after since and the current revision. Use zero for all transitions.", fields: ["since"] }
+        BoardTool { action: "changes", description: "Return ordered transitions after since and the current revision. Use zero for all transitions.", fields: ["since"] },
+        BoardTool { action: "reserve", description: "Compare lead candidate lists, cross-lead conflicts and one disjoint joint allocation at one revision. Held leads select nothing. Does not claim or read trial files.", fields: ["leads"] }
     ]
     if write {
         tools.push(BoardTool { action: "propose", description: "Record an idea for review without assigning work.", fields: ["title", "scopes", "prerequisites"], write: true })
@@ -52,6 +53,7 @@ priv fn tool_schema(tool: BoardTool) -> str {
             "revision" | "assignment" | "limit" => r#"{"type":"integer","minimum":1}"#
             "since" => r#"{"type":"integer","minimum":0}"#
             "only" | "prerequisites" | "scopes" => r#"{"type":"array","items":{"type":"string"},"minItems":1}"#
+            "leads" => r#"{"type":"array","minItems":1,"items":{"type":"object","properties":{"name":{"type":"string"},"target":{"type":"integer","minimum":1},"status":{"type":"string","enum":["available","held"]},"candidates":{"type":"array","items":{"type":"string"}}},"required":["name","target","status","candidates"],"additionalProperties":false}}"#
             _ => r#"{"type":"string"}"#
         }
         properties.push("\"$key\":$schema")
@@ -86,10 +88,42 @@ priv fn valid_arguments(tool: BoardTool, args: std.json.DocNode) -> bool {
                     if !item.is_str() { return false }
                 }
             }
+            "leads" => if reserve_leads(args).is_none() { return false }
             _ => if !value.is_str() { return false }
         }
     }
     true
+}
+
+priv fn reserve_leads(args: std.json.DocNode) -> Option<Vec<Lead>> {
+    let .Some(list) = args.get("leads") else { return .None }
+    if !list.is_array() || list.len() == 0 { return .None }
+    let leads: Vec<Lead> = []
+    let names: Set<str> = Set.new()
+    let items = list.elems()
+    while items.next(list) is .Some(item) {
+        if !rpc_fields(item, ["name", "target", "status", "candidates"]) { return .None }
+        let .Some(name_node) = item.get("name") else { return .None }
+        let .Some(target_node) = item.get("target") else { return .None }
+        let .Some(status_node) = item.get("status") else { return .None }
+        let .Some(cand_node) = item.get("candidates") else { return .None }
+        let .Some(name) = name_node.as_str() else { return .None }
+        let target = target_node.as_u64() ?? 0
+        let .Some(status) = status_node.as_str() else { return .None }
+        if !valid_token(name) || !names.insert(name.clone()) || target == 0 ||
+            (status != "available" && status != "held") || !cand_node.is_array() {
+            return .None
+        }
+        let candidates: Vec<str> = []
+        let ids = cand_node.elems()
+        while ids.next(cand_node) is .Some(entry) {
+            let .Some(id) = entry.as_str() else { return .None }
+            if !valid_token(id) { return .None }
+            if !candidates.contains(id) { candidates.push(id) }
+        }
+        leads.push(Lead { name, target, status, candidates })
+    }
+    .Some(leads)
 }
 
 priv fn rpc_strings(args: std.json.DocNode, key: str) -> Vec<str> {
@@ -229,6 +263,13 @@ priv fn planning_read(b: Board, action: str, args: std.json.DocNode) -> str {
             let limit = if args.get("limit").is_some() { rpc_number(args, "limit") } else { b.tasks.len() }
             if action == "recommend" { return tool_result(std.json.encode(recommend_candidates(b, limit, only))) }
             tool_result(std.json.encode(plan_candidates(b, limit, only)))
+        }
+        "reserve" => {
+            let .Some(leads) = reserve_leads(args) else { return tool_failure("Invalid arguments. Check the tool schema.") }
+            if unknown_reserve_task(b, leads) is .Some(missing) {
+                return tool_failure("Unknown task ID ${missing.id} for lead ${missing.reason}. Check candidate IDs.")
+            }
+            tool_result(std.json.encode(reserves(b, leads, [])))
         }
         _ => tool_failure("Unsupported read")
     }

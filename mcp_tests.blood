@@ -46,9 +46,10 @@ test "MCP defaults to read only and supports handshake and stateless tools" {
         let list = std.json.Cursor.new(replies[3])
         assert list.field("id")?.as_i64()? == -1
         let tools = list.field("result")?.field("tools")?
-        assert tools.decode<std.json.Value>()?.len() == 6
+        assert tools.decode<std.json.Value>()?.len() == 7
         assert tools.index(1)?.field("name")?.as_str()? == "board_plan"
-        for i in 0..6 { assert tools.index(i)?.field("annotations")?.field("readOnlyHint")?.as_bool()? }
+        assert tools.index(6)?.field("name")?.as_str()? == "board_reserve"
+        for i in 0..7 { assert tools.index(i)?.field("annotations")?.field("readOnlyHint")?.as_bool()? }
         assert !replies[3].contains("board_claim") && !replies[3].contains("board_discover")
         let summary = std.json.Cursor.new(replies[4])
         assert summary.field("id")?.as_str()? == "a\"b"
@@ -162,8 +163,8 @@ test "MCP opt in writes replay with CLI proposal and assignment decisions" {
         let replies = exchange(root, input, true)?
         assert replies.len() == 13
         let tools = std.json.Cursor.new(replies[1]).field("result")?.field("tools")?
-        assert tools.decode<std.json.Value>()?.len() == 16
-        for i in 6..16 {
+        assert tools.decode<std.json.Value>()?.len() == 17
+        for i in 7..17 {
             let tool = tools.index(i)?
             assert !tool.field("annotations")?.field("readOnlyHint")?.as_bool()?
             assert tool.field("inputSchema")?.field("required")?.decode<Vec<str>>()?.contains("revision")
@@ -366,5 +367,69 @@ test "MCP throttles calls before execution and distinguishes saved changes from 
         assert !result.field("isError")?.as_bool()?
         assert result.field("structuredContent")?.field("warning")?.as_str()?.contains("Do not repeat")
         assert load_board(root)?.revision == 2
+    }
+}
+
+test "MCP reserve reports conflicts and one disjoint joint allocation while excluding held leads" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let root = dir.path()
+        provide { std.sys.Stdio.Capture } {
+            assert run_cli([root.clone(), "add", "oak", "Tree", "wood"])? == 0
+            assert run_cli([root.clone(), "claim", "oak", "fox"])? == 0
+            assert run_cli([root.clone(), "handoff", "oak", "fox", "1", "hidden-brief"])? == 0
+            assert run_cli([root.clone(), "block", "oak", "fox", "1", "hidden-reason"])? == 0
+            assert run_cli([root.clone(), "add", "bark", "Bark", "wood/bark"])? == 0
+            assert run_cli([root.clone(), "add", "ink", "Ink", "paint"])? == 0
+            assert run_cli([root.clone(), "add", "wax", "Wax", "seal"])? == 0
+            assert run_cli([root.clone(), "add", "red", "Red", "seal/red"])? == 0
+        }
+        // A damaged trial file must never be read by read-only MCP reserve.
+        std.sys.write_text(dir.join(TRIAL_FILE)?, "damaged-trial-data")?
+        let before = load_board(root)?
+        let valid = r#"{"leads":[{"name":"sun","target":2,"status":"available","candidates":["ink","wax","wax"]},{"name":"moon","target":1,"status":"available","candidates":["red"]},{"name":"shade","target":1,"status":"held","candidates":["ink","wax"]},{"name":"mist","target":1,"status":"available","candidates":["bark"]}]}"#
+        let input = call_frame("reserve", valid)
+        let invalid = [
+            r#"{"leads":[]}"#,
+            r#"{"leads":[{"name":"sun","target":1,"status":"available","candidates":[]},{"name":"sun","target":1,"status":"held","candidates":[]}]}"#,
+            r#"{"leads":[{"name":"sun","target":0,"status":"available","candidates":["ink"]}]}"#,
+            r#"{"leads":[{"name":"sun","target":1.0,"status":"available","candidates":["ink"]}]}"#,
+            r#"{"leads":[{"name":"sun","target":1,"status":"paused","candidates":["ink"]}]}"#,
+            r#"{"leads":[{"name":"sun","target":1,"status":"available","candidates":["ink"],"samples":["ink"]}]}"#,
+            r#"{"leads":[{"name":"sun","target":1,"status":"available","candidates":["missing"]}]}"#
+        ]
+        for args in invalid { input.push(call_frame("reserve", args)) }
+        let replies = exchange(root, input)?
+        assert replies.len() == 1 + invalid.len()
+        for secret in ["hidden-brief", "hidden-reason", "fox", "damaged-trial-data", root.clone()] {
+            assert !replies[0].contains(secret)
+        }
+        let result = std.json.Cursor.new(replies[0]).field("result")?
+        assert !result.field("isError")?.as_bool()?
+        let expected = reserves(before, [
+            Lead { name: "sun", target: 2, status: "available", candidates: ["ink", "wax"] },
+            Lead { name: "moon", target: 1, status: "available", candidates: ["red"] },
+            Lead { name: "shade", target: 1, status: "held", candidates: ["ink", "wax"] },
+            Lead { name: "mist", target: 1, status: "available", candidates: ["bark"] }
+        ], [])
+        let got = result.field("structuredContent")?.decode<Reserves>()?
+        let text = std.json.decode<Reserves>(result.field("content")?.index(0)?.field("text")?.as_str()?)?
+        assert std.json.encode(got) == std.json.encode(expected)
+        assert std.json.encode(text) == std.json.encode(expected)
+        assert got.revision == before.revision
+        assert got.competition.len() == 1
+        assert got.competition[0].lead == "sun" && got.competition[0].id == "wax"
+        assert got.competition[0].other_lead == "moon" && got.competition[0].other_id == "red"
+        assert got.joint[0].lead == "sun" && got.joint[0].selected == ["ink"] && got.joint[0].shortfall == 1
+        assert got.joint[1].lead == "moon" && got.joint[1].selected == ["red"] && got.joint[1].shortfall == 0
+        assert got.joint[2].lead == "shade" && got.joint[2].selected.is_empty() && got.joint[2].shortfall == 0
+        assert got.joint[2].next == "clear lead hold"
+        assert got.joint[3].lead == "mist" && got.joint[3].selected.is_empty() && got.joint[3].shortfall == 1
+        for i in 1..replies.len() {
+            assert std.json.Cursor.new(replies[i]).field("result")?.field("isError")?.as_bool()?
+        }
+        assert replies[replies.len() - 1].contains("Unknown task ID missing for lead sun")
+        assert load_board(root)? == before
     }
 }

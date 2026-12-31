@@ -38,9 +38,13 @@ in a text block.
 | `board_health` | Optional positive integer `writers` | Availability, blockers, proposals and reviews that could unblock waiting tasks. With `writers`, reports how many compatible choices two batches still need. Claims needing attention include only `id`, `lane`, `assignment` and `has_handoff` |
 | `board_changes` | Nonnegative integer `since` | Ordered transitions after `since`, with the current `revision` and no sessions |
 | `board_proposals` | None | Pending IDs, titles, scopes, prerequisites and any `origin` in creation order |
+| `board_reserve` | Nonempty array `leads` of `{name, target, status, candidates}` (`status` is `available` or `held`, `candidates` may be empty) | Independent lead plans, cross-lead `competition` and one disjoint `joint` allocation at one revision; held leads select nothing; no sample or trial inputs |
 
-Recommendations default to all compatible picks. Neither planning tool claims
-work. Health reports worker capacity and agent liveness as unknown.
+Recommendations default to all compatible picks. Planning tools (`board_plan`,
+`board_recommend`, `board_reserve`) never claim work or save holds.
+`board_reserve` follows [reserve rules](docs/reserve.md) without sample or trial
+inputs and never reads trial files. Health reports worker capacity and agent
+liveness as unknown.
 
 Start `board_changes` with `{"since":0}` for the full history. Pass the returned
 `revision` as the next `since`. The current revision returns an empty `changes`
