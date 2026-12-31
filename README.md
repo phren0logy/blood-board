@@ -413,6 +413,11 @@ or `ok`. Each group holds the original forecast dimensions including risk.
 `actual` counts confirmed sequences and unknowns. For each measure, divide
 `total` by `known` for the rate or mean only when `known` is positive.
 `unknown` counts missing observations. Accuracy counts exact matches.
+Each cohort's `failures_by_cause` counts one entry for the recorded cause
+of each confirmed `failed=yes` assignment, using `unknown` when the cause
+was omitted. The bucket counts sum to `failures.total`. A cohort with no
+confirmed failures has an empty object. Returns and resubmissions have
+their own journal counts, including when the assignment later succeeds.
 
 Only validated journal decisions supply submissions, returns, replacements
 and landings for the same task and assignment. Do not enter them manually.

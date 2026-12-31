@@ -30,6 +30,7 @@ test "trial launch window is half open even for later dispositions" {
     assert g.first_pass.total == 0 && g.first_pass.known == 1
     assert g.returns == 1 && g.elapsed_s.total == 90 && g.tokens.unknown == 1
     assert g.fixes.known == 1 && g.fixes.total == 0
+    assert g.failures_by_cause.is_empty()
 }
 
 test "trial missing finishes never become successes even after a landing" {
@@ -51,6 +52,7 @@ test "trial missing finishes never become successes even after a landing" {
     assert g.launches == 2 && g.missing_finishes == 1 && g.landings == 2
     assert g.first_pass.total == 1 && g.first_pass.unknown == 1
     assert g.failures.known == 1 && g.failures.unknown == 1
+    assert g.failures_by_cause.is_empty()
     assert g.size_correct.unknown == 2 && g.difficulty_correct.unknown == 2
     assert g.tokens.known == 1 && g.tokens.total == 0 && g.tokens.unknown == 1
     assert g.escalations.unknown == 2 && g.actual.get("unknown")? == 1
@@ -81,7 +83,36 @@ test "trial separates every launch dimension and excludes conflicting results" {
     }
     let r = trial_report(rows, facts, ActivityWindow {})
     assert r.groups.len() == 9
-    assert r.groups[1].conflicts == 1 && r.groups[1].first_pass.known == 0
+    for i in 1..r.groups.len() {
+        let g = r.groups[i]
+        assert g.conflicts == 1 && g.first_pass.known == 0
+        assert g.failures_by_cause.is_empty()
+    }
+}
+
+test "trial counts each confirmed failure once by recorded cause within its cohort" {
+    let utc = "2030-01-01T00:00:00Z"
+    let rows: Vec<Trial> = []
+    let causes = ["interruption", "defect", "unknown", "interruption", "defect"]
+    for i in 0..causes.len() {
+        let t = sample_launch("card-$i", utc)
+        let o = sample_outcome()
+        o.failed = "yes"
+        o.cause = causes[i].clone()
+        t.finish = .Some(o)
+        if i == 4 { t.cohort.arm = "usual" }
+        rows.push(t)
+    }
+    let r = trial_report(rows, Map.new(), ActivityWindow {})
+    assert r.groups.len() == 2 && r.launches == 5
+    let g = r.groups[0]
+    assert g.failures.total == 4 && g.failures.known == 4 && g.failures.unknown == 0
+    assert g.failures_by_cause.len() == 3
+    assert g.failures_by_cause.get("interruption")? == 2
+    assert g.failures_by_cause.get("defect")? == 1
+    assert g.failures_by_cause.get("unknown")? == 1
+    assert r.groups[1].failures.total == 1 && r.groups[1].failures_by_cause.len() == 1
+    assert r.groups[1].failures_by_cause.get("defect")? == 1
 }
 
 test "trial accepts only bounded categories and measured counts" {
@@ -136,6 +167,7 @@ test "trial CLI preserves the deployed Sol label and separates unknown failure f
             assert g.cohort.model == "gpt-6.2-sol" && g.cohort.arm == "sol"
             assert g.actual.get("gpt-6.2-sol/low+gpt-6.3-astra/high")? == 1
             assert g.failures.unknown == 1 && g.failures.known == 0
+            assert g.failures_by_cause.is_empty()
             assert g.first_pass.known == 1 && g.first_pass.total == 1
         }
     }
@@ -207,7 +239,7 @@ test "trial CLI joins replacements by generation and refuses stale or repeated o
     }
 }
 
-test "trial terminal failure survives replacement without awarding a first pass" {
+test "trial terminal failure survives replacement and successful rework" {
     provide { std.sys.Host } {
         let dir = std.r#test.TempDir.new()?
         defer dir.close_quiet()
@@ -220,18 +252,24 @@ test "trial terminal failure survives replacement without awarding a first pass"
                 "actual_size=unknown", "actual=unknown", "escalated=unknown", "failed=yes",
                 "cause=interruption"])? == 0
             assert run_cli([root.clone(), "replace", "paper", "wren", "1", "jay"])? == 0
+            assert run_cli(launch_args(root, "jay", "2"))? == 0
             assert run_cli([root.clone(), "submit", "paper", "jay", "2", "draft"])? == 0
             assert run_cli([root.clone(), "return", "paper", "jay", "2", "fold again"])? == 0
             assert run_cli(launch_args(root, "jay", "2"))? == 1
             assert run_cli([root.clone(), "submit", "paper", "jay", "2", "final"])? == 0
             assert run_cli([root.clone(), "done", "paper", "jay", "2", "checked"])? == 0
+            let finish = finish_args(root, "jay", "2")
+            finish.push("cause=defect")
+            assert run_cli(finish)? == 0
             std.sys.Stdio.Capture.clear_stdout()
             assert run_cli([root.clone(), "trial-report"])? == 0
             let r = std.json.decode<TrialReport>(std.sys.Stdio.Capture.stdout_text()?)?
-            assert r.launches == 1
+            assert r.launches == 2 && r.groups.len() == 1
             let g = r.groups[0]
-            assert g.failures.total == 1 && g.replacements == 1 && g.returns == 0
-            assert g.landings == 0 && g.first_pass.total == 0 && g.first_pass.known == 1
+            assert g.failures.total == 1 && g.failures.known == 2 && g.failures.unknown == 0
+            assert g.failures_by_cause.len() == 1 && g.failures_by_cause.get("interruption")? == 1
+            assert g.replacements == 1 && g.returns == 1 && g.submissions == 2
+            assert g.landings == 1 && g.first_pass.total == 0 && g.first_pass.known == 2
             assert g.elapsed_s.unknown == 1 && g.tokens.unknown == 1
         }
     }

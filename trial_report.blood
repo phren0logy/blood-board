@@ -42,6 +42,7 @@ priv struct TrialGroup {
     pub fixes: Measure = Measure {}
     pub escalations: Measure = Measure {}
     pub failures: Measure = Measure {}
+    pub failures_by_cause: Map<str, u64> = Map.new()
     pub elapsed_s: Measure = Measure {}
     pub tokens: Measure = Measure {}
     pub actual: Map<str, u64> = Map.new()
@@ -82,6 +83,10 @@ priv fn count_trial(mut group: TrialGroup, t: Trial, e: Evidence) {
     measure(mut group.fixes, result.fixes)
     measure(mut group.escalations, result.escalated)
     measure(mut group.failures, result.failed)
+    if result.failed == "yes" {
+        let count = group.failures_by_cause.get(result.cause) ?? 0
+        group.failures_by_cause.insert(result.cause.clone(), count + 1)
+    }
     measure(mut group.elapsed_s, result.elapsed_s)
     measure(mut group.tokens, result.tokens)
     let count = group.actual.get(result.actual) ?? 0
