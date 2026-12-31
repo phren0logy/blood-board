@@ -72,9 +72,32 @@ root=$(mktemp -d)
 * On failure, read `error` and `next` on stderr. If a reply is lost or a
   write is uncertain, inspect the board and decision records before retrying.
 
-Regenerate snapshots after changes. Keep one writable folder and avoid
+Keep one writable folder and avoid
 live synchronized copies. Session IDs are labels. Anyone with write access
 can alter the files. Keep secrets and private conversations out of the board.
+
+## Automatic HTML view
+
+Run `./board "$root" enable-view` once to create or replace
+`$root/board.html` at the current revision and leave an empty
+`.board-view` marker in the folder. This works on a new folder too.
+The command prints the filename and revision as JSON and adds no decision.
+While the marker exists, every successful CLI change atomically replaces
+that page using the same renderer as `html`. The destination is fixed.
+Remove the marker to stop updates. The last page remains until you remove it.
+
+Open the file locally and reload the browser tab to see changes. There is
+no background process. Reads and refused commands leave the page alone.
+An interruption, a failed refresh, an older writer or overlapping writers
+can leave it stale. Use one coordinator and compare the displayed revision
+with `./board "$root" json` if unsure. The journal is authoritative.
+
+If a refresh fails after a save, the change still exits successfully and
+prints the saved task as JSON. A JSON warning goes to stderr. **Do not
+repeat the change.** Check folder access and make sure `board.html` can
+be replaced, then rerun `./board "$root" enable-view` to refresh manually.
+For a one-time snapshot without enabling updates, use `html` or `markdown`
+as shown above.
 
 ## Journal recovery
 

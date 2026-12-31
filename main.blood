@@ -9,6 +9,7 @@ Usage: board DIRECTORY ACTION [ARGUMENTS]
   show ID                   JSON task, including completed work
   json                      Full board with revision
   html | markdown           Write a snapshot to stdout
+  enable-view               Create or refresh board.html and update it on saves
 
   add ID TITLE SCOPE [--scope LABEL]... [--after ID]...
   claim ID SESSION
@@ -48,7 +49,7 @@ priv fn parse_command(args: Vec<str>) -> Option<Command> {
     if args.len() < 2 || args[0].is_empty() { return .None }
     let action = args[1].clone()
     let count: u64 = match action {
-        "ready" | "active" | "list" | "json" | "html" | "markdown" => 2
+        "ready" | "active" | "list" | "json" | "html" | "markdown" | "enable-view" => 2
         "show" => 3
         "claim" => 4
         "add" => args.len()
@@ -125,6 +126,10 @@ priv fn run_cli(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails 
         "show" => show_task(b, cmd.id)?
         "json" => output(std.json.encode(b))?
         "html" => output(render_html(b))?
+        "enable-view" => {
+            enable_view(root, b)?
+            output("{\"view\":\"board.html\",\"revision\":${b.revision}}")?
+        }
         "markdown" => output(render_markdown(b))?
         "active" => output(std.json.encode(b.tasks.filter { t => t.lane != "done" }))?
         "ready" => output(std.json.encode(b.tasks.filter { t => claimable(b, t) }))?
@@ -134,6 +139,12 @@ priv fn run_cli(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails 
                 .Applied(after) => {
                     if !save_board(root, b, cmd, after)? {
                         return reject("Board changed before save", "Reload with board DIRECTORY json and reconcile the change before continuing.")
+                    }
+                    refresh_view(root, after) catch {
+                        std.sys.IoError { .. } => std.sys.Stdio.eprintln(std.json.encode(ViewWarning {
+                            warning: "Saved revision ${after.revision}. board.html may be stale.",
+                            next: "Do not repeat the change. Check access and run board DIRECTORY enable-view.",
+                        }))
                     }
                     show_task(after, cmd.id)?
                 }
@@ -200,5 +211,54 @@ test "CLI plans replay beside literal one-label records" {
         assert reopened.tasks[1].scopes == ["red", "blue"]
         assert reopened.tasks[1].prerequisites == ["a"]
         assert !claimable(reopened, reopened.tasks[1])
+    }
+}
+
+test "snapshot activation and successful changes follow journal replay" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let root = dir.join("new")?
+        let page = dir.join("new/board.html")?
+        provide { std.sys.Stdio.Capture } {
+            assert run_cli([root.clone(), "add", "kite", "Fold <paper>", "craft"])? == 0
+            assert !std.sys.Fs.exists(page)?
+            assert run_cli([root.clone(), "enable-view", "elsewhere"])? == 1
+            assert !std.sys.Fs.exists(page)?
+            assert run_cli([root.clone(), "enable-view"])? == 0
+            assert std.sys.Fs.read_text(page)? == "${render_html(load_board(root)?)}\n"
+            assert run_cli([root.clone(), "claim", "kite", "owl"])? == 0
+            let saved = load_board(root)?
+            assert saved.revision == 2
+            assert std.sys.Fs.read_text(page)? == "${render_html(saved)}\n"
+            std.sys.write_text(page, "stale")?
+            assert run_cli([root.clone(), "claim", "kite", "fox"])? == 1
+            assert run_cli([root.clone(), "json"])? == 0
+            assert std.sys.Fs.read_text(page)? == "stale"
+            assert run_cli([root.clone(), "enable-view"])? == 0
+            assert std.sys.Fs.read_text(page)? == "${render_html(saved)}\n"
+            assert load_board(root)? == saved
+        }
+    }
+}
+
+test "snapshot failure preserves successful JSON and a single decision" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let root = dir.join("new")?
+        let page = dir.join("new/board.html")?
+        provide { std.sys.Stdio.Capture } {
+            assert run_cli([root.clone(), "enable-view"])? == 0
+            assert std.sys.Fs.read_text(page)? == "${render_html(load_board(root)?)}\n"
+            std.sys.Fs.remove(page)?
+            std.sys.Fs.make_dir_all(page)?
+            std.sys.Stdio.Capture.clear_stdout()
+            assert run_cli([root.clone(), "add", "kite", "Fold paper", "craft"])? == 0
+            let saved = load_board(root)?
+            assert saved.revision == 1
+            assert std.sys.Stdio.Capture.stdout_text()? == "${std.json.encode(saved.tasks[0])}\n"
+            assert std.sys.Stdio.Capture.stderr_text()?.contains("Do not repeat")
+        }
     }
 }
