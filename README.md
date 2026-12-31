@@ -52,7 +52,7 @@ root=$(mktemp -d)
 
 The default build writes `./bboard`. To install it into an existing directory
 on your `PATH`, run `blood build -o "$HOME/.local/bin/bboard"`. The package
-namespace remains `board`. Existing folders need no migration.
+namespace remains `board`. Check [reader compatibility](docs/proposals.md#journal-compatibility) before using `discover`.
 
 ## Guides and references
 

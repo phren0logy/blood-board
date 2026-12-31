@@ -42,7 +42,7 @@ ideas=$(mktemp -d)
 
 ## Journal compatibility
 
-Legacy `add` and `propose` records without `origin` keep their canonical JSON
-(empty `origin` is omitted) and need no migration. Upgrade all readers and
-writers to this version before recording proposals or `discover` actions; older
-versions cannot replay those actions.
+Existing boards need no migration. BloodBoard omits empty `origin` fields
+so earlier `add` and `propose` records keep their original JSON.
+Before using `discover`, upgrade every reader and writer. A version that
+only understands `propose` cannot reopen a journal containing `discover`.

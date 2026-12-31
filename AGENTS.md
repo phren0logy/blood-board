@@ -1,9 +1,9 @@
 # Working on BloodBoard
 
-Use Blood 0.0.28 for this package. At start and handoff, run `blood --version`
+At start and handoff, run `blood --version`
 in the checkout and match `toolchain` in `package.blood`. Leave the host
 default and `BLOOD_TOOLCHAIN` unchanged. Check the installed release's
-`share/skill/.version` and read its `share/skill/SKILL.md` (if missing, report
+`share/skill/.version` and read its `share/skill/SKILL.md` (if missing or mismatched, report
 it and use `blood guide` and `blood guide std`).
 
 Before writing code or tests, check `blood guide list`, relevant CLI help,
@@ -12,7 +12,7 @@ Before writing code or tests, check `blood guide list`, relevant CLI help,
 what you reused or why a local rule was needed, keep dependencies minimal and
 use invented examples only.
 
-Follow `blood guide naming` and `blood guide style`: use meaningful Blood names
+Follow `blood guide naming` and `blood guide style`. Use meaningful Blood names
 and types that prevent invalid states, and write errors with the effect and
 next safe action without exposing private data.
 
@@ -26,7 +26,7 @@ state, local tool databases or private history.
 ## Documentation and skills
 
 For prose or skill edits alone, skip builds and test suites. Verify changed
-commands, paths, links and claims against sources. Apply code rules to
+commands, paths, links and claims. Keep documentation checks. Apply code rules to
 executable examples, generated inputs, dependencies and check-runner changes.
 
 Read the [BloodBoard skill](.agents/skills/bloodboard/SKILL.md) for local
