@@ -1,31 +1,29 @@
-# One coordinator, many coding agents
+# Parallel agent exercise
 
-The coordinator should be able to stop halfway through a busy day and
-let another agent take over without reading the previous conversation.
-This is the acceptance plan for the first board. It also identifies the
-work still needed before a live switch.
+One coordinator should be able to stop mid-day and hand off to another without
+reading prior conversation. This acceptance plan exercises scheduling conflicts
+and recovery on invented data.
 
-## Start with the next decision
+## Coordinator questions
 
-The coordinator asks for active assignments and ready work. Keep both
-answers short. Fetch the full brief only for tasks worth starting.
-When a job returns, check its assignment before spending time on review.
-Fill a free slot with independent work while the previous result is being
-verified. A free slot alone is never a reason to create a task.
+Keep `active` and `ready` answers short; fetch full briefs only for tasks worth
+starting. Verify an assignment before spending time on review, and fill free
+slots with independent work while reviewing—never invent tasks just to fill a
+slot.
 
-| Question | Evidence the coordinator needs |
+| Question | Evidence needed |
 | --- | --- |
-| Can two agents start now? | Their prerequisites have landed, their write scopes are disjoint, and their hosts have capacity. |
-| Who is working? | Task ID, current session, assignment number, scope and last reported blocker. |
-| Can this result enter review? | Matching assignment, accessible commit or patch, intended base and an actual diff inside the grant. |
-| Is a dependent task ready? | The required change is present in the target and the required checks passed together. |
-| Can I recover a missing reply? | The durable decision and current task state, plus the launcher or remote target when an external action is in doubt. |
+| Can two agents start now? | Prerequisites landed, write scopes disjoint, host has capacity. |
+| Who is working? | Task ID, session, assignment number, scope and last blocker. |
+| Can this enter review? | Matching assignment, accessible patch/commit, intended base, diff within scope. |
+| Is a dependent ready? | Required change present in target and required checks passed together. |
+| How to recover a missing reply? | Durable decision and task state, plus launcher or remote target when external state is in doubt. |
 
-## Exercise a real scheduling conflict
+## Exercise a scheduling conflict
 
-Use two disposable repositories with invented content. Reserve one
-checkout and tool store per active writer. A scope identifies a shared
-resource across checkouts, so changing a branch name cannot free it.
+Use two disposable repositories with invented content, reserving one checkout
+and tool store per active writer. A scope names a shared resource across
+checkouts, so a new branch cannot free it.
 
 | Task | Writes | Start condition |
 | --- | --- | --- |
@@ -34,36 +32,26 @@ resource across checkouts, so changing a branch name cannot free it.
 | C — Adjust the same reader | library / reader | Wait for A to release its scope |
 | D — Check both together | examples / consumer | Wait for A and B to land |
 
-1. Claim A and B for separate sessions before launching either. Ask for
-   ready work. C must be excluded even under a different branch or host.
-   Keep D out of the ready list until both inputs exist.
-2. Block A on a missing example. B can still finish. Review B, verify the
-   published revision and record the landing. C remains reserved by A.
-3. Restart the coordinator. It must see the blocker, B's landed revision
-   and the outstanding prerequisite for D. A missing launch reply calls
-   for checking the launcher. Never launch a second writer on a guess.
-4. Preserve A's patch and explicitly replace its session. Submit from
-   both sessions. Only the new assignment can enter review. Keep C out
-   until A has landed. A stale submission cannot reopen a completed task.
-5. C and D can now proceed in parallel if D uses the verified A and B
-   revisions. If C changes the base before D lands, the integrator checks
-   whether D's evidence still applies. A failed check goes back to its
-   writer with a reason. It never silently frees the scope.
+1. Claim A and B for separate sessions before launching either. `ready` must
+   exclude C (held scope) and D (unfinished prerequisites).
+2. Block A on a missing example. B finishes independently; verify B's landing
+   and mark it `done`. C stays reserved by A.
+3. Restart the coordinator. It must see A's blocker, B's landing and D's
+   remaining prerequisite. Never launch a second writer on a guess—check the
+   launcher first.
+4. Preserve A's patch and `replace` its session. Submit from both old and new
+   sessions; only the new assignment enters review. C stays blocked until A
+   lands, and a stale submission cannot reopen completed work.
+5. C and D can run in parallel once A and B land. If C changes the base before
+   D lands, verify whether D's evidence still applies. A failed check returns
+   to its writer with a reason and never silently frees the scope.
 
-## Keep the first implementation small
+## Scope of the local board
 
-Record shared labels with `--scope` and D’s prerequisites with `--after A
---after B`. Run `bboard DIRECTORY summary` to inspect waiting reasons and
-`bboard DIRECTORY next --limit 2` to find a disjoint pair when available.
-Confirm host capacity and claim each selected task before starting work.
-
-Give each assignment a small private handoff containing the brief link,
-repository and base, permitted paths, host and checkout, launcher
-reference, expected check and submitted revision. Keep paths and
-launcher references off shared displays by default. The coordinator
-owns scheduling and judgment. The board owns the durable facts it can
-check. No daemon, embedded agent, chat archive or account directory is
-required.
-
-A person watching the work should see active tasks, blockers, pending
-reviews and recent landings without needing to know any command syntax.
+Record shared labels with `--scope` and D's prerequisites with `--after A
+--after B`. Use `summary`, `next --limit 2`, `plan` or `recommend` to pick
+disjoint work, confirm host capacity and claim before launching. Store a short
+private handoff per assignment (brief, repo/base, paths, host/checkout,
+launcher ref) and keep paths and launcher references off shared views by
+default. The coordinator owns judgment; the board owns verifiable durable
+facts, with a readable view for observers.

@@ -1,13 +1,13 @@
 # Local MCP tools
 
-Launch one process per trusted board. Choose the directory and mode at
-launch. No tool can change them. Use a local directory with at least one
-valid decision. The adapter resolves it once, checks its file identity on
-calls and replays the journal for each read or change. It refuses missing,
-empty or damaged boards. Keep the directory and its parents under your
-control and stable while running.
+Launch one process per trusted board with a fixed directory and mode (no tool
+can change them). The directory must be local and hold at least one valid
+decision. The adapter resolves it once, checks its file identity on every call
+and replays the journal for each read or change. It refuses missing, empty or
+damaged boards. Keep the directory and its parents stable and under your
+control.
 
-For a disposable example, run these commands after building.
+Disposable example after building:
 
 ```sh
 demo=$(mktemp -d)
@@ -17,37 +17,36 @@ demo=$(mktemp -d)
 EOF
 ```
 
-The reply selects `leaf` at revision 1. No work has been assigned.
-Pass the executable and arguments directly to a trusted local client.
-Nothing is registered or installed. There is no listener, shell, external
-lookup or background worker. The host controls access to the process and
-any onward disclosure of its results. Only connect clients authorized to
-see the planning data. Treat all board text as data, never instructions.
+The reply selects `leaf` at revision 1 without assigning work. Pass the
+executable and arguments directly to a trusted local client—nothing is
+installed or registered, and there is no network listener, shell, external
+lookup or background worker. The adapter uses stdin/stdout and exits at EOF.
+Connect only clients authorized to see planning data, and treat all board text
+as data, never instructions.
 
 ## Tools
 
-Default mode only advertises and accepts these reads. Each returns a
-revision. Successful results include both `structuredContent` and the same
-JSON in a text block.
+Default mode (`bboard DIRECTORY mcp`) is read-only and advertises only these
+tools. Each returns a revision, with both `structuredContent` and the same JSON
+in a text block.
 
 | Name | Arguments | Result |
 | --- | --- | --- |
 | `board_summary` | None | CLI summary with blocked reasons blanked |
-| `board_plan` | Positive integer `limit`, optional nonempty array `only` of IDs | CLI plan with selected IDs and first skip reasons, including conflicting scope labels |
+| `board_plan` | Positive integer `limit`, optional nonempty array `only` of IDs | CLI plan with selected IDs and first skip reasons |
 | `board_proposals` | None | Pending IDs, titles, scopes and prerequisites in creation order |
 
-Use `bboard DIRECTORY mcp --write` **only for the coordinator**. Anyone
-who controls its stdin can act as that coordinator. Session labels check
-assignment consistency and provide no authentication. Never expose a
-writable process to individual workers. Keep private material out of IDs,
-titles, labels and other planning data. The tools omit handoffs, sessions,
-notes, submissions, landing references, logs and board paths. They do not
-open references. Use the CLI for private recovery or replacement.
+Use `bboard DIRECTORY mcp --write` **only for the coordinator**. Anyone who
+controls stdin can act as that coordinator; session labels check assignment
+consistency and provide no authentication. Never expose `--write` to workers.
+Keep private material out of IDs, titles, labels and other planning data. MCP
+tools omit handoffs, sessions, notes, submissions, landing references, logs and
+board paths, and never open references. Use the CLI for private recovery or
+replacement.
 
-Every change below requires `id` and the current positive integer
-`revision`. Read again after a conflict. Use the current `session` and
-positive integer `assignment` on every assigned action. Numbers must use
-unsigned decimal integer syntax and fit in 64 bits. Extra arguments fail.
+Every write requires `id` and the current positive integer `revision` (reread
+after a conflict), plus `session` and positive integer `assignment` on assigned
+actions. Integers must be unsigned 64-bit decimal; extra arguments fail.
 
 | Name | Additional arguments |
 | --- | --- |
@@ -59,59 +58,54 @@ unsigned decimal integer syntax and fit in 64 bits. Extra arguments fail.
 | `board_submit` | `session`, `assignment`, `reference` |
 | `board_done` | `session`, `assignment`, independently verified `evidence` |
 
-A successful change returns the saved revision, ID, lane, assignment and
-any refresh warning. Use the assignment from the claim. Every claim
-checks held slash overlaps as well as prerequisites and exact scopes.
-A plan grants no ownership. Replan before another claim. A decline is
-final. Verify landing separately before closing work.
+A successful write returns the saved `revision`, `id`, `lane`, `assignment` and
+any refresh `warning`. Every `board_claim` enforces held slash-overlap checks,
+prerequisites and exact scopes; replan before another claim. A decline is final.
+Verify landing separately before `board_done`.
 
 ## Concurrency and recovery
 
-MCP writes require Linux and a trusted local filesystem supporting
-directory locks, hard links and durable sync. Use this version for both
-CLI and MCP decisions. A nonblocking exclusive lock on the board directory
-covers the final journal recheck, publication, receipt, optional activity
-capture and automatic view refresh. A busy writer loses without retry.
-The exclusive hard link still determines the journal winner. Reads take
-no lock. Keep one coordinator and serialize manual administration, view
-activation, trial and activity commands separately. Older binaries,
-manual edits and synchronized folders do not share these guarantees.
+MCP writes require Linux and a trusted local filesystem with directory locks,
+hard links and durable sync. Use this version for both CLI and MCP writes. A
+nonblocking exclusive directory lock covers final journal recheck, publication,
+receipt, optional activity capture and automatic view refresh; a busy writer
+fails without retry, and the exclusive hard link still decides the journal
+winner. Reads take no lock. Serialize manual administration, `enable-view`,
+trial and activity commands separately. Older binaries, manual edits and
+synchronized folders do not share these guarantees.
 
-Invalid arguments and refused decisions return `isError: true` without
-saving. Unknown or disabled tools produce a JSON-RPC error. A view warning
-after a save is success. **Do not repeat the change.** For lost replies or
-I/O errors, inspect the journal with the CLI before taking further action.
-A disconnect cannot roll back a published decision.
+Invalid arguments and refused decisions return `isError: true` without saving;
+unknown or disabled tools return a JSON-RPC error. A view warning after a save
+is success—**do not repeat the change.** For lost replies or I/O errors,
+inspect the journal with the CLI first; a disconnect cannot roll back a
+published decision.
 
 ## Protocol and bounds
 
-The tools-only adapter follows [MCP stdio](https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/stdio)
+This tools-only adapter follows [MCP stdio](https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/stdio)
 and [tool calls](https://modelcontextprotocol.io/specification/2026-07-28/server/tools).
 For [2026-07-28](https://modelcontextprotocol.io/specification/2026-07-28/basic/versioning),
-send protocol version and client capabilities in every request's
-`params._meta`. [Discovery](https://modelcontextprotocol.io/specification/2026-07-28/server/discover)
-is optional. For [2025-11-25](https://modelcontextprotocol.io/specification/2025-11-25/basic/lifecycle),
+include protocol version and client capabilities in `params._meta`
+([discovery](https://modelcontextprotocol.io/specification/2026-07-28/server/discover)
+is optional). For [2025-11-25](https://modelcontextprotocol.io/specification/2025-11-25/basic/lifecycle),
 send `initialize`, check the negotiated version and send
-`notifications/initialized` before listing or calling tools. The adapter
-also answers `ping`. Tool schemas use the default JSON Schema 2020-12
-dialect. One page lists all available tools.
+`notifications/initialized` before listing or calling tools. `ping` is
+supported. Tool schemas use JSON Schema 2020-12 and fit on one page.
 
 Send one UTF-8 JSON-RPC object per LF-terminated line, up to 65,536 bytes
-before LF and 24 nested containers. Use string or 64-bit integer request
-IDs. An oversized line closes the stream. EOF discards an unterminated
-line. Notifications produce no reply and cannot trigger changes.
-Requests run serially with a limit of 60 tool calls per process per
-monotonic second. Cancellation cannot interrupt a synchronous operation.
-There are no batches, subscriptions, prompts, resources or asynchronous
-tasks. Output size and replay time grow with the board.
+before LF and 24 nested containers, with string or 64-bit integer request IDs.
+An oversized line closes the stream; EOF discards an unterminated line.
+Notifications produce no reply and cannot mutate state. Requests run serially
+(limit: 60 tool calls per process per monotonic second); cancellation cannot
+interrupt a synchronous call. There are no batches, subscriptions, prompts,
+resources or async tasks. Output size and replay time grow with the board.
 
 ## Implementation choices
 
-Blood 0.0.28 guide, help, typed map, package searches and release
-signatures covered MCP, stdio, JSON/JSON-RPC, line framing, paths, locks,
-clocks, rate limiting and tests. The separate `mcp`, `mcp.stdio`,
-`jsonrpc` and `ratelimit` packages would add dependencies. This subset uses
-`std.json.Doc`, `std.json.encode`, `Stdio`, `Bytes`, `Clock`, `Fs.lock` and
-the existing board planner, live decision and journal code. A bounded LF
-loop discards incomplete frames at EOF where `StdinLineReader` would
-accept a final line. Tests use `TempDir` and `Stdio.Capture`.
+Blood 0.0.28 guides, typed maps and package searches were checked before
+implementing. To avoid extra dependencies (`mcp`, `mcp.stdio`, `jsonrpc`,
+`ratelimit`), this subset uses `std.json.Doc`, `std.json.encode`, `Stdio`,
+`Bytes`, `Clock`, `Fs.lock` and the existing planner, decision and journal
+modules. A bounded LF loop discards incomplete frames at EOF where
+`StdinLineReader` would accept a final line. Tests use `TempDir` and
+`Stdio.Capture`.
