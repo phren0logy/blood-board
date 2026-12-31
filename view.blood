@@ -63,8 +63,10 @@ priv fn view_card(mut out: str, task: Task, waiting: str, html: bool) {
         }
     }
     let prerequisites = std.text.join(task.prerequisites, ", ")
+    let show_submission = task.handoff.is_empty() || task.submission != task.handoff
     if done && !html {
-        out.push(" · Submitted ${view_text(task.submission, false)} · Scope ${view_text(task.scope, false)}")
+        if show_submission { out.push(" · Submitted ${view_text(task.submission, false)}") }
+        out.push(" · Scope ${view_text(task.scope, false)}")
         if !prerequisites.is_empty() { out.push(" · Prerequisites ${view_text(prerequisites, false)}") }
         out.push("\n")
         return
@@ -72,7 +74,7 @@ priv fn view_card(mut out: str, task: Task, waiting: str, html: bool) {
     view_field(mut out, "Waiting because", waiting, html)
     let reason = if task.lane == "blocked" { "Blocked by" } else { "Note" }
     view_field(mut out, reason, task.note, html)
-    view_field(mut out, "Submitted", task.submission, html)
+    if show_submission { view_field(mut out, "Submitted", task.submission, html) }
     view_field(mut out, "Scope", task.scope, html)
     view_field(mut out, "Prerequisites", prerequisites, html)
     if task.lane == "blocked" { view_field(mut out, "Next", "Resolve the blocker, then resume.", html) }

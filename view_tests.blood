@@ -49,6 +49,24 @@ test "snapshots group tasks and preserve ownership and evidence" {
     assert render_html(board).contains("Blocked <span>1</span>")
 }
 
+test "snapshots hide only submissions matching the task handoff" {
+    let board = Board {
+        revision: 16
+        tasks: [
+            Task { handoff: "brief&review", submission: "brief&review", ..view_example("A", "review") }
+            Task { handoff: "brief<done>", submission: "brief<done>", landing: "print-1", ..view_example("B", "done") }
+            Task { handoff: "proof", submission: "proof&2", ..view_example("C", "review") }
+            Task { handoff: "proof", submission: "proof&3", landing: "print-2", ..view_example("D", "done") }
+        ]
+    }
+    for text in [render_html(board), render_markdown(board)] {
+        assert !text.contains("brief")
+        assert text.contains("print-1")
+        assert text.contains("proof&amp;2")
+        assert text.contains("proof&amp;3")
+    }
+}
+
 test "task text cannot insert tags or Markdown blocks and images" {
     let task = Task {
         title: "Café & <script>\r\n# Fake", scope: "![x](file)", note: "</p><img>",
