@@ -106,3 +106,35 @@ test "replay checks tokens fields and evidence" {
     assert refused(review, request("done", "map-1", "fox.1", 1, ""))
     assert refused(review, request("return", "map-1", "fox.1", 1, ""))
 }
+
+test "handoff follows one assignment without changing blocker or review evidence" {
+    let b = accepted(Board { revision: 0, tasks: [] }, add_task("a", "map"))
+    let brief = request("handoff", "a", "fox", 1, "briefs/map draft")
+    assert refused(b, brief)
+    b = accepted(b, request("claim", "a", "fox", 0, ""))
+    assert b.tasks[0].handoff == ""
+    assert refused(b, request("handoff", "a", "owl", 1, "map"))
+    for bad in ["", "  ", "a\nb", "a\rb"] {
+        assert refused(b, request("handoff", "a", "fox", 1, bad))
+    }
+    let limit = ""
+    for _ in 0..128 { limit.push("é") }
+    b = accepted(b, request("handoff", "a", "fox", 1, limit))
+    assert refused(b, request("handoff", "a", "fox", 1, "${limit}x"))
+    b = accepted(b, request("block", "a", "fox", 1, "waiting"))
+    assert b.tasks[0].handoff == limit
+    let blocked = b.tasks[0].clone()
+    b = accepted(b, brief)
+    assert b.tasks[0] == Task { handoff: "briefs/map draft", ..blocked }
+    b = accepted(b, request("resume", "a", "fox", 1, ""))
+    b = accepted(b, request("submit", "a", "fox", 1, "patch"))
+    let review = b.tasks[0].clone()
+    b = accepted(b, request("handoff", "a", "fox", 1, "map-final"))
+    assert b.tasks[0] == Task { handoff: "map-final", ..review }
+    let done = accepted(b, request("done", "a", "fox", 1, "landed"))
+    assert refused(done, brief)
+    b = accepted(b, request("replace", "a", "fox", 1, "owl"))
+    assert b.tasks[0].handoff == ""
+    b = accepted(b, request("replace", "a", "owl", 2, "fox"))
+    assert refused(b, brief)
+}

@@ -11,6 +11,7 @@ pub struct Task {
     pub submission: str,
     pub landing: str,
     pub assignment: u64,
+    pub handoff: str = "",
 }
 
 @derive(Eq, std.Json)
@@ -80,6 +81,13 @@ priv fn apply_to_task(board: Board, mut task: Task, c: Command) -> str {
             task.note = ""
             task.submission = ""
             task.landing = ""
+            task.handoff = ""
+        },
+        "handoff" => {
+            if c.value.trim_view().is_empty() || c.value.len() > 256 || c.value.contains("\n") || c.value.contains("\r") {
+                return "handoff requires a nonblank single-line reference of at most 256 bytes"
+            }
+            task.handoff = c.value.clone()
         },
         "block" => {
             if task.lane != "working" { return "only working tasks can be blocked" }
