@@ -126,8 +126,12 @@ priv fn snapshot_with_activity(board: Board, html: bool, completed: Vec<u64>, ac
         if html { body.push("<aside>$empty</aside>") }
         else { body.push("\n$empty\n") }
     }
-    let reasons: Vec<str> = []
-    for task in board.tasks { reasons.push(wait_reason(board, task)) }
+    let report = Readiness {}
+    if html {
+        report = readiness(board)
+    } else {
+        for task in board.tasks { report.reasons.push(wait_reason(board, task)) }
+    }
     for lane in ["working", "blocked", "review", "ready", "waiting", "done"] {
         let name = match lane {
             "ready" => "Ready"
@@ -139,7 +143,7 @@ priv fn snapshot_with_activity(board: Board, html: bool, completed: Vec<u64>, ac
         }
         let cards: Vec<u64> = []
         for i in 0..total {
-            let group = if reasons[i].is_empty() { board.tasks[i].lane } else { "waiting" }
+            let group = if report.reasons[i].is_empty() { board.tasks[i].lane } else { "waiting" }
             if group == lane { cards.push(i) }
         }
         let count = cards.len()
@@ -156,13 +160,17 @@ priv fn snapshot_with_activity(board: Board, html: bool, completed: Vec<u64>, ac
         if html && lane == "done" && !completed.is_empty() {
             view_done(mut body, board, completed)
         } else {
-            for i in cards { view_card(mut body, board.tasks[i], reasons[i], html) }
+            for i in cards { view_card(mut body, board.tasks[i], report.reasons[i], html) }
         }
         if html { body.push("</section>") }
     }
     if html {
         let links = std.text.join(counts, "")
-        out.push("<p>$summary</p><nav aria-label='Tasks by status'>$links</nav><p>$note</p>$activity</header><main>")
+        out.push("<p>$summary · Compatible choices ${report.compatible} of ${report.ready} ready")
+        if !report.alert.is_empty() { out.push(" · <strong>${report.alert}</strong>") }
+        out.push("</p><p>Of those ready, ${report.occupied} overlap occupied scopes and ${report.conflicting} conflict with earlier proposals. ")
+        out.push("The oldest-first plan gives a lower bound. Another order may fit more.</p>")
+        out.push("<nav aria-label='Tasks by status'>$links</nav><p>$note</p>$activity</header><main>")
     } else {
         let totals = std.text.join(counts, " · ")
         out.push("$summary\n\n**$totals**\n\n$note\n")

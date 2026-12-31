@@ -161,12 +161,16 @@ priv fn apply_to_task(board: Board, mut task: Task, c: Command) -> str {
     ""
 }
 
+priv fn request_error(board: Board, id: str) -> str {
+    if board.revision == std.u64.MAX { return "revision exhausted" }
+    if !valid_token(id) { return "ID must be 1-64 ASCII letters, digits, dots, underscores or hyphens" }
+    ""
+}
+
 /// Replay and live requests share the same checks, including unused command fields.
 pub fn decide(board: Board, command: Command) -> Decision {
-    if board.revision == std.u64.MAX { return .Refused("revision exhausted") }
-    if !valid_token(command.id) {
-        return .Refused("ID must be 1-64 ASCII letters, digits, dots, underscores or hyphens")
-    }
+    let error = request_error(board, command.id)
+    if !error.is_empty() { return .Refused(error) }
     let index = task_index(board, command.id)
     let next = board.clone()
     if command.action == "add" || command.action == "add-plan" {
@@ -221,8 +225,13 @@ pub fn preview_claim(board: Board, task: Task) -> Decision {
 
 pub fn wait_reason(board: Board, task: Task) -> str {
     if task.lane != "ready" { return "" }
-    match preview_claim(board, task) {
-        .Applied(_) => ""
-        .Refused(reason) => reason
-    }
+    // Run the same decision checks on just the target, without copying the board.
+    let error = request_error(board, task.id)
+    if !error.is_empty() { return error }
+    let index = task_index(board, task.id)
+    if index == board.tasks.len() { return "unknown task ID" }
+    let target = board.tasks[index].clone()
+    apply_to_task(board, mut target, Command {
+        action: "claim", id: task.id.clone(), session: "probe", assignment: 0, value: "", scope: ""
+    })
 }

@@ -80,11 +80,24 @@ namespace remains `board`. Existing folders need no migration.
   and saves nothing. Hold the coordinator's writer lock, rerun the plan
   and recheck each selection before claiming. Claims still enforce only
   exact labels and prerequisites.
+  To check a minimum of N, run `plan --limit N` and compare the length of
+  `selected` with N. For example, three IDs from `plan --limit 3` meet a
+  three-worker target. Fewer IDs mean this greedy plan fell short. Its
+  size is a lower bound on the maximum because an older `paint` task can
+  exclude both `paint/red` and `paint/blue`. No setting is saved.
 * `summary` returns the revision, counts (including total and done), and
   five disjoint groups. `ready`, `active` (working only) and `review` list IDs.
   `waiting` gives each ID and the first claim refusal. `blocked` gives each
   ID and its recorded reason. Inspect review submissions with `show ID`.
   Use `active` for private recovery, including session, assignment and handoff.
+  HTML and `summary` also show how many individually claimable tasks
+  (`counts.ready`) fit together in the full plan (`counts.compatible`).
+  The remaining ready tasks overlap a held scope (`counts.occupied`) or
+  an earlier proposal (`counts.conflicting`), checking held scopes first.
+  See `plan` for the IDs and reasons. Unfinished prerequisites and exact
+  scope holds already appear in `waiting` and are excluded from ready.
+  The snapshot and JSON `alert` warn at zero or one compatible choice.
+  Otherwise `alert` is empty.
 * `active` returns all unfinished tasks as a JSON array. `list` summarizes
   them for people. `show ID` returns one task and `json` includes the
   revision and all tasks, including completed work.

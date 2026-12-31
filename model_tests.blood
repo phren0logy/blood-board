@@ -229,3 +229,16 @@ test "advisory batch checks reservations and proposals without changing exact cl
     b = accepted(b, request("done", "a", "fox", 1, "sealed"))
     assert plan_batch(b, 20).selected == ["b", "g", "h", "j"]
 }
+
+test "readiness agrees with claim previews at decision limits" {
+    let b = accepted(Board { revision: 0, tasks: [] }, add_task("kite", "silk"))
+    for i in 0..3 {
+        if i == 1 { b.tasks[0].assignment = std.u64.MAX }
+        if i == 2 { b.revision = std.u64.MAX }
+        let reason = wait_reason(b, b.tasks[0])
+        match preview_claim(b, b.tasks[0]) {
+            .Applied(_) => assert i == 0 && reason.is_empty()
+            .Refused(error) => assert i > 0 && reason == error
+        }
+    }
+}

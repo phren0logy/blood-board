@@ -20,6 +20,9 @@ pub fn next_tasks(board: Board, limit: u64) -> Vec<Task> {
 pub struct Counts {
     pub total: u64
     pub ready: u64
+    pub compatible: u64
+    pub occupied: u64
+    pub conflicting: u64
     pub waiting: u64
     pub active: u64
     pub blocked: u64
@@ -37,6 +40,7 @@ pub struct Attention {
 pub struct Summary {
     pub revision: u64
     pub counts: Counts
+    pub alert: str
     pub ready: Vec<str>
     pub waiting: Vec<Attention>
     pub active: Vec<str>
@@ -45,18 +49,20 @@ pub struct Summary {
 }
 
 pub fn coordinator_summary(board: Board) -> Summary {
+    let report = readiness(board)
     let ready: Vec<str> = []
     let waiting: Vec<Attention> = []
     let active: Vec<str> = []
     let blocked: Vec<Attention> = []
     let review: Vec<str> = []
     let done: u64 = 0
-    for task in board.tasks {
+    for i in 0..board.tasks.len() {
+        let task = board.tasks[i]
         match task.lane {
             "ready" => {
-                let reason = wait_reason(board, task)
+                let reason = report.reasons[i]
                 if reason.is_empty() { ready.push(task.id.clone()) }
-                else { waiting.push(Attention { id: task.id.clone(), reason: reason }) }
+                else { waiting.push(Attention { id: task.id.clone(), reason: reason.clone() }) }
             }
             "working" => active.push(task.id.clone())
             "blocked" => blocked.push(Attention { id: task.id.clone(), reason: task.note.clone() })
@@ -66,9 +72,11 @@ pub fn coordinator_summary(board: Board) -> Summary {
     }
     let counts = Counts {
         total: board.tasks.len(), ready: ready.len(), waiting: waiting.len(),
+        compatible: report.compatible, occupied: report.occupied, conflicting: report.conflicting,
         active: active.len(), blocked: blocked.len(), review: review.len(), done: done
     }
     Summary {
+        alert: report.alert,
         revision: board.revision, counts: counts, ready: ready, waiting: waiting,
         active: active, blocked: blocked, review: review
     }
@@ -81,17 +89,24 @@ priv struct Batch {
     pub skipped: Vec<Attention> = []
 }
 
-priv fn planning_labels(task: Task) -> Vec<str> {
-    if task.scopes.is_empty() { return [task.scope.clone()] }
-    task.scopes.clone()
+// Legacy tasks store a single literal scope. Borrow labels even in the
+// pairwise scan of a large disjoint batch.
+priv fn planning_label(task: Task, i: u64) -> view str {
+    if task.scopes.is_empty() { return task.scope }
+    task.scopes[i]
+}
+
+priv fn below(label: str, parent: str) -> bool {
+    label.len() > parent.len() && label.starts_with(parent) && label.byte(parent.len()) == 47
 }
 
 priv fn planning_conflict(task: Task, other: Task, source: str) -> str {
-    let held = planning_labels(other)
-    for a in planning_labels(task) {
-        for b in held {
+    for i in 0..std.num.max(1, task.scopes.len()) {
+        let a = planning_label(task, i)
+        for j in 0..std.num.max(1, other.scopes.len()) {
+            let b = planning_label(other, j)
             if a == b || (!a.starts_with("contract:") && !b.starts_with("contract:") &&
-                (a.starts_with("$b/") || b.starts_with("$a/"))) {
+                (below(a, b) || below(b, a))) {
                 return "scope $a overlaps $b on $source task ${other.id}"
             }
         }
@@ -99,29 +114,64 @@ priv fn planning_conflict(task: Task, other: Task, source: str) -> str {
     ""
 }
 
-priv fn planning_reason(board: Board, task: Task, selected: Vec<u64>) -> str {
-    let reason = wait_reason(board, task)
-    if !reason.is_empty() { return reason }
+priv struct Readiness {
+    pub reasons: Vec<str> = []
+    pub ready: u64 = 0
+    pub compatible: u64 = 0
+    pub occupied: u64 = 0
+    pub conflicting: u64 = 0
+    pub alert: str = ""
+}
+
+priv fn readiness(board: Board) -> Readiness {
+    let report = Readiness {}
+    let batch = scan_plan(board, board.tasks.len(), mut report)
+    report.compatible = batch.selected.len()
+    report.alert = match report.compatible {
+        0 => "No compatible choices in this plan."
+        1 => "Only one compatible choice in this plan."
+        _ => ""
+    }
+    report
+}
+
+priv fn planning_reason(board: Board, task: Task, selected: Vec<u64>, mut report: Readiness) -> str {
     for other in board.tasks {
         if !holds_scope(other) { continue }
         let conflict = planning_conflict(task, other, other.lane)
-        if !conflict.is_empty() { return conflict }
+        if !conflict.is_empty() {
+            report.occupied += 1
+            return conflict
+        }
     }
     for index in selected {
         let conflict = planning_conflict(task, board.tasks[index], "proposed")
-        if !conflict.is_empty() { return conflict }
+        if !conflict.is_empty() {
+            report.conflicting += 1
+            return conflict
+        }
     }
     ""
 }
 
 priv fn plan_batch(board: Board, limit: u64) -> Batch {
+    let report = Readiness {}
+    scan_plan(board, limit, mut report)
+}
+
+priv fn scan_plan(board: Board, limit: u64, mut report: Readiness) -> Batch {
     let batch = Batch { revision: board.revision }
     let selected: Vec<u64> = []
     for i in 0..board.tasks.len() {
         if selected.len() == limit { break }
-        let task = board.tasks[i].clone()
+        let task = board.tasks[i]
+        let reason = wait_reason(board, task)
+        report.reasons.push(reason.clone())
         if task.lane != "ready" { continue }
-        let reason = planning_reason(board, task, selected)
+        if reason.is_empty() {
+            report.ready += 1
+            reason = planning_reason(board, task, selected, mut report)
+        }
         if reason.is_empty() {
             selected.push(i)
             batch.selected.push(task.id.clone())

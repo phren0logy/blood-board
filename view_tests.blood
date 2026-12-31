@@ -181,3 +181,40 @@ test "supervision keeps every landing visible without assuming completion order"
         assert !text.contains("Latest")
     }
 }
+
+test "compatible choices warn when many ready cards share one scope" {
+    let b = Board { revision: 0, tasks: [] }
+    for i in 0..64 {
+        b.tasks.push(Task { session: "", assignment: 0, ..view_example("fold-$i", "ready") })
+    }
+    let report = coordinator_summary(b)
+    assert report.counts.ready == 64 && report.counts.compatible == 1
+    assert report.counts.conflicting == 63 && report.counts.occupied == 0
+    assert report.alert.contains("Only one")
+    let page = render_html(b)
+    assert page.contains("Compatible choices 1 of 64 ready") && page.contains(report.alert)
+    assert plan_batch(b, 3).selected == ["fold-0"]
+}
+
+test "compatible choices separate occupied scopes from dependencies and proposals" {
+    let b = Board { revision: 5, tasks: [
+        view_example("fold", "working")
+        Task { scope: "paper/red", ..view_example("red", "ready") }
+        Task { prerequisites: ["fold"], ..view_example("wait", "ready") }
+        view_example("same", "ready")
+    ] }
+    let report = coordinator_summary(b)
+    assert report.ready == ["red"] && report.counts.compatible == 0
+    assert report.counts.occupied == 1 && report.counts.conflicting == 0
+    assert report.waiting[0].reason == "waiting for prerequisite fold"
+    assert report.waiting[1].reason == "scope already held by task fold"
+    assert report.alert.contains("No compatible")
+    let page = render_html(b)
+    assert page.contains("Compatible choices 0 of 1 ready") && page.contains(report.alert)
+    b.tasks.push(Task { scope: "ink", ..view_example("ink", "ready") })
+    b.tasks.push(Task { scope: "glue", ..view_example("glue", "ready") })
+    let more = coordinator_summary(b)
+    assert more.counts.compatible == 2 && more.alert.is_empty()
+    assert !render_html(b).contains(report.alert)
+    assert plan_batch(b, 2).selected == ["ink", "glue"]
+}
