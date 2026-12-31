@@ -1,6 +1,7 @@
 namespace board
 
 priv const RECORD_LIMIT: u64 = 65536
+priv const RECEIPT: str = ".board-revision-"
 
 // The exact envelope and canonical std.Json spelling are part of the format.
 // Round-tripping also rejects extra keys, duplicate keys and additional fences.
@@ -34,20 +35,39 @@ pub fn load_board(root: str) -> Board needs { std.sys.Fs } fails { std.sys.IoErr
         e => fail e,
     }
     for raw in listing.invalid {
-        if std.bytes.starts_with(raw, "decision-") { fail std.Malformed { at: 0 } }
+        if std.bytes.starts_with(raw, "decision-") || std.bytes.starts_with(raw, RECEIPT) {
+            fail std.Malformed { at: 0 }
+        }
     }
     let names: Set<str> = Set.new()
+    let receipts: Set<str> = Set.new()
     for entry in listing.entries {
         if entry.name.starts_with("decision-") { let _ = names.insert(entry.name.clone()) }
+        if entry.name.starts_with(RECEIPT) { let _ = receipts.insert(entry.name.clone()) }
     }
     for revision in 1..=names.len() {
         let name = "decision-$revision.md"
         if !names.contains(name) { fail std.Malformed { at: revision } }
+        // Legacy and interrupted writes can lack a receipt, never the reverse.
+        let _ = receipts.remove("${RECEIPT}$revision")
         let command = read_command(std.path.join(root, name))?
         let .Applied(next) = decide(board, command) else { fail std.Malformed { at: revision } }
         board = next
     }
+    if receipts.len() != 0 { fail std.Malformed { at: board.revision } }
     board
+}
+
+// Each winner creates its own empty receipt after the decision is durable.
+// A delayed writer cannot replace evidence of a later revision.
+priv fn acknowledge(root: str, revision: u64) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let path = std.path.join(root, "${RECEIPT}$revision")
+    {
+        let fd = std.sys.Fs.open(path, .CreateNew)?
+        defer std.sys.Fs.close(move fd)?
+        std.sys.Fs.sync(fd, .Stable)?
+    }
+    std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(root))?
 }
 
 // AtomicFile.commit replaces the target. Instead, link a complete, flushed
@@ -90,5 +110,7 @@ pub fn save_board(root: str, before: Board, command: Command, after: Board) -> b
             dir = parent
         }
     }
-    publish_record(root, after.revision, text)?
+    if !publish_record(root, after.revision, text)? { return false }
+    acknowledge(root, after.revision)?
+    true
 }

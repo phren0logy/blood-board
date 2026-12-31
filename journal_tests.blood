@@ -37,7 +37,7 @@ test "journal reopens a lost response and refuses both stale writers" {
         // Simulate the loser reaching link after passing its snapshot check.
         assert !publish_record(root, 1, record_text(fox))?
         assert load_board(root)? == first
-        assert std.sys.Fs.list(root)?.len() == 1
+        assert std.sys.Fs.list(root)?.len() == 2
     }
 }
 
@@ -79,5 +79,71 @@ test "journal replays revisions in numeric order" {
             board = next
         }
         assert load_board(root)? == board
+    }
+}
+
+test "journal rejects loss of the last acknowledged claim on reopen and save" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let root = dir.path()
+        let empty = load_board(root)?
+        let add = journal_add("reed")
+        let .Applied(ready) = decide(empty, add) else { fail std.Malformed { at: 0 } }
+        assert save_board(root, empty, add, ready)?
+        let claim = Command { action: "claim", id: "reed", session: "moss", assignment: 0, value: "", scope: "" }
+        let .Applied(held) = decide(ready, claim) else { fail std.Malformed { at: 0 } }
+        assert save_board(root, ready, claim, held)?
+        assert load_board(root)? == held
+        std.sys.Fs.remove(dir.join("decision-2.md")?)?
+        assert journal_rejected(root)
+        claim.session = "dune"
+        let .Applied(duplicate) = decide(ready, claim) else { fail std.Malformed { at: 0 } }
+        let result: Option<bool> = try save_board(root, ready, claim, duplicate)
+        assert result.is_none()
+        assert !std.sys.Fs.exists(dir.join("decision-2.md")?)?
+    }
+}
+
+test "journal replays an interrupted claim and a late receipt cannot hide newer loss" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let root = dir.path()
+        // A legacy board has no receipts. Opening it must not migrate it.
+        std.sys.write_text(dir.join("decision-1.md")?, record_text(journal_add("kite")))?
+        let ready = load_board(root)?
+        assert std.sys.Fs.list(root)?.len() == 1
+        let claim = Command { action: "claim", id: "kite", session: "fern", assignment: 0, value: "", scope: "" }
+        let .Applied(held) = decide(ready, claim) else { fail std.Malformed { at: 0 } }
+        // Pause the winner after directory sync, before its receipt. A rival
+        // that already checked the same snapshot still cannot win the link.
+        assert publish_record(root, 2, record_text(claim))?
+        claim.session = "ash"
+        assert !publish_record(root, 2, record_text(claim))?
+        assert load_board(root)? == held
+        assert decide(held, claim) is .Refused(_)
+        let add = journal_add("glider")
+        let .Applied(next) = decide(held, add) else { fail std.Malformed { at: 0 } }
+        assert save_board(root, held, add, next)?
+        assert load_board(root)? == next
+        acknowledge(root, 2)?
+        assert load_board(root)? == next
+        std.sys.Fs.remove(dir.join("decision-3.md")?)?
+        assert journal_rejected(root)
+    }
+}
+
+test "journal rejects a lone receipt and invalid receipt names" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let root = dir.path()
+        acknowledge(root, 1)?
+        assert journal_rejected(root)
+        std.sys.write_text(dir.join("decision-1.md")?, record_text(journal_add("finch")))?
+        assert load_board(root)?.revision == 1
+        std.sys.write_text(dir.join(".board-revision-01")?, "")?
+        assert journal_rejected(root)
     }
 }

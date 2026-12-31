@@ -76,4 +76,28 @@ Regenerate snapshots after changes. Keep one writable folder and avoid
 live synchronized copies. Session IDs are labels. Anyone with write access
 can alter the files. Keep secrets and private conversations out of the board.
 
+## Journal recovery
+
+Keep hidden files in backups. After flushing each `decision-N.md` and its
+directory entry, the writer creates an empty `.board-revision-N` file and
+flushes it and the directory before reporting success. Each revision has
+its own receipt, so writers can finish in either order. The decision still
+wins its position through an exclusive hard link.
+
+On reopen, every receipt must match a decision. If even the last acknowledged
+decision is missing, reads and writes fail. Stop assigning work and restore
+a verified copy including that decision. Never delete receipts to resume.
+Use this version for all coordinators. Older versions ignore receipts.
+
+Legacy decisions and complete decisions published just before an interruption
+can lack receipts. They still replay, including any claims. Inspect the board
+before retrying an uncertain write. Opening a folder creates no receipts for
+earlier decisions.
+
+This local check detects a missing decision while its receipt survives.
+It cannot detect rollback of the whole folder, loss of both files, or
+deletion of an unreceipted final decision. There is no external service
+or independent history outside the folder. Keep backups and stop writers
+before making any manual changes.
+
 [Design and recovery](DESIGN.md) · [MIT license](LICENSE)
