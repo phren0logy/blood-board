@@ -189,47 +189,52 @@ priv fn trial_error(error: str, next: str) -> Option<CliError> {
     .Some(CliError { error: error.clone(), next: next.clone() })
 }
 
-priv fn trial_outcome_mismatch(lane: str, failed: str) -> Option<CliError> {
+priv fn trial_outcome_mismatch(lane: str) -> Option<CliError> {
     if lane == "done" {
         return trial_error(
-            "Cannot record failed=yes on a done task: failed=yes marks an assignment that failed to land, not a negative experimental outcome",
-            "Nothing saved. Rerun trial-end with failed=no for a completed assignment (including a negative experimental or investigation finding), or failed=unknown if assignment failure is undetermined.",
+            "The assignment is complete. A negative finding still counts as completed work.",
+            "Nothing saved. Retry trial-end with failed=no, or failed=unknown if unsure.",
         )
     }
-    let land_step = match lane {
-        "review" => "verify the submission and record done"
-        "blocked" => "resume, submit and record verified done"
-        _ => "submit and record verified done"
+    match lane {
+        "review" => trial_error(
+            "Task is in review. Nothing saved.",
+            "After verification, run done, then trial-end. Use failed=yes before replace only if the assignment failed.",
+        )
+        "blocked" => trial_error(
+            "Task is blocked. Nothing saved.",
+            "After resolving the blocker, run resume, submit, done, then trial-end. Use failed=yes before replace only if the assignment failed.",
+        )
+        _ => trial_error(
+            "Task is still working. Nothing saved.",
+            "After verification, run submit, done, then trial-end. Use failed=yes before replace only if the assignment failed.",
+        )
     }
-    trial_error(
-        "Cannot record failed=$failed while task is $lane: failed=$failed requires a done task, while unlanded trial-end only records terminal assignment failure (failed=yes)",
-        "Nothing saved. If the assignment completed (including a negative experimental finding), $land_step first and rerun trial-end with failed=$failed; if the assignment terminally failed and will not land, rerun trial-end with failed=yes before replace; otherwise leave trial-end open while work continues.",
-    )
 }
 
 // All trial decisions are local to the sidecar. They never authorize a
 // transition, modify a revision or change which model a writer must use.
 priv fn change_trial(mut rows: Vec<Trial>, args: Vec<str>, b: Board, facts: Map<str, Evidence>) -> Option<CliError> {
     if args.len() < 6 || args.len() > 15 {
-        return trial_error("Invalid trial arguments", "Nothing saved. Run bboard --help for trial-start, trial-end and trial-fixes syntax.")
+        return trial_error("Invalid trial arguments", "Nothing saved. Run bboard --help for trial command usage.")
     }
     let n = std.num.parse_u64(args[4]) ?? 0
     let i = task_index(b, args[2])
     if i == b.tasks.len() || n == 0 || args[4] != "$n" || b.tasks[i].session != args[3] ||
         b.tasks[i].assignment != n {
-        return trial_error("Unknown or stale assignment", "Nothing saved. Check the current task ID, session and assignment number with show or active before retrying.")
+        return trial_error("Unknown or stale assignment", "Nothing saved. Check show or active for the current session and assignment.")
     }
     let task = b.tasks[i]
     let e = facts.get("${task.id}:$n") ?? Evidence {}
     let invalid = "Invalid, missing or repeated trial field"
-    let invalid_next = "Nothing saved. Supply each key=value field once using accepted codes or unknown; run bboard --help for valid fields."
+    let invalid_next = "Nothing saved. Give each field once with an accepted value or unknown. See bboard --help."
     if args[1] == "trial-start" {
         if task.lane != "working" || e.submissions != 0 || !e.granted {
-            return trial_error("Launch no longer eligible", "Nothing saved. Record trial-start only while the assignment is working and before its first submission.")
+            return trial_error("Launch no longer eligible", "Nothing saved. Run trial-start while working, before the first submit.")
         }
         for t in rows {
             if t.id == task.id && t.assignment == n {
-                return trial_error("Forecast already recorded", "Nothing saved. Each assignment records one trial-start; record trial-end after done or upon terminal assignment failure.")
+                return trial_error("Forecast already recorded", "Nothing saved. Run trial-end after done, or before replace if the assignment failed.")
             }
         }
         let .Some(f) = trial_fields(args) else { return trial_error(invalid, invalid_next) }
@@ -249,18 +254,18 @@ priv fn change_trial(mut rows: Vec<Trial>, args: Vec<str>, b: Board, facts: Map<
         if t.id != task.id || t.assignment != n { continue }
         if args[1] == "trial-fixes" {
             let .Some(o) = t.finish.clone() else {
-                return trial_error("Missing finish", "Nothing saved. Record trial-end on the done assignment before updating cumulative trial-fixes.")
+                return trial_error("Missing finish", "Nothing saved. Run trial-end after done before trial-fixes.")
             }
             if task.lane != "done" || args.len() != 6 || !measurement(args[5]) ||
                 args[5] == "unknown" || (std.num.parse_u64(args[5]) ?? 0) < (std.num.parse_u64(o.fixes) ?? 0) {
-                return trial_error("Expected a cumulative fix count after landing", "Nothing saved. After done and trial-end, pass one whole decimal count at least the recorded fixes count.")
+                return trial_error("Expected a cumulative fix count after landing", "Nothing saved. Pass a whole count at least the recorded fixes after done.")
             }
             o.fixes = args[5].clone()
             t.finish = .Some(o)
             return .None
         }
         if t.finish.is_some() {
-            return trial_error("Finish already recorded", "Nothing saved. trial-end is recorded once per assignment; use trial-fixes after done to update post-landing fix counts.")
+            return trial_error("Finish already recorded", "Nothing saved. Use trial-fixes after done to update cumulative fixes.")
         }
         let .Some(f) = trial_fields(args) else { return trial_error(invalid, invalid_next) }
         let o = Outcome {
@@ -272,12 +277,12 @@ priv fn change_trial(mut rows: Vec<Trial>, args: Vec<str>, b: Board, facts: Map<
         }
         if f.len() != 0 || !valid_outcome(o) { return trial_error(invalid, invalid_next) }
         if (task.lane == "done") == (o.failed == "yes") {
-            return trial_outcome_mismatch(task.lane, o.failed)
+            return trial_outcome_mismatch(task.lane)
         }
         t.finish = .Some(o)
         return .None
     }
-    trial_error("Missing forecast", "Nothing saved. Record trial-start while working before the first submission; assignments without trial-start are excluded from trials.")
+    trial_error("Missing forecast", "Nothing saved. Run trial-start while working, before the first submit.")
 }
 
 priv fn run_trial(args: Vec<str>, window: ActivityWindow) -> u8

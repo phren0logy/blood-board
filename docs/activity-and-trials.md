@@ -98,18 +98,15 @@ identity). Omitted optional fields default to `unknown`.
 | model | sol, astra, gpt-6.2-sol, gpt-6.3-sol, gpt-6.3-astra, gpt-5.5, gpt-5.4, gpt-5.4-mini, gpt-5.3-codex, gemini-4-neon, gemini-4-carbon, claude-sonnet-5-6, claude-opus-5-6, other |
 | effort | none, minimal, low, medium, high, xhigh, max |
 | actual | Up to 8 confirmed `model/effort` pairs in order, joined by `+` |
-| escalated, failed | yes, no |
+| escalated, failed | yes, no, unknown |
 | Optional risk | ordinary, high |
 | Optional why, cause, surprise | known-pattern, rule-interaction, ambiguity, new-invariant, shared-default, scope, dependency, review, defect, tooling, interruption, capacity, other, none |
 | Optional fixes, elapsed_s, tokens | Whole decimal counts `0`–`1000000000000`, no leading zeroes |
 
 * Keep reviews and high-risk work in `protected`. Record one `trial-end` after
-  `done`, or a terminal `failed=yes` before `replace`. `failed` records whether
-  the *assignment* failed to land, not whether an investigation or experiment
-  produced a negative finding: after `done` (including a negative experimental
-  outcome), pass `failed=no` (or `failed=unknown` when assignment failure is
-  undetermined); while `working`, `blocked` or in `review`, `trial-end` accepts
-  only `failed=yes` for a terminal assignment failure before `replace`. Leave
+  `done` (`failed=no`, or `failed=unknown` if unsure), or `failed=yes` before
+  `replace` when the assignment itself failed. A negative experimental finding
+  that lands as `done` still counts as completed work (`failed=no`). Leave
   unresolved assignments open. `replace` starts a new assignment; an escalation
   within the same assignment keeps its forecast and original arm (record all
   attempts together). Supply measured wall seconds and attributable token totals

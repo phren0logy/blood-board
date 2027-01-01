@@ -57,15 +57,14 @@ Quick workflow (prefer bounded plan/recommend and changes --since N for routine 
                             UTC seconds YYYY-MM-DDTHH:MM:SSZ, either order
   trial-start ID SESSION N utc=UTC component=C kind=K pred=1|2|3 size=S|M|L
                             arm=A model=M effort=E [risk=R] [why=W]
-                            Record once while working, before first submit (sidecar only, no revision change)
+                            Record once while working, before first submit (sidecar only)
   trial-end ID SESSION N observed=D actual_size=S actual=MODEL/EFFORT[+...]
                             escalated=yes|no|unknown failed=yes|no|unknown [fixes=N] [elapsed_s=N]
                             [tokens=N] [cause=C] [surprise=S]
-                            failed marks assignment failure to land, not a negative experimental finding:
-                            after done (even if an experiment failed), use failed=no or failed=unknown;
-                            before done, use failed=yes only for terminal assignment failure before replace
+                            After done (negative findings included), use failed=no or failed=unknown.
+                            Before done, use failed=yes only before replace when the assignment failed.
   trial-fixes ID SESSION N COUNT
-                            Update cumulative post-landing fixes (>= recorded fixes) after done and trial-end
+                            Update cumulative fixes after done and trial-end
   trial-report [--since UTC] [--until UTC]
                             Launch groups and assignment windows from dispatch to first stop
                             Only closed windows count. Time assigned does not measure coding.
