@@ -117,10 +117,11 @@ grant no claim. Done and declined tasks are closed. The equivalent
   ones—and saves nothing. Claim each task before launching work.
 * `plan --limit N [--only ID]...` adds an advisory slash-overlap check against
   working, blocked, review and already-selected tasks. JSON includes `revision`,
-  `selected` IDs in creation order and `skipped` IDs with reasons. An unfinished
-  prerequisite comes first. Otherwise `plan`, `recommend`, `health` and both
-  [reserve plans](reserve.md) list every overlapping label pair for every
-  active holder, with its lane and ID. If only the proposed batch conflicts,
+  `selected` IDs in creation order and `skipped` IDs with reasons.
+  `plan`, `recommend`, `health` and both [reserve plans](reserve.md) list
+  all unfinished prerequisites in declaration order, then every overlapping
+  label pair for every active holder with its lane and ID. This includes
+  scopes held by the prerequisites themselves. If only the proposed batch conflicts,
   the reason names the first conflicting pick.
   A literal `paint` conflicts with `paint/red`, while `paint/red`,
   `paint/redder` and `paint/blue` can run together. Paths are never normalized.
@@ -145,6 +146,18 @@ grant no claim. Done and declined tasks are closed. The equivalent
   `--limit`). Default `selected` ordering never changes automatically; claim
   from an alternative `selected` set one task at a time with `--if-revision`
   and rerun `recommend` before each next claim.
+  * When `selected` is empty, read `unblock_requirements` for each ready
+    candidate blocked by prerequisites or held scopes within the filter.
+    Each row gives the task `id`, its `unfinished_prerequisites` (by `id`),
+    `other_scope_holders` (by `holder`) and `next`. Both lists give the
+    current `lane` and distinct `colliding_held_scopes` for each task.
+    A prerequisite appears only in the first list, even when it also holds
+    a conflicting scope. Any pick leaves `unblock_requirements` empty.
+
+    For example, glaze needs kiln to land and must edit a file under
+    `craft/press`, held by blocked task press. Kiln must reach `done` because
+    `rescope` cannot remove `--after`. Keep the press reservation until its
+    reopen condition clears. Resolve the overlap and replan before claiming.
   * `doc_overlaps` flags ready tasks with completed prerequisites and at least
     one non-Markdown scope. Every collision across all holders and selected
     picks must be an exact shared `.md` label outside `contract:`. Each entry
@@ -217,7 +230,8 @@ required reservation and replan before claiming. Reports release nothing.
   `conflicting_choices`) from ready tasks in `blocked_prerequisites` and
   `blocked_scopes`, alongside `pending_proposals`, `outstanding_review`,
   `missing_handoffs`, `sessions`, `handoff_check` and
-  `claims_needing_attention`. `sessions` counts distinct session labels holding
+  `claims_needing_attention`. Inspect session names and blocker notes privately
+  with `show ID` or `active`. `sessions` counts distinct session labels holding
   active cards (`distinct_sessions`, `multi_card_sessions`,
   `shared_session_cards`) without treating session labels as people.
   `handoff_check` lists actionable IDs (`action_ids`) and per-card `items`
@@ -250,10 +264,15 @@ required reservation and replan before claiming. Reports release nothing.
     compatible narrower tasks, `summary`, `next` and `refill.next` point to
     `recommend` `alternatives`. Supply a positive count up to
     9223372036854775807 or omit the writer count to leave `refill` null.
-  * `integration_candidates` lists each waiting task whose remaining
-    prerequisites are all in review. Check the IDs in `awaiting_review`,
-    verify the submissions and record each landing or return. Replan before
-    claiming. Every `--after` must still be done and scopes must be free.
+  * A task waiting on both prerequisites and scopes stays in
+    `blocked_prerequisites`. Its reason lists both. When there are no picks,
+    the corresponding resume option includes `held_scope_overlap` evidence.
+  * `integration_candidates` and the snapshot flag a waiting task only when
+    every unfinished prerequisite is in review and no task outside that
+    review set holds an overlapping scope. Check the IDs in `awaiting_review`,
+    verify the submissions and record each landing or return. A return keeps
+    the scopes held and dependents waiting. Replan before claiming. Every
+    `--after` must still be done and scopes must be free.
 * `changes --since REVISION` returns an ordered read-only journal delta after
   `REVISION` with `since`, the current `revision` cursor and transition entries
   (`revision`, `id`, `action`, `from_lane`, `lane`, `session`, `assignment`,

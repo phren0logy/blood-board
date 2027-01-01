@@ -29,10 +29,10 @@ priv fn cli_commands() -> Vec<CliCommand> {
         CliCommand { action: "scope-check", section: "Planning & inspection", usage: "scope-check ID [--prefix P] [--stdin|--stdin-nul|--patch] [LABEL]...", summary: "Compare labels or piped git diff (<=1 MiB) with scopes; never runs git or claims. See bboard guide scopes.\n    Example: git diff -z --name-status | bboard DIR scope-check kite --prefix workshop --stdin-nul" },
         CliCommand { action: "next", section: "Planning & inspection", usage: "next --limit N", summary: "Up to N disjoint ready tasks with slash overlap checks, oldest first (N > 0)." },
         CliCommand { action: "plan", section: "Planning & inspection", usage: "plan --limit N [--only ID]...", summary: "Advisory JSON batch with slash overlap checks. $HELD_HELP" },
-        CliCommand { action: "recommend", section: "Planning & inspection", usage: "recommend [--limit N] [--only ID]...", summary: "Rank claimable tasks by freed dependents. Surfaces wider compatible alternatives keeping other picks.\n    $DOC_HELP $BOTTLENECK_HELP\n    Example: bboard DIR recommend --limit 2 --only kiln --only loom" },
+        CliCommand { action: "recommend", section: "Planning & inspection", usage: "recommend [--limit N] [--only ID]...", summary: "Rank claimable tasks by freed dependents. Surfaces wider compatible alternatives keeping other picks.\n    $UNBLOCK_HELP\n    $DOC_HELP $BOTTLENECK_HELP\n    Example: bboard DIR recommend --limit 2 --only kiln --only loom" },
         CliCommand { action: "reserve", section: "Planning & inspection", usage: "reserve --lead NAME TARGET available|held (--empty|--only ID...) [--sample ID]...", summary: "Independent lead plans, joint allocation and two-batch shortfall at one revision." },
         CliCommand { action: "summary", section: "Planning & inspection", usage: "summary", summary: "JSON counts, task IDs and reasons by status." },
-        CliCommand { action: "health", section: "Planning & inspection", usage: "health [--writers N] [--as-of UTC --stale-after S]", summary: "Availability, sessions, handoff checks, held_bottlenecks and resume guidance (read-only)." },
+        CliCommand { action: "health", section: "Planning & inspection", usage: "health [--writers N] [--as-of UTC --stale-after S]", summary: "Availability, session counts, handoff checks, held_bottlenecks and resume guidance (read-only).\n    $INTEGRATION_HELP" },
         CliCommand { action: "changes", section: "Planning & inspection", usage: "changes --since REV", summary: "Ordered journal delta after REV with current revision cursor and creation intake." },
         CliCommand { action: "wake", section: "Planning & inspection", usage: "wake --since REV [--only ID]...", summary: "Dry-run wake check for newly eligible claims or unhandled submissions." },
         CliCommand { action: "watch", section: "Planning & inspection", usage: "watch --state PATH --only ID... [--rebind] [--interval-ms N] [--max-polls N|--once]", summary: "Watch journal with bound --only set (plain watch creates no state; --rebind changes set)." },
@@ -178,6 +178,9 @@ Invented multi-step workflow:
   2. Pick disjoint work (prefer bounded plan/recommend over full dumps):
      bboard DIR plan --limit 2
      bboard DIR recommend --limit 2
+     If no picks fit, read unblock_requirements. Every --after task must reach done.
+     Keep intentional holds until their reopen conditions clear. Check actual paths with
+     scope-check before any rescope on an upgraded board, then replan.
   3. Claim with the returned revision guard (replan before each next claim):
      bboard DIR claim kite lark --if-revision 3
   4. Record private handoff, submit for review, verify landing, then close:

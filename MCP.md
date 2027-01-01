@@ -65,9 +65,24 @@ short. Journal deltas omit context edits.
 
 Recommendations default to all compatible picks. Planning tools (`board_plan`,
 `board_recommend`, `board_reserve`) never claim work or save holds.
-These tools and `board_health` report unfinished prerequisites first. For
-held conflicts they list every overlapping label pair with each holder's
-lane and ID. Conflicts within a batch name the first conflicting pick.
+These tools and `board_health` list all unfinished prerequisites in declaration
+order, then every overlapping label pair with each holder's lane and ID,
+including holders that are also prerequisites. Conflicts within a batch
+name the first conflicting pick.
+
+When `selected` is empty, `board_recommend` returns one `unblock_requirements`
+row per ready candidate in `only` (all by default) waiting on prerequisites
+or scopes. Each row gives `id`, `unfinished_prerequisites` (by `id`),
+`other_scope_holders` (by `holder`) and `next`. Both lists include `lane`
+and distinct `colliding_held_scopes`. A prerequisite appears only in the
+first list, even if it holds scopes. Every prerequisite must reach `done`.
+`board_rescope` cannot clear a prerequisite. Resolve any remaining overlaps
+and replan. When any pick fits, `unblock_requirements` is empty.
+
+`board_health` keeps tasks with both kinds of blocker in `blocked_prerequisites`
+and adds `held_scope_overlap` to that resume option's evidence.
+`integration_candidates` lists a waiting task only if every unfinished
+prerequisite is in review and no holder outside `awaiting_review` overlaps it.
 
 `board_recommend` returns one `doc_overlaps` entry per blocker when a ready
 task has completed prerequisites, at least one non-Markdown scope and only

@@ -720,6 +720,60 @@ test "MCP and CLI health expose no-ready-work resume guidance without leaking pr
     }
 }
 
+test "CLI and MCP explain compound blockers privately and forecast only after the outside hold clears" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let root = dir.join("pottery")?
+        provide { std.sys.Stdio.Capture } {
+            assert run_cli([root.clone(), "add", "kiln", "Fire kiln", "craft/kiln.blood"])? == 0
+            assert run_cli([root.clone(), "claim", "kiln", "private-wren"])? == 0
+            assert run_cli([root.clone(), "submit", "kiln", "private-wren", "1", "private-patch"])? == 0
+            assert run_cli([root.clone(), "add", "press", "Set press", "craft/press", "--scope", "craft/docs/guide.md"])? == 0
+            assert run_cli([root.clone(), "claim", "press", "private-owl"])? == 0
+            assert run_cli([root.clone(), "handoff", "press", "private-owl", "1", "private-brief"])? == 0
+            assert run_cli([root.clone(), "block", "press", "private-owl", "1", "private-drying"])? == 0
+            assert run_cli([root.clone(), "add", "glaze", "Glaze plate", "craft/glaze.blood", "--scope", "craft/press/plate.blood", "--after", "kiln"])? == 0
+            let before = load_board(root)?
+            let input = call_frame("recommend", "{}")
+            input.push(call_frame("health", "{}"))
+            let replies = exchange(root, input)?
+            std.sys.Stdio.Capture.clear_stdout()
+            assert run_cli([root.clone(), "recommend"])? == 0
+            let cli = std.sys.Stdio.Capture.stdout_text()?
+            let rec = std.json.Cursor.new(replies[0]).field("result")?.field("structuredContent")?.decode<Recommendation>()?
+            assert std.json.encode(rec) == cli.trim()
+            let reason = "waiting for prerequisite kiln; scope craft/press/plate.blood overlaps craft/press on blocked task press"
+            assert rec.selected.is_empty() && rec.blocked[0].reason == reason
+            assert rec.held_bottlenecks.is_empty() && rec.doc_overlaps.is_empty()
+            let row = rec.unblock_requirements[0]
+            assert std.json.encode(row.unfinished_prerequisites) == r#"[{"id":"kiln","lane":"review","colliding_held_scopes":[]}]"#
+            assert std.json.encode(row.other_scope_holders) == r#"[{"holder":"press","lane":"blocked","colliding_held_scopes":["craft/press"]}]"#
+            assert row.next.contains("done") && row.next.contains("--after") && row.next.contains("reopen")
+            std.sys.Stdio.Capture.clear_stdout()
+            assert run_cli([root.clone(), "health"])? == 0
+            let health = std.sys.Stdio.Capture.stdout_text()?
+            for output in [cli, health.clone(), replies[0].clone(), replies[1].clone()] {
+                assert !output.contains("private-") && !output.contains(root)
+            }
+            let h = std.json.decode<Health>(health)?
+            let public = std.json.Cursor.new(replies[1]).field("result")?.field("structuredContent")?.decode<PublicHealth>()?
+            assert h.integration_candidates.is_empty() && public.integration_candidates.is_empty()
+            assert h.blocked_prerequisites[0].reason == reason && public.resume == h.resume
+            let options = [o.clone() for o in h.resume.options if o.kind == "blocked_prerequisites"]
+            assert options[0].evidence.contains("held_scope_overlap") && options[0].next.contains("overlapping held scopes")
+            assert load_board(root)? == before
+            assert run_cli([root.clone(), "resume", "press", "private-owl", "1"])? == 0
+            assert board_health(load_board(root)?).integration_candidates.is_empty()
+            assert run_cli([root.clone(), "submit", "press", "private-owl", "1", "draft"])? == 0
+            assert run_cli([root.clone(), "done", "press", "private-owl", "1", "checked"])? == 0
+            let after = exchange(root, call_frame("health", "{}"))?[0]
+            let candidate = std.json.Cursor.new(after).field("result")?.field("structuredContent")?.field("integration_candidates")?.index(0)?.decode<IntegrationCandidate>()?
+            assert candidate.id == "glaze" && candidate.awaiting_review == ["kiln"]
+        }
+    }
+}
+
 test "CLI and MCP expose Markdown overlap advice across reopen with guarded claims enforced" {
     provide { std.sys.Host } {
         let dir = std.r#test.TempDir.new()?

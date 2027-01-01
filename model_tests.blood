@@ -411,6 +411,51 @@ test "health explains lack of work unclaimed choices claims attention and unknow
     assert single.conflicting_choices.len() == 1 && single.conflicting_choices[0].id == "choice_b"
 }
 
+test "empty recommendations distinguish ordered prerequisites from other scope holders" {
+    let b = Board { revision: 0, tasks: [] }
+    for id in ["clay", "sand", "stone"] {
+        b = accepted(b, add_task(id, id))
+        b = accepted(b, request("claim", id, "swift", 0, ""))
+    }
+    b = accepted(b, request("block", "sand", "swift", 1, "rest"))
+    b = accepted(b, planned("tile", ["sand/red", "sand/blue", "stone/edge"], ["sand", "clay"]))
+    b = accepted(b, add_task("cup", "stone"))
+    b = accepted(b, add_task("free", "wheel"))
+    assert recommend_candidates(b, 1, []).unblock_requirements.is_empty()
+    let only: Vec<str> = ["cup", "clay", "tile"]
+    let rec = recommend_candidates(b, 1, only)
+    assert rec.unblock_requirements.len() == 2 && rec.unblock_requirements[1].id == "cup"
+    assert rec.unblock_requirements[1].unfinished_prerequisites.is_empty()
+    let row = rec.unblock_requirements[0]
+    assert row.id == "tile" && row.unfinished_prerequisites.len() == 2
+    assert row.unfinished_prerequisites[0].id == "sand" && row.unfinished_prerequisites[0].colliding_held_scopes == ["sand"]
+    assert row.unfinished_prerequisites[1].id == "clay" && row.unfinished_prerequisites[1].lane == "working"
+    assert row.other_scope_holders.len() == 1 && row.other_scope_holders[0].holder == "stone"
+    assert row.next.contains("reopen") && row.next.contains("board_scope_check") && row.next.contains("board_rescope")
+    assert plan_candidates(b, 1, only).skipped[0].reason == "waiting for prerequisite sand; waiting for prerequisite clay; scope sand/red overlaps sand on blocked task sand; scope sand/blue overlaps sand on blocked task sand; scope stone/edge overlaps stone on working task stone"
+    b.tasks[3].assignment = std.u64.MAX
+    assert recommend_candidates(b, 1, ["tile"]).unblock_requirements.is_empty()
+    b.revision = std.u64.MAX
+    assert recommend_candidates(b, 1, only).unblock_requirements.is_empty()
+}
+
+test "integration forecasts exclude outside holders but allow a review prerequisite to hold its own scope" {
+    let b = Board { revision: 0, tasks: [] }
+    for id in ["frame", "hinge"] {
+        b = accepted(b, add_task(id, id))
+        b = accepted(b, request("claim", id, "wren", 0, ""))
+        b = accepted(b, request("submit", id, "wren", 1, "draft"))
+    }
+    b = accepted(b, planned("door", ["frame/top", "hinge/pin"], ["frame"]))
+    let health = board_health(b)
+    assert health.integration_candidates.is_empty()
+    assert health.next.contains("return keeps the scopes held")
+    assert !render_html(b).contains("Integration candidate.")
+    b = accepted(b, request("done", "hinge", "wren", 1, "fitted"))
+    assert board_health(b).integration_candidates[0].awaiting_review == ["frame"]
+    assert render_html(b).contains("Integration candidate. Review and land frame")
+}
+
 test "two batches count compatible work and keep integration candidates waiting" {
     let b = Board { revision: 0, tasks: [] }
     for id in ["rim", "hub", "axle"] {

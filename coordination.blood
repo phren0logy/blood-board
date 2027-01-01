@@ -688,7 +688,9 @@ priv fn held_conflict_except(board: Board, task: Task, excluded_id: str) -> str 
     ""
 }
 
-priv const HELD_HELP: str = "After prerequisites, see every overlapping label pair with each holding task and its lane."
+priv const HELD_HELP: str = "Reasons list all unfinished prerequisites, then every overlapping label pair with each holder and lane."
+priv const UNBLOCK_HELP: str = "With no picks, unblock_requirements lists each waiting candidate's unfinished prerequisites, other scope holders, lanes, conflicting labels and next steps."
+priv const INTEGRATION_HELP: str = "integration_candidates lists tasks that could be claimed once their review prerequisites land."
 priv const DOC_HELP: str = "Advisory doc_overlaps identifies exact .md conflicts with picks or holders by blocking_pick and blocking_lane."
 priv const DOC_RULE: str = "Requires a non-Markdown scope and no other conflicts. contract: labels never qualify as docs."
 priv const BOTTLENECK_HELP: str = "held_bottlenecks shows which extra tasks could fit alongside picks if one holder's scopes cleared."
@@ -698,15 +700,50 @@ priv struct ScopeConflict {
     pairs: Vec<ScopeOverlap>
 }
 
-priv fn prerequisite_wait(board: Board, task: Task, except: str = "") -> str {
+@derive(std.Json)
+pub struct UnfinishedPrerequisite {
+    pub id: str
+    pub lane: str
+    pub colliding_held_scopes: Vec<str> = []
+}
+
+@derive(std.Json)
+pub struct OtherScopeHolder {
+    pub holder: str
+    pub lane: str
+    pub colliding_held_scopes: Vec<str>
+}
+
+@derive(std.Json)
+pub struct UnblockRequirement {
+    pub id: str
+    pub unfinished_prerequisites: Vec<UnfinishedPrerequisite>
+    pub other_scope_holders: Vec<OtherScopeHolder> = []
+    pub next: str = ""
+}
+
+priv fn unfinished_prerequisites(board: Board, task: Task, except: str = "") -> Vec<UnfinishedPrerequisite> {
+    let unfinished: Vec<UnfinishedPrerequisite> = []
     for id in task.prerequisites {
         if id == except { continue }
         let i = task_index(board, id)
-        if i == board.tasks.len() || board.tasks[i].lane != "done" {
-            return "waiting for prerequisite $id"
+        let lane = if i == board.tasks.len() { "unknown" } else { board.tasks[i].lane.clone() }
+        if lane != "done" {
+            unfinished.push(UnfinishedPrerequisite { id: id.clone(), lane })
         }
     }
-    ""
+    unfinished
+}
+
+priv fn held_overlaps(board: Board, task: Task) -> Vec<ScopeConflict> {
+    let conflicts: Vec<ScopeConflict> = []
+    for i in 0..board.tasks.len() {
+        let other = board.tasks[i]
+        if !holds_scope(other) { continue }
+        let pairs = scope_overlaps(task, other)
+        if !pairs.is_empty() { conflicts.push(ScopeConflict { index: i, pairs }) }
+    }
+    conflicts
 }
 
 // Ready tasks only. Keep every pair for planning, without changing the
@@ -714,18 +751,16 @@ priv fn prerequisite_wait(board: Board, task: Task, except: str = "") -> str {
 priv fn planning_wait(board: Board, task: Task, mut holders: Vec<ScopeConflict>) -> str {
     let error = request_error(board, task.id)
     if !error.is_empty() { return error }
-    let waiting = prerequisite_wait(board, task)
-    if !waiting.is_empty() { return waiting }
     if task.assignment == std.u64.MAX { return "assignment number exhausted" }
-    let reasons: Vec<str> = []
-    for i in 0..board.tasks.len() {
-        let other = board.tasks[i]
-        if !holds_scope(other) { continue }
-        let pairs = scope_overlaps(task, other)
-        if pairs.is_empty() { continue }
-        reasons.push(conflict_reason(pairs, other, other.lane))
-        holders.push(ScopeConflict { index: i, pairs })
+    let unfinished = unfinished_prerequisites(board, task)
+    let reasons = ["waiting for prerequisite ${p.id}" for p in unfinished]
+    let conflicts = held_overlaps(board, task)
+    for conflict in conflicts {
+        let other = board.tasks[conflict.index]
+        reasons.push(conflict_reason(conflict.pairs, other, other.lane))
     }
+    // Scope-only forecasts cannot clear an unfinished prerequisite.
+    if unfinished.is_empty() { holders = move conflicts }
     std.text.join(reasons, "; ")
 }
 
@@ -825,6 +860,54 @@ pub struct Recommendation {
     pub alternatives: Vec<AlternativeSet> = []
     pub doc_overlaps: Vec<DocOverlap> = []
     pub held_bottlenecks: Vec<HeldBottleneck> = []
+    pub unblock_requirements: Vec<UnblockRequirement> = []
+}
+
+priv fn add_held_labels(mut labels: Vec<str>, pairs: Vec<ScopeOverlap>) {
+    for pair in pairs {
+        if !labels.contains(pair.other_scope) { labels.push(pair.other_scope.clone()) }
+    }
+}
+
+// Only expand an empty recommendation. Scope-only rows already have their
+// conflicts, while prerequisite waits were excluded from those forecasts.
+priv fn unblock_requirement(board: Board, task: Task, holders: Vec<ScopeConflict>) -> UnblockRequirement {
+    let row = UnblockRequirement {
+        id: task.id.clone(), unfinished_prerequisites: unfinished_prerequisites(board, task),
+    }
+    let conflicts = if holders.is_empty() { held_overlaps(board, task) } else { holders.clone() }
+    for conflict in conflicts {
+        let other = board.tasks[conflict.index]
+        if task.prerequisites.contains(other.id) {
+            for p in mut row.unfinished_prerequisites {
+                if p.id == other.id { add_held_labels(mut p.colliding_held_scopes, conflict.pairs) }
+            }
+        } else {
+            let labels: Vec<str> = []
+            add_held_labels(mut labels, conflict.pairs)
+            row.other_scope_holders.push(OtherScopeHolder {
+                holder: other.id.clone(), lane: other.lane.clone(), colliding_held_scopes: labels,
+            })
+        }
+    }
+    let blocked_holder = row.other_scope_holders.any { h => h.lane == "blocked" }
+    if blocked_holder || (row.unfinished_prerequisites.any { p => p.lane == "blocked" }) {
+        row.next.push("Preserve each intentional blocked hold until its reopen condition clears. ")
+    }
+    if !row.unfinished_prerequisites.is_empty() {
+        row.next.push("Every prerequisite must reach done. A rescope cannot clear --after. ")
+    }
+    if blocked_holder {
+        row.next.push("After reopening, wait for blocked holders to reach done or resolve their overlaps. ")
+    }
+    if (row.other_scope_holders.any { h => h.lane != "blocked" }) {
+        row.next.push("Wait for other working or review holders to reach done or resolve their overlaps. ")
+    }
+    if !row.other_scope_holders.is_empty() {
+        row.next.push("Before any rescope or board_rescope, upgrade all readers and writers and check actual paths with scope-check or board_scope_check. Keep all required reservations. ")
+    }
+    row.next.push("Then replan before claiming.")
+    row
 }
 
 priv fn is_markdown_scope(label: str) -> bool {
@@ -874,7 +957,7 @@ priv fn freed_dependents(board: Board, id: str, ignored_holder: str) -> (Vec<str
     let still_blocked: u64 = 0
     for dep in board.tasks {
         if dep.lane != "ready" || !dep.prerequisites.contains(id) { continue }
-        if prerequisite_wait(board, dep, id).is_empty() && held_conflict_except(board, dep, ignored_holder).is_empty() &&
+        if unfinished_prerequisites(board, dep, id).is_empty() && held_conflict_except(board, dep, ignored_holder).is_empty() &&
             dep.assignment < std.u64.MAX && board.revision < std.u64.MAX {
             frees.push(dep.id.clone())
         } else {
@@ -967,7 +1050,12 @@ pub fn recommend_candidates(board: Board, limit: u64, only: Vec<str>) -> Recomme
     }
     for i in 0..board.tasks.len() {
         if !blocked_reasons[i].is_empty() {
-            result.blocked.push(Attention { id: board.tasks[i].id.clone(), reason: blocked_reasons[i].clone() })
+            let task = board.tasks[i]
+            result.blocked.push(Attention { id: task.id.clone(), reason: blocked_reasons[i].clone() })
+            if result.selected.is_empty() && task.lane == "ready" && task.assignment != std.u64.MAX &&
+                request_error(board, task.id).is_empty() {
+                result.unblock_requirements.push(unblock_requirement(board, task, held[i]))
+            }
         }
     }
     result.held_bottlenecks = held_bottlenecks(board, held, chosen, limit)
@@ -1016,11 +1104,7 @@ priv fn held_bottlenecks(board: Board, held: Vec<Vec<ScopeConflict>>, chosen: Ve
             },
         }
         for i in groups[index] {
-            for pair in held[i][0].pairs {
-                if !row.colliding_held_scopes.contains(pair.other_scope) {
-                    row.colliding_held_scopes.push(pair.other_scope.clone())
-                }
-            }
+            add_held_labels(mut row.colliding_held_scopes, held[i][0].pairs)
         }
         if chosen.len() < limit {
             let added: Vec<u64> = []
@@ -1180,7 +1264,8 @@ priv fn health_wider_count(
 pub struct ClaimAttention {
     pub id: str
     pub lane: str
-    pub session: str
+    // Keep the CLI field for existing readers. Inspect ownership privately with show.
+    pub session: str = ""
     pub assignment: u64
     pub has_handoff: bool
     pub reasons: Vec<str>
@@ -1226,6 +1311,12 @@ priv fn pending_reviews(board: Board, task: Task) -> Vec<str> {
             "review" => pending.push(id.clone())
             "done" => ()
             _ => return []
+        }
+    }
+    if pending.is_empty() { return [] }
+    for other in board.tasks {
+        if holds_scope(other) && !pending.contains(other.id) && !scope_overlaps(task, other).is_empty() {
+            return []
         }
     }
     pending
@@ -1399,7 +1490,7 @@ priv fn build_resume_guidance(
             kind: "outstanding_review",
             ids: outstanding_review.clone(),
             evidence,
-            next: "Verify review submissions with show and record done or return to free held scopes and dependents; never auto-close.",
+            next: "Verify submissions privately and record done only after landing. A return keeps the scopes held and dependents waiting. Never auto-close.",
         })
     }
     let interrupted_ids: Vec<str> = []
@@ -1461,11 +1552,17 @@ priv fn build_resume_guidance(
     if !blocked_prerequisites.is_empty() {
         let evidence: Vec<str> = ["unfinished_prerequisite"]
         if !integration_candidates.is_empty() { evidence.push("awaiting_review") }
+        let overlapping = blocked_prerequisites.any { item => item.reason.contains("; scope ") }
+        if overlapping { evidence.push("held_scope_overlap") }
         options.push(ResumeOption {
             kind: "blocked_prerequisites",
             ids: [item.id.clone() for item in blocked_prerequisites],
             evidence,
-            next: "Ready tasks wait on unfinished prerequisites; finish or review prerequisite tasks, then replan before claiming.",
+            next: if overlapping {
+                "Finish all prerequisites and clear overlapping held scopes. Preserve intentional holds until their reopen conditions clear, then replan before claiming."
+            } else {
+                "Finish all prerequisites, then replan before claiming."
+            },
         })
     }
     let working_ids = [task.id.clone() for task in board.tasks if task.lane == "working" && !interrupted.contains(task.id)]
@@ -1605,7 +1702,7 @@ pub fn board_health(board: Board, writers: u64 = 0) -> Health {
                 }
                 if task.lane == "blocked" {
                     blocked += 1
-                    reasons.push("blocked: ${task.note}")
+                    reasons.push("blocked")
                 }
                 if task.lane == "review" {
                     outstanding_review.push(task.id.clone())
@@ -1623,7 +1720,7 @@ pub fn board_health(board: Board, writers: u64 = 0) -> Health {
                 if !reasons.is_empty() {
                     claims_attention.push(ClaimAttention {
                         id: task.id.clone(), lane: task.lane.clone(),
-                        session: task.session.clone(), assignment: task.assignment,
+                        assignment: task.assignment,
                         has_handoff, reasons,
                     })
                 }
