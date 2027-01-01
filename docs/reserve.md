@@ -34,9 +34,17 @@ the parent scope of `bark` and must finish before `leaf`. The empty list for
 * In `leads`, each available group runs the same greedy scan as `plan` across
   its full list, even beyond its target, at the shared top-level revision.
   The independent `shortfall` counts missing choices down to zero.
-* Independent blockers list the first plan refusal per skipped ready task and
-  the lane of excluded tasks, including pending proposals. Recheck after
-  resolving a blocker because others may remain.
+* For available leads, both `leads` and `joint` report why candidates are
+  blocked. For a ready task waiting on prerequisites or held scopes,
+  `blockers` lists all unfinished prerequisites in declaration order, then
+  every overlapping label pair with each active holder’s lane and ID.
+  This includes scopes held by the prerequisites themselves.
+* Candidates outside Ready show `lane <lane>`, for example `lane proposed`.
+  For a held lead, `leads` reports `lead held` for ready candidates and
+  the lane for the others. `joint` skips that lead’s candidate checks.
+* Once prerequisites and held scopes are clear, a batch conflict names
+  only the first conflicting pick. In `leads` the reason says `proposed task`.
+  In `joint` it says `selected task` or `same task` and ends with `for lead NAME`.
 * `competition` lists pairs of independent selections that share a task or
   overlap in scope across leads. Do not sum independent plans. `reserve`
   grants no ownership and saves no hold.
@@ -57,10 +65,11 @@ scopes from every remaining pool, including that lead’s own. The query repeats
 until every available lead is full or out of choices. This greedy rule can
 miss a better combination.
 
-For an open place, check `next` and `blockers`. A blocked candidate can name
-a current board restriction or a competing selection and its lead. One pick
-can exclude several candidates, so counting blockers can overstate the gap.
-Supply disjoint alternatives or resolve the restriction and rerun `reserve`.
+For an open place, check `next` and `blockers`. The joint plan records
+conflicts with picks only while the lead still has an open place. One pick
+can exclude several candidates, so use `shortfall` to count open places.
+Rerun `reserve` after resolving blockers or supplying disjoint alternatives.
+The new batch may have different conflicts.
 
 Each `joint` row also includes `two_batch` (omitted if `2 * target` would
 overflow) to flag low independent work before a lead reaches zero. After batch
