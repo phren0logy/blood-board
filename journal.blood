@@ -159,17 +159,6 @@ priv fn creation_intake(action: str) -> str {
     }
 }
 
-priv fn replay_intakes(root: str) -> Map<str, str>
-    needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
-    let intakes: Map<str, str> = Map.new()
-    let completed: Vec<u64> = []
-    let _ = replay_with(root, mut completed) { _, command, _ =>
-        let intake = creation_intake(command.action)
-        if !intake.is_empty() { intakes.insert(command.id.clone(), intake) }
-    }?
-    intakes
-}
-
 pub fn record_change(before: Board, command: Command, after: Board, intake: str = "") -> Change {
     let old = task_index(before, command.id)
     let from_lane = if old < before.tasks.len() { before.tasks[old].lane.clone() } else { "" }

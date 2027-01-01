@@ -5,10 +5,9 @@ priv const HISTORY_SIZE: u64 = 25
 priv struct HistoryQuery {
     pub page: u64
     pub search: str
-    pub intakes: Map<str, str> = Map.new()
 }
 
-priv fn parse_history_query(args: Vec<str>) -> Option<HistoryQuery> {
+priv fn history_query(args: Vec<str>) -> Option<HistoryQuery> {
     if args[0].is_empty() { return .None }
     let page: u64 = 0
     let search = ""
@@ -26,14 +25,6 @@ priv fn parse_history_query(args: Vec<str>) -> Option<HistoryQuery> {
     }
     if page == 0 { page = 1 }
     .Some(HistoryQuery { page, search })
-}
-
-priv fn history_query(args: Vec<str>) -> Option<HistoryQuery> needs { std.sys.Fs } {
-    let .Some(query) = parse_history_query(args) else { return .None }
-    let intakes = replay_intakes(args[0]) catch {
-        std.sys.IoError { .. } | std.Malformed { .. } => Map.new(),
-    }
-    .Some(HistoryQuery { intakes, ..query })
 }
 
 @derive(std.Json)
@@ -66,7 +57,18 @@ priv fn task_intake(task: Task, intakes: Map<str, str>) -> str {
     "add"
 }
 
-priv fn history_page(board: Board, completed: Vec<u64>, query: HistoryQuery) -> HistoryPage {
+priv fn load_history(root: str, query: HistoryQuery) -> HistoryPage
+    needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let completed: Vec<u64> = []
+    let intakes: Map<str, str> = Map.new()
+    let board = replay_with(root, mut completed) { _, command, _ =>
+        let intake = creation_intake(command.action)
+        if !intake.is_empty() { intakes.insert(command.id.clone(), intake) }
+    }?
+    history_page(board, completed, query, intakes)
+}
+
+priv fn history_page(board: Board, completed: Vec<u64>, query: HistoryQuery, intakes: Map<str, str> = Map.new()) -> HistoryPage {
     let tasks: Vec<HistoryEntry> = []
     let total: u64 = 0
     for offset in 0..completed.len() {
@@ -84,7 +86,7 @@ priv fn history_page(board: Board, completed: Vec<u64>, query: HistoryQuery) -> 
             id: t.id.clone(), title: t.title.clone(), scope: t.scope.clone(),
             scopes: t.scopes.clone(), prerequisites: t.prerequisites.clone(),
             origin: t.origin.clone(),
-            intake: task_intake(t, query.intakes),
+            intake: task_intake(t, intakes),
             session: t.session.clone(), assignment: t.assignment,
             submission: if t.submission == t.handoff { "" } else { t.submission.clone() },
             landing: t.landing.clone()

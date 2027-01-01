@@ -64,7 +64,7 @@ test "history pages hundreds and searches before slicing" {
     assert first.tasks[0].id == "fold-200" && first.tasks[24].id == "fold-176"
     let last = history_page(board, completed, HistoryQuery { page: 9, search: "" })
     assert last.count == 1 && last.tasks[0].id == "fold-0"
-    let .Some(query) = parse_history_query(["root", "history", "--search", "AMBER", "--page", "2"]) else { assert false; return }
+    let .Some(query) = history_query(["root", "history", "--search", "AMBER", "--page", "2"]) else { assert false; return }
     let matches = history_page(board, completed, query)
     assert matches.total == 101 && matches.count == 25 && matches.tasks[0].id == "fold-150"
     for term in ["fold-200", "paper", "seal-200"] {
@@ -76,12 +76,12 @@ test "history pages hundreds and searches before slicing" {
 
 test "history refuses invalid or repeated options" {
     for bad in ["", "0", "+1", "-1", "1x", "18446744073709551616"] {
-        assert parse_history_query(["root", "history", "--page", bad.clone()]) is .None
+        assert history_query(["root", "history", "--page", bad.clone()]) is .None
     }
-    assert parse_history_query(["root", "history", "--page", "1", "--page", "2"]) is .None
-    assert parse_history_query(["root", "history", "--search", " "]) is .None
-    assert parse_history_query(["root", "history", "--search"]) is .None
-    assert parse_history_query(["root", "history", "--other", "1"]) is .None
+    assert history_query(["root", "history", "--page", "1", "--page", "2"]) is .None
+    assert history_query(["root", "history", "--search", " "]) is .None
+    assert history_query(["root", "history", "--search"]) is .None
+    assert history_query(["root", "history", "--other", "1"]) is .None
 }
 
 test "history searches origin case-insensitively and separates add, propose and discover intakes across reopen" {
@@ -146,6 +146,17 @@ test "history searches origin case-insensitively and separates add, propose and 
             assert sail_matches.total == 2
             assert sail_matches.tasks[0].id == "tassel" && sail_matches.tasks[0].origin == "sail" && sail_matches.tasks[0].intake == "discover"
             assert sail_matches.tasks[1].id == "sail" && sail_matches.tasks[1].intake == "propose"
+
+            // Help documents creation intake on changes/history and origin matching in history --search.
+            std.sys.Stdio.Capture.clear_stdout()
+            assert run_cli(["--help"])? == 0
+            let help = std.sys.Stdio.Capture.stdout_text()?
+            assert help.contains("creation intake") && help.contains("origin or landing")
+
+            // Single-pass load_history fails closed on a damaged journal rather than returning empty intakes.
+            std.sys.write_text(std.path.join(root, ".board-revision-99"), "")?
+            let damaged: Option<HistoryPage> = try load_history(root, HistoryQuery { page: 1, search: "" })
+            assert damaged.is_none()
         }
     }
 }
