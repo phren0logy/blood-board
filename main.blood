@@ -37,7 +37,7 @@ priv fn cli_commands() -> Vec<CliCommand> {
         CliCommand { action: "recommend", section: "Planning & inspection", usage: RECOMMEND_USAGE, summary: "Rank all compatible picks by freed dependents. Surfaces wider compatible alternatives keeping other picks. Limit to N > 0 or filter with --only.\n    --inspect explains any existing ID, even outside --only, without changing picks. $UNBLOCK_HELP\n    $DOC_HELP $BOTTLENECK_HELP\n    Example: bboard DIR recommend --limit 2 --only kiln --only loom --inspect glaze" },
         CliCommand { action: "reserve", section: "Planning & inspection", usage: "reserve --lead NAME TARGET available|held (--empty|--only ID...) [--sample ID]...", summary: "Independent lead plans, joint allocation and two-batch shortfall at one revision." },
         CliCommand { action: "summary", section: "Planning & inspection", usage: "summary", summary: "JSON counts, task IDs and reasons by status." },
-        CliCommand { action: "health", section: "Planning & inspection", usage: "health [--writers N] [--as-of UTC --stale-after S]", summary: "Availability, session counts, handoff checks, held_bottlenecks and resume guidance (read-only).\n    $INTEGRATION_HELP" },
+        CliCommand { action: "health", section: "Planning & inspection", usage: HEALTH_USAGE, summary: "Availability, session counts, handoff checks, held_bottlenecks and resume guidance (read-only).\n    Repeat --set-aside with existing IDs. $SET_ASIDE_HELP\n    $INTEGRATION_HELP" },
         CliCommand { action: "changes", section: "Planning & inspection", usage: CHANGES_USAGE, summary: "Ordered transitions after REV (0 for all), creation intake and current cursor. Assignment checks require --only and cover the full journal." },
         CliCommand { action: "wake", section: "Planning & inspection", usage: "wake --since REV [--only ID]...", summary: "Dry-run wake check for newly eligible claims or unhandled submissions." },
         CliCommand { action: "watch", section: "Planning & inspection", usage: "watch --state PATH --only ID... [--rebind] [--interval-ms N] [--max-polls N|--once]", summary: "Watch journal with bound --only set (plain watch creates no state; --rebind changes set)." },
@@ -260,6 +260,8 @@ Session handoff and replacement:
   - `bboard DIR replace ID SESSION N NEW_SESSION` clears the handoff and increments assignment N.
   - Check `bboard DIR health [--as-of YYYY-MM-DDTHH:MM:SSZ --stale-after SECONDS]` for `handoff_check`
     and `resume` guidance when no ready work is claimable. Guidance is read-only and never infers liveness.
+  - Repeat `--set-aside ID` to distinguish known assignments from remaining working cards.
+    $SET_ASIDE_HELP Handoff checks still cover all active claims.
 
 Launcher wake, watch --rebind and wake-ack recovery:
   - `bboard DIR wake --since REV [--only ID]...` reports `newly_eligible_claim` (worker) or
@@ -380,7 +382,7 @@ priv fn parse_command(args: Vec<str>) -> Option<Command> {
     if args.len() < 2 || args[0].is_empty() { return .None }
     let action = args[1].clone()
     let count: u64 = match action {
-        "summary" | "health" | "proposals" | "ready" | "active" | "list" | "json" | "html" | "markdown" | "enable-view" => 2
+        "summary" | "proposals" | "ready" | "active" | "list" | "json" | "html" | "markdown" | "enable-view" => 2
         "claim" | "promote" | "decline" => 4
         "add" | "propose" | "discover" => args.len()
         "resume" => 5
@@ -593,10 +595,11 @@ priv fn run_cli(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys
         if args[1] == "watch" { return watch_cli(args)? }
         if args[1] == "wake-ack" { return wake_ack_cli(args)? }
         if args[1] == "capabilities" || args[1] == "context" { return capabilities_cli(args)? }
-        if args[1] == "health" && args.len() > 2 {
-            let usage = "Use health [--writers N] [--as-of YYYY-MM-DDTHH:MM:SSZ --stale-after SECONDS]."
+        if args[1] == "health" {
+            let usage = "Use $HEALTH_USAGE with YYYY-MM-DDTHH:MM:SSZ for UTC."
             let writers: u64 = 0
             let has_writers = false
+            let set_aside_ids: Vec<str> = []
             let as_of_str = ""
             let as_of_sec: Option<u64> = .None
             let stale_after: Option<u64> = .None
@@ -610,6 +613,11 @@ priv fn run_cli(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys
                     writers = std.num.parse_u64(val) ?? 0
                     if writers == 0 || writers > std.u64.MAX / 2 { return reject("Invalid writer count", usage) }
                     has_writers = true
+                } else if flag == "--set-aside" {
+                    if !valid_token(val) {
+                        return reject("Invalid --set-aside task ID", "Use an existing ID of 1-64 ASCII letters, digits, dots, underscores or hyphens.")
+                    }
+                    set_aside_ids.push(val.clone())
                 } else if flag == "--as-of" && as_of_sec.is_none() {
                     let .Some(sec) = utc_seconds(val) else { return reject("Invalid --as-of UTC timestamp", usage) }
                     as_of_str = val.clone()
@@ -628,7 +636,10 @@ priv fn run_cli(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys
                 return reject("Supply both --as-of and --stale-after together", usage)
             }
             let b = load_board(args[0])?
-            let h = board_health(b, writers)
+            let .Some(set_aside) = resolve_set_aside(b, set_aside_ids) else {
+                return reject("Unknown task ID in --set-aside", "Check task IDs with list or history, then rerun health.")
+            }
+            let h = board_health(b, writers, set_aside)
             if as_of_sec is .Some(at) && stale_after is .Some(secs) {
                 let scan = read_open_observations(args[0], at, secs)
                 attach_open_observations(mut h, b, as_of_str, secs, move scan)
@@ -803,7 +814,6 @@ priv fn run_cli(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys
     let b = replay(root, mut completed)?
     match cmd.action {
         "summary" => output(std.json.encode(coordinator_summary(b)))?
-        "health" => output(std.json.encode(board_health(b)))?
         "proposals" => output(std.json.encode(Board {
             revision: b.revision, tasks: b.tasks.filter { t => t.lane == "proposed" }
         }))?

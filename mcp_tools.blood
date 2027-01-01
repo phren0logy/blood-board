@@ -19,7 +19,7 @@ priv fn board_tools(write: bool) -> Vec<BoardTool> {
         BoardTool { action: "plan", description: "Plan up to limit compatible tasks, optionally restricted to only these IDs. $HELD_HELP Does not claim.", fields: ["limit", "only"] },
         BoardTool { action: "proposals", description: "Pending IDs, titles, scopes, prerequisites and any origin at one revision." },
         BoardTool { action: "recommend", description: "Rank compatible tasks by direct dependents freed. Defaults to all compatible picks. Filter with only or limit picks. Pass inspect as a nonempty array of existing IDs, even outside only, without changing picks. $HELD_HELP $UNBLOCK_HELP Every prerequisite must reach done. $DOC_HELP $DOC_RULE Keep each shared document with one owner and pass proposed prose in the handoff. $BOTTLENECK_HELP These forecasts respect the limit. Preserve intentional holds. Check actual paths with board_scope_check before any board_rescope on an upgraded board, then replan. When a broad pick leaves room below limit by crowding out multiple compatible narrower tasks, alternatives lists strictly wider safe sets that keep the other picks. No claims or releases.", fields: ["limit", "only", "inspect"] },
-        BoardTool { action: "health", description: "Show available work, blockers, distinct session counts and handoff checks. $HELD_HELP $INTEGRATION_HELP $BOTTLENECK_HELP When no ready work is claimable, resume guidance lists interrupted handoffs, blocked claims and active work alongside reviews, proposals and waiting tasks. Inspect blockers privately and preserve intentional holds until their reopen condition clears. Supply writers for two-batch shortfall, and as_of (UTC) with stale_after_seconds to flag old open activity observations. Guidance is read-only and does not infer liveness.", fields: ["writers", "as_of", "stale_after_seconds"] },
+        BoardTool { action: "health", description: "Show available work, blockers, distinct session counts and handoff checks. Supply set_aside as a nonempty array of existing task IDs to exclude those assignments from remaining_working and active work guidance. $SET_ASIDE_HELP Duplicate IDs use first occurrence order. $HELD_HELP $INTEGRATION_HELP $BOTTLENECK_HELP When no ready work is claimable, resume guidance lists interrupted handoffs, blocked claims and active work alongside reviews, proposals and waiting tasks. Inspect blockers privately and preserve intentional holds until their reopen condition clears. Supply writers for two-batch shortfall, and as_of (UTC) with stale_after_seconds to flag old open activity observations. Guidance is read-only and does not infer liveness.", fields: ["writers", "set_aside", "as_of", "stale_after_seconds"] },
         BoardTool { action: "changes", description: "Ordered transitions after since (0 for all), current revision, creation intake and any origin. Restrict only to a nonempty array of existing IDs. With only, assignment filters rows including the closing replace and adds full-journal assignment_checks per distinct ID, even with no new rows. Optional expect requires assignment. $EXPECT_HELP Only match flags are returned for references. No sessions or notes. Read status and next before acting. Never retry automatically.", fields: ["since", "only", "assignment", "expect"] },
         BoardTool { action: "reserve", description: "Compare lead candidate lists, cross-lead conflicts, one disjoint joint allocation and per-lead two-batch shortfall at one revision. $HELD_HELP Held leads select nothing. Does not claim or read trial files.", fields: ["leads"] },
         BoardTool { action: "capabilities", description: "Capability names and lane and evidence counts with revision and context_revision. Offset starts at 0. Default 10 groups, maximum 25. Restart pagination from 0 if revision or context_revision changes. Counts do not establish completion.", fields: ["offset", "limit"] },
@@ -52,7 +52,7 @@ priv fn optional_field(tool: BoardTool, key: str) -> bool {
     (tool.action == "changes" && (key == "assignment" || key == "expect")) ||
         (tool.action == "rescope" && (key == "session" || key == "assignment")) ||
         key == "only" || key == "inspect" || key == "prerequisites" || key == "writers" || key == "offset" ||
-        key == "as_of" || key == "stale_after_seconds" ||
+        key == "as_of" || key == "stale_after_seconds" || key == "set_aside" ||
         ((tool.action == "recommend" || tool.action == "capabilities") && key == "limit")
 }
 
@@ -67,6 +67,7 @@ priv fn tool_schema(tool: BoardTool) -> str {
             "since" | "offset" => r#"{"type":"integer","minimum":0}"#
             "expect" => r#"{"type":"string","minLength":1,"maxLength":512,"pattern":"^[^\\r\\n]*$","description":"Nonblank single line, at most 512 UTF-8 bytes."}"#
             "only" | "inspect" | "prerequisites" => r#"{"type":"array","items":{"type":"string"},"minItems":1}"#
+            "set_aside" => r#"{"type":"array","items":{"type":"string","pattern":"^[A-Za-z0-9_.-]{1,64}$"},"minItems":1}"#
             "paths" | "scopes" => r#"{"type":"array","items":{"type":"string","minLength":1},"minItems":1,"uniqueItems":true}"#
             "leads" => r#"{"type":"array","minItems":1,"items":{"type":"object","properties":{"name":{"type":"string"},"target":{"type":"integer","minimum":1},"status":{"type":"string","enum":["available","held"]},"candidates":{"type":"array","items":{"type":"string"}}},"required":["name","target","status","candidates"],"additionalProperties":false}}"#
             _ => r#"{"type":"string"}"#
@@ -106,11 +107,12 @@ priv fn valid_arguments(tool: BoardTool, args: std.json.DocNode) -> bool {
                 let .Some(text) = value.as_str() else { return false }
                 if utc_seconds(text).is_none() { return false }
             }
-            "only" | "inspect" | "prerequisites" | "scopes" | "paths" => {
+            "only" | "inspect" | "prerequisites" | "scopes" | "paths" | "set_aside" => {
                 if !value.is_array() || value.len() == 0 { return false }
                 let items = value.elems()
                 while items.next(value) is .Some(item) {
                     if !item.is_str() { return false }
+                    if key == "set_aside" && !valid_token(item.as_str() ?? "") { return false }
                 }
             }
             "leads" => if reserve_leads(args).is_none() { return false }
@@ -230,6 +232,10 @@ priv struct PublicHealth {
     pub held_bottlenecks: Vec<HeldBottleneck>
     pub pending_proposals: Vec<str>
     pub outstanding_review: Vec<str>
+    pub remaining_working: Vec<str>
+    pub blocked_tasks: Vec<str>
+    @std.Json(omit_empty)
+    pub set_aside: Vec<SetAsideTask> = []
     pub missing_handoffs: Vec<str>
     pub sessions: SessionLoad
     pub handoff_check: HandoffCheck
@@ -251,6 +257,8 @@ priv fn public_health(move report: Health) -> PublicHealth {
         blocked_prerequisites: report.blocked_prerequisites, blocked_scopes: report.blocked_scopes,
         held_bottlenecks: report.held_bottlenecks,
         pending_proposals: report.pending_proposals, outstanding_review: report.outstanding_review,
+        remaining_working: report.remaining_working, blocked_tasks: report.blocked_tasks,
+        set_aside: report.set_aside,
         missing_handoffs: report.missing_handoffs, sessions: report.sessions,
         handoff_check: report.handoff_check, resume: report.resume,
         claims_needing_attention: claims, observability: report.observability
@@ -340,7 +348,6 @@ priv fn planning_read(b: Board, action: str, args: std.json.DocNode, compact: bo
             }
             tool_result("{\"revision\":${b.revision},\"tasks\":${std.json.encode(ideas)}}", compact)
         }
-        "health" => tool_result(std.json.encode(public_health(board_health(b, rpc_number(args, "writers")))), compact)
         "plan" | "recommend" => {
             let only = rpc_strings(args, "only")
             for id in only {
@@ -414,7 +421,10 @@ priv fn board_call(server: BoardServer, tool: BoardTool, args: std.json.DocNode,
         return tool_result(std.json.encode(report), compact)
     }
     if tool.action == "health" {
-        let h = board_health(b, rpc_number(args, "writers"))
+        let .Some(set_aside) = resolve_set_aside(b, rpc_strings(args, "set_aside")) else {
+            return tool_failure("unknown_task", "check_ids", "Unknown task ID in set_aside. Check task IDs with the coordinator.")
+        }
+        let h = board_health(b, rpc_number(args, "writers"), set_aside)
         if args.get("as_of").is_some() {
             let as_of = rpc_text(args, "as_of")
             if utc_seconds(as_of) is .Some(at) {

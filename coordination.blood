@@ -1358,6 +1358,9 @@ pub struct Observability {
     pub note: str
 }
 
+priv const HEALTH_USAGE: str = "health [--writers N] [--set-aside ID]... [--as-of UTC --stale-after SECONDS]"
+priv const SET_ASIDE_HELP: str = "Set-aside working cards are counted separately. All held scopes still apply."
+
 @derive(Copy, std.Json)
 pub struct HealthCounts {
     pub total: u64
@@ -1367,12 +1370,32 @@ pub struct HealthCounts {
     pub blocked_prerequisites: u64
     pub blocked_scopes: u64
     pub working: u64
+    pub set_aside_working: u64 = 0
+    pub remaining_working: u64
     pub blocked: u64
     pub outstanding_review: u64
     pub missing_handoffs: u64
     pub proposed: u64
     pub done: u64
     pub declined: u64
+}
+
+@derive(Eq, std.Json)
+pub struct SetAsideTask {
+    pub id: str
+    pub lane: str
+}
+
+// Callers validate token syntax before loading the journal.
+priv fn resolve_set_aside(board: Board, ids: Vec<str>) -> Option<Vec<SetAsideTask>> {
+    let tasks: Vec<SetAsideTask> = []
+    for id in ids {
+        if (tasks.any { task => task.id == id }) { continue }
+        let i = task_index(board, id)
+        if i == board.tasks.len() { return .None }
+        tasks.push(SetAsideTask { id: id.clone(), lane: board.tasks[i].lane.clone() })
+    }
+    .Some(tasks)
 }
 
 @derive(std.Json)
@@ -1538,6 +1561,8 @@ priv fn build_resume_guidance(
     pending_proposals: Vec<str>,
     blocked_scopes: Vec<Attention>,
     blocked_prerequisites: Vec<Attention>,
+    remaining_working: Vec<str>,
+    set_aside: Vec<SetAsideTask>,
 ) -> ResumeGuidance {
     if availability == "available" || availability == "single_choice" {
         return ResumeGuidance {}
@@ -1645,7 +1670,7 @@ priv fn build_resume_guidance(
             },
         })
     }
-    let working_ids = [task.id.clone() for task in board.tasks if task.lane == "working" && !interrupted.contains(task.id)]
+    let working_ids = [id.clone() for id in remaining_working if !interrupted.contains(id)]
     if !working_ids.is_empty() {
         options.push(ResumeOption {
             kind: "active_work_in_progress",
@@ -1653,6 +1678,17 @@ priv fn build_resume_guidance(
             evidence: ["working_with_handoff"],
             next: "These working cards have recorded handoffs and no flagged interruptions. Wait for submissions or add independent tasks.",
         })
+    }
+    if availability == "none_available" && options.is_empty() {
+        let ids = [task.id.clone() for task in set_aside if task.lane == "working"]
+        if !ids.is_empty() {
+            options.push(ResumeOption {
+                kind: "only_set_aside_working",
+                ids,
+                evidence: ["set_aside_working"],
+                next: "Zero other working assignments remain. Add or propose independent tasks if needed.",
+            })
+        }
     }
     ResumeGuidance { status: "no_ready_work", options }
 }
@@ -1703,6 +1739,10 @@ pub struct Health {
     pub held_bottlenecks: Vec<HeldBottleneck> = []
     pub pending_proposals: Vec<str>
     pub outstanding_review: Vec<str>
+    pub remaining_working: Vec<str>
+    pub blocked_tasks: Vec<str>
+    @std.Json(omit_empty)
+    pub set_aside: Vec<SetAsideTask> = []
     pub missing_handoffs: Vec<str>
     pub sessions: SessionLoad = SessionLoad {}
     pub handoff_check: HandoffCheck = HandoffCheck {}
@@ -1719,13 +1759,13 @@ priv fn attach_open_observations(mut h: Health, board: Board, as_of: str, stale_
     rebuild_handoff_items(mut h.handoff_check, board)
     h.resume = build_resume_guidance(board, h.availability, h.handoff_check,
         h.outstanding_review, h.integration_candidates, h.pending_proposals,
-        h.blocked_scopes, h.blocked_prerequisites)
+        h.blocked_scopes, h.blocked_prerequisites, h.remaining_working, h.set_aside)
     if h.availability == "none_available" {
         h.next = health_next(h.revision, h.availability, !h.claims_needing_attention.is_empty(), h.resume)
     }
 }
 
-pub fn board_health(board: Board, writers: u64 = 0) -> Health {
+pub fn board_health(board: Board, writers: u64 = 0, set_aside: Vec<SetAsideTask> = []) -> Health {
     let unclaimed: Vec<str> = []
     let unclaimed_indices: Vec<u64> = []
     let integration_candidates: Vec<IntegrationCandidate> = []
@@ -1739,7 +1779,8 @@ pub fn board_health(board: Board, writers: u64 = 0) -> Health {
     let session_counts: Map<str, u64> = Map.new()
     let claims_attention: Vec<ClaimAttention> = []
     let working: u64 = 0
-    let blocked: u64 = 0
+    let remaining_working: Vec<str> = []
+    let blocked_tasks: Vec<str> = []
     let done: u64 = 0
     let declined: u64 = 0
     for task in board.tasks {
@@ -1775,13 +1816,16 @@ pub fn board_health(board: Board, writers: u64 = 0) -> Health {
                 let reasons: Vec<str> = []
                 if task.lane == "working" {
                     working += 1
+                    if !(set_aside.any { entry => entry.id == task.id }) {
+                        remaining_working.push(task.id.clone())
+                    }
                     if !task.note.is_empty() && task.submission.is_empty() {
                         returned_without_resubmission.push(task.id.clone())
                         reasons.push("returned without resubmission")
                     }
                 }
                 if task.lane == "blocked" {
-                    blocked += 1
+                    blocked_tasks.push(task.id.clone())
                     reasons.push("blocked")
                 }
                 if task.lane == "review" {
@@ -1811,6 +1855,8 @@ pub fn board_health(board: Board, writers: u64 = 0) -> Health {
             _ => ()
         }
     }
+    let blocked = blocked_tasks.len()
+    let set_aside_working = working - remaining_working.len()
     let sessions = SessionLoad {
         distinct_sessions: session_counts.len(),
         multi_card_sessions,
@@ -1875,7 +1921,9 @@ pub fn board_health(board: Board, writers: u64 = 0) -> Health {
         let parts: Vec<str> = []
         if !blocked_prereqs.is_empty() { parts.push("${blocked_prereqs.len()} ready waiting on prerequisites") }
         if !blocked_scopes.is_empty() { parts.push("${blocked_scopes.len()} ready blocked by held scopes") }
-        if working > 0 { parts.push("$working working") }
+        if !set_aside.is_empty() {
+            parts.push("${remaining_working.len()} remaining working ($set_aside_working set aside)")
+        } else if working > 0 { parts.push("$working working") }
         if blocked > 0 { parts.push("$blocked blocked") }
         if !outstanding_review.is_empty() { parts.push("${outstanding_review.len()} awaiting review") }
         if !pending_proposals.is_empty() { parts.push("${pending_proposals.len()} pending proposals") }
@@ -1890,13 +1938,14 @@ pub fn board_health(board: Board, writers: u64 = 0) -> Health {
     }
     let resume = build_resume_guidance(board, availability, handoff_check,
         outstanding_review, integration_candidates, pending_proposals,
-        blocked_scopes, blocked_prereqs)
+        blocked_scopes, blocked_prereqs, remaining_working, set_aside)
     let next = health_next(board.revision, availability, !claims_attention.is_empty(), resume, wider)
     let counts = HealthCounts {
         total: board.tasks.len(), unclaimed_choices: unclaimed.len(),
         independent_choices: independent.len(), conflicting_choices: conflicting.len(),
         blocked_prerequisites: blocked_prereqs.len(), blocked_scopes: blocked_scopes.len(),
-        working, blocked, outstanding_review: outstanding_review.len(),
+        working, set_aside_working, remaining_working: remaining_working.len(),
+        blocked, outstanding_review: outstanding_review.len(),
         missing_handoffs: missing_handoffs.len(), proposed: pending_proposals.len(),
         done, declined,
     }
@@ -1906,6 +1955,7 @@ pub fn board_health(board: Board, writers: u64 = 0) -> Health {
         unclaimed_choices: unclaimed, independent_choices: independent,
         conflicting_choices: conflicting, blocked_prerequisites: blocked_prereqs,
         blocked_scopes, pending_proposals, outstanding_review, missing_handoffs,
+        remaining_working, blocked_tasks, set_aside: set_aside.clone(),
         held_bottlenecks: held_bottlenecks(board, held, chosen, board.tasks.len()),
         sessions, handoff_check, resume,
         claims_needing_attention: claims_attention,

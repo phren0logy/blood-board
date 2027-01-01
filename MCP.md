@@ -41,7 +41,7 @@ full `structuredContent`. Writes and errors always retain their text.
 | `board_scope_check` | `id`, nonempty array `paths` of distinct nonblank label strings | `revision`, `id`, `lane`, `declared_scopes`, `has_handoff`, `within_scope`, `covered`, `uncovered`, `held_conflicts`, `ready_overlaps`, `recommended_scopes`, `next` |
 | `board_plan` | Positive integer `limit`, optional nonempty array `only` of IDs | CLI plan with selected IDs and first skip reasons |
 | `board_recommend` | Optional positive integer `limit` and optional nonempty arrays `only` and `inspect` of existing task IDs | Compatible picks ranked by direct dependents freed, with `picks` reasons, `blocked` conflicts, `unblock_requirements`, advisory `doc_overlaps` and strictly wider safe `alternatives` (`replaces`, `narrower`, `selected`, `frees_count`, `reason`, `next`) keeping every other pick when a broad choice crowds out multiple compatible tasks below `limit` |
-| `board_health` | Optional positive integer `writers`, plus optional pair `as_of` (UTC `YYYY-MM-DDTHH:MM:SSZ`) and positive integer `stale_after_seconds` | Availability, blockers, distinct session counts (`sessions`), `handoff_check` (`missing_handoffs`, `shared_session_cards`, `returned_without_resubmission`, `old_open_observations`, `action_ids`, `items` with `severity` `info` vs `check_needed`), `resume` guidance (`status`, `options` distinguishing `outstanding_review`, `interrupted_handoffs`, `blocked_claims`, `pending_proposals`, `blocked_scopes`, `blocked_prerequisites`, and `active_work_in_progress` when no ready work is claimable), proposals and reviews. Informational `shared_session` items and named `held` leads never imply auto-dispatch, auto-retry, or claim release. Session names, aliases, handoffs, blocker notes and paths are omitted |
+| `board_health` | Optional positive integer `writers`, optional nonempty array `set_aside` of existing task IDs, optional pair `as_of` (UTC `YYYY-MM-DDTHH:MM:SSZ`) and positive integer `stale_after_seconds` | Availability, blockers, distinct session counts (`sessions`), `handoff_check` diagnostics, `resume` guidance, proposals, reviews and assignment IDs. Session names, aliases, handoff references, blocker notes and board paths are omitted |
 | `board_changes` | Nonnegative integer `since`, optional nonempty array `only` of existing IDs, optional positive integer `assignment` requiring `only`, optional string `expect` requiring `assignment` | Ordered transitions after `since`, current `revision` and, when requested, full-journal `assignment_checks` |
 | `board_proposals` | None | Pending IDs, titles, scopes, prerequisites and any `origin` in creation order |
 | `board_reserve` | Nonempty array `leads` of `{name, target, status, candidates}` (`status` is `available` or `held`, `candidates` may be empty) | Independent lead plans, cross-lead `competition`, one disjoint `joint` allocation and per-lead `two_batch` shortfall (`shared`, `waiting`, `held`) at one revision; held leads select nothing; no sample or trial inputs |
@@ -87,6 +87,25 @@ even when selected or holding scopes. Every prerequisite must reach `done`.
 `board_rescope` cannot clear one. If only picks conflict, defer those picks
 to claim the inspected ready task with the current revision. Replan after
 each claim.
+
+`board_health` returns `remaining_working` and `blocked_tasks` as task IDs in
+journal order. Pass `{"set_aside":["kiln_schedule"]}` to omit that task from
+`remaining_working` and `active_work_in_progress`. The optional `set_aside`
+output contains each requested ID and its lane in first occurrence order.
+`counts.working` counts all working cards, with `counts.remaining_working`
+and `counts.set_aside_working` showing the split. If only set-aside working
+cards with no handoff issues remain open, resume reports
+`only_set_aside_working`. Scopes and handoff checks still cover every active
+claim. Malformed arrays or IDs give `invalid_arguments`. Unknown IDs give
+`unknown_task`.
+
+`handoff_check` lists `missing_handoffs`, `shared_session_cards`,
+`returned_without_resubmission`, `old_open_observations`, `action_ids` and
+`items` with severity `info` or `check_needed`. With no claimable work,
+`resume` gives a status and options for outstanding reviews, interrupted
+handoffs, blocked claims, pending proposals, scope and prerequisite blockers,
+and active work. Informational `shared_session` items and named `held` leads
+never authorize automatic dispatch, retry, or claim release.
 
 `board_health` keeps tasks with both kinds of blocker in `blocked_prerequisites`
 and adds `held_scope_overlap` to that resume option's evidence.
