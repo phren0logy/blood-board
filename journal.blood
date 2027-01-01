@@ -139,6 +139,8 @@ pub struct Change {
     pub session: str
     pub assignment: u64
     @std.Json(omit_empty)
+    pub replaced_assignment: Option<u64> = .None
+    @std.Json(omit_empty)
     pub origin: str = ""
     pub intake: str = ""
 }
@@ -148,6 +150,8 @@ pub struct Changes {
     pub since: u64
     pub revision: u64
     pub changes: Vec<Change> = []
+    @std.Json(omit_empty)
+    pub assignment_checks: Vec<AssignmentCheck> = []
 }
 
 priv fn creation_intake(action: str) -> str {
@@ -181,23 +185,194 @@ pub fn record_change(before: Board, command: Command, after: Board, intake: str 
         revision: after.revision, id: task.id.clone(), action,
         from_lane, lane: task.lane.clone(), session: task.session.clone(),
         assignment: task.assignment, origin: task.origin.clone(),
+        replaced_assignment: if command.action == "replace" { .Some(before.tasks[old].assignment) } else { .None },
         intake: resolved_intake,
     }
 }
 
-priv fn load_changes(root: str, since: u64) -> Option<Changes>
-    needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+priv struct AssignmentQuery {
+    only: Set<str> = Set.new()
+    assignment: Option<u64> = .None
+    expect: Option<str> = .None
+}
+
+priv fn valid_assignment_query(query: AssignmentQuery) -> bool {
+    for id in query.only.items_view() {
+        if !valid_token(id) { return false }
+    }
+    if query.assignment is .Some(n) && (n == 0 || query.only.len() == 0) { return false }
+    if query.expect is .Some(value) {
+        return query.assignment.is_some() && value.len() <= 512 && !value.trim_view().is_empty() &&
+            !value.contains("\n") && !value.contains("\r")
+    }
+    true
+}
+
+@derive(Eq, std.Json)
+priv struct Submission {
+    revision: u64
+    reference: str
+}
+
+// Private CLI evidence. A return clears the live slot, never this sequence.
+@derive(Eq, std.Json)
+priv struct AssignmentHistory {
+    assignment: u64
+    session: str
+    claimed_revision: u64
+    disposition: str = "working_unsubmitted"
+    submissions: Vec<Submission> = []
+    returns: u64 = 0
+    @std.Json(omit_empty)
+    last_return_revision: Option<u64> = .None
+    @std.Json(omit_empty)
+    landed_revision: Option<u64> = .None
+    @std.Json(omit_empty)
+    landing: str = ""
+    @std.Json(omit_empty)
+    replaced_revision: Option<u64> = .None
+    @std.Json(omit_empty)
+    replaced_from_lane: str = ""
+}
+
+// Only called for validated transitions of one task, starting at revision 1.
+// Each replacement closes one entry and opens the next at the same revision.
+priv fn record_assignment(mut history: Vec<AssignmentHistory>, change: Change, value: str) {
+    if change.replaced_assignment is .Some(old) {
+        history[old - 1].replaced_revision = .Some(change.revision)
+        history[old - 1].replaced_from_lane = change.from_lane.clone()
+        history[old - 1].disposition = if history[old - 1].submissions.is_empty() {
+            "reassigned_without_submit"
+        } else { "reassigned_after_submit" }
+    }
+    if change.action == "claim" || change.action == "replace" {
+        history.push(AssignmentHistory {
+            assignment: change.assignment, session: change.session.clone(), claimed_revision: change.revision
+        })
+    }
+    if change.assignment == 0 { return }
+    let i = change.assignment - 1
+    match change.action {
+        "submit" => {
+            history[i].submissions.push(Submission { revision: change.revision, reference: value.clone() })
+            history[i].disposition = "accepted_in_review"
+        }
+        "return" => {
+            history[i].returns += 1
+            history[i].last_return_revision = .Some(change.revision)
+            history[i].disposition = "returned_to_working"
+        }
+        "done" => {
+            history[i].landed_revision = .Some(change.revision)
+            history[i].landing = value.clone()
+            history[i].disposition = "landed"
+        }
+        "block" => history[i].disposition = "blocked"
+        "resume" => history[i].disposition = if history[i].returns > 0 { "returned_to_working" } else { "working_unsubmitted" }
+        _ => ()
+    }
+}
+
+// Shared with MCP. Only board IDs, controlled vocabulary, numbers and flags.
+@derive(Eq, std.Json)
+pub struct AssignmentCheck {
+    pub id: str
+    pub assignment: u64
+    pub status: str = "not_granted"
+    pub submission_accepted: bool = false
+    pub submissions_count: u64 = 0
+    @std.Json(omit_empty)
+    pub last_submit_revision: Option<u64> = .None
+    pub returns_count: u64 = 0
+    @std.Json(omit_empty)
+    pub last_return_revision: Option<u64> = .None
+    pub landing_accepted: bool = false
+    @std.Json(omit_empty)
+    pub landed_revision: Option<u64> = .None
+    @std.Json(omit_empty)
+    pub replaced_revision: Option<u64> = .None
+    @std.Json(omit_empty)
+    pub replaced_from_lane: str = ""
+    pub current_assignment: u64
+    pub current_lane: str
+    @std.Json(omit_empty)
+    pub expected_submission_match: Option<bool> = .None
+    @std.Json(omit_empty)
+    pub expected_landing_match: Option<bool> = .None
+    pub next: str = "Do not retry. Verify the assignment with the coordinator."
+}
+
+priv fn assignment_check(task: Task, history: Vec<AssignmentHistory>, n: u64, expect: Option<str>) -> AssignmentCheck {
+    let check = AssignmentCheck {
+        id: task.id.clone(), assignment: n, current_assignment: task.assignment, current_lane: task.lane.clone()
+    }
+    if expect.is_some() {
+        check.expected_submission_match = .Some(false)
+        check.expected_landing_match = .Some(false)
+    }
+    let .Some(entry) = history.get_view(n - 1) else { return check }
+    check.status = entry.disposition.clone()
+    check.submissions_count = entry.submissions.len()
+    check.submission_accepted = check.submissions_count > 0
+    if check.submission_accepted {
+        let last = check.submissions_count - 1
+        check.last_submit_revision = .Some(entry.submissions[last].revision)
+        if expect is .Some(value) {
+            check.expected_submission_match = .Some(entry.submissions[last].reference == value)
+        }
+    }
+    check.returns_count = entry.returns
+    check.last_return_revision = entry.last_return_revision
+    check.landed_revision = entry.landed_revision
+    check.landing_accepted = entry.landed_revision.is_some()
+    if expect is .Some(value) {
+        check.expected_landing_match = .Some(check.landing_accepted && entry.landing == value)
+    }
+    check.replaced_revision = entry.replaced_revision
+    check.replaced_from_lane = entry.replaced_from_lane.clone()
+    check.next = match check.status {
+        "landed" => "Do not retry. The landing was recorded."
+        "reassigned_after_submit" | "reassigned_without_submit" => "Do not retry. This assignment ended. Consult the current owner."
+        "accepted_in_review" => "Do not retry. Verify the accepted submission privately and await review."
+        "blocked" => "Do not retry. Check the blocker privately with the coordinator."
+        "returned_to_working" => "Review the requested corrections privately and verify ownership before submitting new work."
+        _ => "Verify current ownership and work privately before submitting."
+    }
+    check
+}
+
+priv fn load_changes(root: str, since: u64, query: AssignmentQuery = AssignmentQuery {}) -> Option<Changes>
+    needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.NotFound } {
     let delta: Vec<Change> = []
     let completed: Vec<u64> = []
     let intakes: Map<str, str> = Map.new()
+    let histories: Map<str, Vec<AssignmentHistory>> = Map.new()
     let board = replay_with(root, mut completed) { before, command, after =>
-        let created = creation_intake(command.action)
-        if !created.is_empty() { intakes.insert(command.id.clone(), created) }
-        if after.revision > since {
-            let intake = intakes.get_cloned(command.id) ?? ""
-            delta.push(record_change(before, command, after, intake))
+        if query.only.len() == 0 || query.only.contains(command.id) {
+            let created = creation_intake(command.action)
+            if !created.is_empty() { intakes.insert(command.id.clone(), created) }
+            if after.revision > since || query.assignment.is_some() {
+                let change = record_change(before, command, after, intakes.get_cloned(command.id) ?? "")
+                if query.assignment.is_some() {
+                    let history = histories.remove(command.id) ?? []
+                    record_assignment(mut history, change, command.value)
+                    histories.insert(command.id.clone(), move history)
+                }
+                if after.revision > since && (query.assignment.is_none() ||
+                    query.assignment == .Some(change.assignment) || query.assignment == change.replaced_assignment) {
+                    delta.push(move change)
+                }
+            }
         }
     }?
     if since > board.revision { return .None }
-    .Some(Changes { since, revision: board.revision, changes: delta })
+    let checks: Vec<AssignmentCheck> = []
+    for id in query.only.items_view() {
+        let i = task_index(board, id)
+        if i == board.tasks.len() { fail std.NotFound {} }
+        if query.assignment is .Some(n) {
+            checks.push(assignment_check(board.tasks[i], histories.remove(id) ?? [], n, query.expect))
+        }
+    }
+    .Some(Changes { since, revision: board.revision, changes: delta, assignment_checks: checks })
 }

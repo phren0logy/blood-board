@@ -257,6 +257,63 @@ test "MCP opt in writes replay with CLI proposal and assignment decisions" {
     }
 }
 
+test "MCP assignment recovery filters both sides of replace without disclosing private evidence" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let root = dir.path()
+        let _ = recovery_example(root)?
+        let input = ""
+        for value in ["patch-v2", "patch-v1", "patch-v3", "land-owl"] {
+            input.push(call_frame("changes", "{\"since\":0,\"only\":[\"kite\",\"kite\"],\"assignment\":1,\"expect\":\"$value\"}"))
+        }
+        input.push(call_frame("changes", r#"{"since":10,"only":["kite"],"assignment":2,"expect":"land-owl"}"#))
+        input.push(call_frame("changes", r#"{"since":6,"only":["kite"],"assignment":2}"#))
+        input.push(call_frame("changes", r#"{"since":0,"only":["bell"]}"#))
+        input.push(call_frame("changes", r#"{"since":6,"only":["kite"],"assignment":1,"expect":"patch-v2"}"#).replace(META,
+            r#""_meta":{"bloodboard/resultFormat":"structured","io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}"#))
+        let replies = exchange(root, input)?
+        let transcript = std.text.join(replies, "")
+        for secret in ["fox", "owl", "hidden-", "patch-", "land-owl", "paper", "session", "reference", root.clone()] {
+            assert !transcript.contains(secret)
+        }
+        for i in 0..4 {
+            let result = std.json.Cursor.new(replies[i]).field("result")?.field("structuredContent")?
+            let checks = result.field("assignment_checks")?.decode<Vec<AssignmentCheck>>()?
+            assert checks.len() == 1 && checks[0].expected_submission_match == .Some(i == 0)
+            assert checks[0].status == "reassigned_after_submit" && !checks[0].landing_accepted && checks[0].expected_landing_match == .Some(false)
+        }
+        let rows = std.json.Cursor.new(replies[0]).field("result")?.field("structuredContent")?.field("changes")?
+        assert rows.decode<std.json.Value>()?.len() == 6 && rows.index(0)?.opt_field("replaced_assignment")?.is_none()
+        assert rows.index(5)?.field("replaced_assignment")?.as_u64()? == 1 && rows.index(5)?.field("assignment")?.as_u64()? == 2
+        let later = std.json.Cursor.new(replies[4]).field("result")?.field("structuredContent")?
+        assert later.field("changes")?.decode<std.json.Value>()?.len() == 0
+        assert later.field("assignment_checks")?.index(0)?.field("expected_landing_match")?.as_bool()?
+        let second = std.json.Cursor.new(replies[5]).field("result")?.field("structuredContent")?
+        assert second.field("changes")?.index(0)?.field("revision")?.as_u64()? == 7
+        assert second.field("assignment_checks")?.index(0)?.opt_field("expected_submission_match")?.is_none()
+        let only = std.json.Cursor.new(replies[6]).field("result")?.field("structuredContent")?
+        assert only.field("changes")?.decode<std.json.Value>()?.len() == 1 && only.opt_field("assignment_checks")?.is_none()
+        let compact = std.json.Cursor.new(replies[7]).field("result")?
+        assert compact.field("content")?.decode<std.json.Value>()?.len() == 0
+        assert compact.field("structuredContent")?.field("assignment_checks")?.index(0)?.field("expected_submission_match")?.as_bool()?
+
+        let bad = ""
+        for args in [
+            r#"{"since":0,"only":[]}"#, r#"{"since":0,"only":["secret/path"]}"#,
+            r#"{"since":0,"assignment":1}"#, r#"{"since":0,"only":["kite"],"assignment":0}"#,
+            r#"{"since":0,"only":["kite"],"expect":"secret"}"#,
+            r#"{"since":0,"only":["kite"],"assignment":1,"expect":"  "}"#,
+            r#"{"since":0,"only":["kite"],"assignment":1,"expect":"secret\rtext"}"#,
+            "{\"since\":0,\"only\":[\"kite\"],\"assignment\":1,\"expect\":\"${std.text.repeat("é", 257)}\"}"
+        ] { bad.push(call_frame("changes", args)) }
+        for reply in exchange(root, bad)? { assert reply.contains("invalid_arguments") && !reply.contains("secret") }
+        let unknown = exchange(root, call_frame("changes", r#"{"since":0,"only":["kite","secret"],"assignment":1}"#))?[0]
+        assert unknown.contains("unknown_task") && !unknown.contains("secret") && !unknown.contains("kite")
+        assert load_board(root)?.revision == 10
+    }
+}
+
 @target(os: "linux")
 test "MCP ranks work and reopens discovered proposals with a strict changes cursor" {
     provide { std.sys.Host } {
@@ -1134,6 +1191,14 @@ test "shared CLI, guide, and MCP metadata stay concise and free of drift" {
             assert seen_tools.insert(expected_name.clone())
             assert listed.index(i)?.field("name")?.as_str()? == expected_name
             assert mcp_guide.contains("  $expected_name — ")
+            if expected_name == "board_changes" {
+                let schema = listed.index(i)?.field("inputSchema")?
+                assert schema.field("required")?.decode<Vec<str>>()? == ["since"]
+                let dependencies = schema.field("dependentRequired")?
+                assert dependencies.field("assignment")?.index(0)?.as_str()? == "only"
+                assert dependencies.field("expect")?.index(0)?.as_str()? == "assignment"
+                assert mcp_guide.contains("assignment_checks") && recovery_guide.contains("--expect")
+            }
             if expected_name == "board_recommend" {
                 let schema = listed.index(i)?.field("inputSchema")?
                 let inspect = schema.field("properties")?.field("inspect")?

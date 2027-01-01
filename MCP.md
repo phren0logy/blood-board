@@ -42,7 +42,7 @@ full `structuredContent`. Writes and errors always retain their text.
 | `board_plan` | Positive integer `limit`, optional nonempty array `only` of IDs | CLI plan with selected IDs and first skip reasons |
 | `board_recommend` | Optional positive integer `limit` and optional nonempty arrays `only` and `inspect` of existing task IDs | Compatible picks ranked by direct dependents freed, with `picks` reasons, `blocked` conflicts, `unblock_requirements`, advisory `doc_overlaps` and strictly wider safe `alternatives` (`replaces`, `narrower`, `selected`, `frees_count`, `reason`, `next`) keeping every other pick when a broad choice crowds out multiple compatible tasks below `limit` |
 | `board_health` | Optional positive integer `writers`, plus optional pair `as_of` (UTC `YYYY-MM-DDTHH:MM:SSZ`) and positive integer `stale_after_seconds` | Availability, blockers, distinct session counts (`sessions`), `handoff_check` (`missing_handoffs`, `shared_session_cards`, `returned_without_resubmission`, `old_open_observations`, `action_ids`, `items` with `severity` `info` vs `check_needed`), `resume` guidance (`status`, `options` distinguishing `outstanding_review`, `interrupted_handoffs`, `blocked_claims`, `pending_proposals`, `blocked_scopes`, `blocked_prerequisites`, and `active_work_in_progress` when no ready work is claimable), proposals and reviews. Informational `shared_session` items and named `held` leads never imply auto-dispatch, auto-retry, or claim release. Session names, aliases, handoffs, blocker notes and paths are omitted |
-| `board_changes` | Nonnegative integer `since` | Ordered transitions after `since`, with the current `revision`, each card's creation `intake` (`add`, `propose`, or `discover`), any `origin`, and no sessions or notes |
+| `board_changes` | Nonnegative integer `since`, optional nonempty array `only` of existing IDs, optional positive integer `assignment` requiring `only`, optional string `expect` requiring `assignment` | Ordered transitions after `since`, current `revision` and, when requested, full-journal `assignment_checks` |
 | `board_proposals` | None | Pending IDs, titles, scopes, prerequisites and any `origin` in creation order |
 | `board_reserve` | Nonempty array `leads` of `{name, target, status, candidates}` (`status` is `available` or `held`, `candidates` may be empty) | Independent lead plans, cross-lead `competition`, one disjoint `joint` allocation and per-lead `two_batch` shortfall (`shared`, `waiting`, `held`) at one revision; held leads select nothing; no sample or trial inputs |
 | `board_wake` | Nonnegative integer `since`, optional nonempty array `only` of IDs | Dry-run launcher wake check (`status`: `wake` or `quiet`, `next_cursor`, `wakes` with `id`, `role`, `reason`, `dedupe_key`, `revision_guard`). Quiet when repeated with acknowledged cursor; `since: 0` catches open reviews on restart; never triggers reassignment |
@@ -125,6 +125,26 @@ Start `board_changes` with `{"since":0}` for the full history. Pass the returned
 array and a future revision fails. Each transition includes `revision`, `id`,
 `action`, `from_lane`, `lane`, `assignment`, replay-derived creation `intake`
 (`add`, `propose`, or `discover`), and any `origin`, without sessions or notes.
+Restrict the rows with `only`. Invalid or unknown IDs fail the whole request.
+Only a replacement includes `replaced_assignment`. Filtering by either the
+outgoing number or the incoming `assignment` keeps that transition.
+
+After losing a submission reply, call `board_changes` with the original
+assignment number, for example
+`{"since":0,"only":["kite"],"assignment":1,"expect":"patch-v2"}`.
+Read `assignment_checks` even when `changes` is empty. Each distinct ID has
+one [status and next step](docs/workflow.md#recover-a-lost-reply), acceptance
+flags, submission and return counts, available event revisions and the
+current assignment and lane. A later owner's landing leaves
+`landing_accepted` false on the earlier assignment.
+
+Supply `expect` only for an exact comparison with the latest accepted
+submission and the recorded landing for that assignment. Use a nonblank
+single line of at most 512 UTF-8 bytes. The response includes
+`expected_submission_match` and `expected_landing_match` only when asked.
+It omits both the supplied value and the stored references. A return keeps
+the last accepted submission in history. A newer submission can turn a
+previous match into a mismatch. Never infer permission to retry from it.
 
 Use `bboard DIRECTORY mcp --write` **only for the coordinator**. Anyone who
 controls stdin can act as that coordinator; session labels check assignment
@@ -204,8 +224,8 @@ malformed requests still use JSON-RPC errors.
 | `board_unavailable` | `inspect_journal` | A change may have been saved. Inspect the journal privately before repeating it. |
 
 A view warning after a save is success. **Do not repeat the change.**
-For a lost reply inspect the journal with the CLI first. Disconnecting
-cannot roll back a published decision.
+For a lost reply, check `board_changes` or inspect the journal privately
+with the CLI. Disconnecting cannot roll back a published decision.
 
 ## Protocol and bounds
 

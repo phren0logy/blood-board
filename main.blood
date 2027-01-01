@@ -23,6 +23,9 @@ priv fn guide_topics() -> Vec<GuideTopic> {
 }
 
 priv const RECOMMEND_USAGE: str = "recommend [--limit N] [--only ID]... [--inspect ID]..."
+priv const SHOW_USAGE: str = "show ID [--assignment N [--expect VALUE]]"
+priv const CHANGES_USAGE: str = "changes --since REV [--only ID]... [--assignment N [--expect VALUE]]"
+priv const EXPECT_HELP: str = "Use a positive assignment number and an optional nonblank single line of at most 512 bytes for exact comparison with the latest submission and landing."
 
 priv fn cli_commands() -> Vec<CliCommand> {
     [
@@ -35,7 +38,7 @@ priv fn cli_commands() -> Vec<CliCommand> {
         CliCommand { action: "reserve", section: "Planning & inspection", usage: "reserve --lead NAME TARGET available|held (--empty|--only ID...) [--sample ID]...", summary: "Independent lead plans, joint allocation and two-batch shortfall at one revision." },
         CliCommand { action: "summary", section: "Planning & inspection", usage: "summary", summary: "JSON counts, task IDs and reasons by status." },
         CliCommand { action: "health", section: "Planning & inspection", usage: "health [--writers N] [--as-of UTC --stale-after S]", summary: "Availability, session counts, handoff checks, held_bottlenecks and resume guidance (read-only).\n    $INTEGRATION_HELP" },
-        CliCommand { action: "changes", section: "Planning & inspection", usage: "changes --since REV", summary: "Ordered journal delta after REV with current revision cursor and creation intake." },
+        CliCommand { action: "changes", section: "Planning & inspection", usage: CHANGES_USAGE, summary: "Ordered transitions after REV (0 for all), creation intake and current cursor. Assignment checks require --only and cover the full journal." },
         CliCommand { action: "wake", section: "Planning & inspection", usage: "wake --since REV [--only ID]...", summary: "Dry-run wake check for newly eligible claims or unhandled submissions." },
         CliCommand { action: "watch", section: "Planning & inspection", usage: "watch --state PATH --only ID... [--rebind] [--interval-ms N] [--max-polls N|--once]", summary: "Watch journal with bound --only set (plain watch creates no state; --rebind changes set)." },
         CliCommand { action: "wake-ack", section: "Planning & inspection", usage: "wake-ack --state PATH --key KEY --only ID... [--rebind]", summary: "Acknowledge one wake key (creates/updates bound state; --rebind changes set)." },
@@ -45,7 +48,7 @@ priv fn cli_commands() -> Vec<CliCommand> {
         CliCommand { action: "history", section: "Planning & inspection", usage: "history [--search TERM] [--page N]", summary: "Completed tasks newest first with creation intake, 25/page (--search matches ID, title, scope, origin or landing)." },
         CliCommand { action: "active", section: "Planning & inspection", usage: "active", summary: "Unfinished JSON tasks with private handoffs." },
         CliCommand { action: "list", section: "Planning & inspection", usage: "list", summary: "Human summary of unfinished tasks." },
-        CliCommand { action: "show", section: "Planning & inspection", usage: "show ID", summary: "JSON task, including completed work and linked capability/evidence context." },
+        CliCommand { action: "show", section: "Planning & inspection", usage: SHOW_USAGE, summary: "JSON task with private assignment history and linked capability/evidence context. $EXPECT_HELP" },
         CliCommand { action: "json", section: "Planning & inspection", usage: "json", summary: "Full board with revision." },
 
         CliCommand { action: "add", section: "Lifecycle & mutations", usage: "add ID TITLE SCOPE [--scope LABEL]... [--after ID]...", summary: "Add a ready task; every --after task must be done before claim." },
@@ -89,7 +92,7 @@ Quick workflow (prefer bounded plan/recommend and changes --since N for routine 
   3. bboard DIR submit ID SESSION A REF       # A = assignment from claim/show
   4. bboard DIR done ID SESSION A EVIDENCE    # verify landing first
   5. bboard DIR context ID --capability echo-map --evidence-level local --limitation "bench only"
-  Lost a reply? Inspect changes --since N or show ID before retrying.
+  Lost a reply? Check show ID --assignment A first. Never retry automatically.
 """
     let current_section = ""
     for cmd in cli_commands() {
@@ -157,6 +160,8 @@ ${std.text.join(write_tools, "\n")}
 
 Privacy and recovery:
   - Sessions, handoffs, blocker notes, submissions, landing refs and board paths never leave MCP.
+  - Lost a reply? Call board_changes with {"since":0,"only":["kite"],"assignment":1,"expect":"patch-v2"}.
+    Read assignment_checks even when changes is empty. A match confirms a recorded value, never permission to write.
   - Tool errors set isError=true with structuredContent.code and structuredContent.next_action:
     stale_revision / board_conflict / claim_refused -> replan (call board_plan, do not blindly retry)
     board_unavailable -> inspect_journal (a write may have saved; check with CLI before repeating)
@@ -239,7 +244,13 @@ Rescope limits and reader upgrade requirement:
 BloodBoard offline guide: recovery
 
 Lost reply or uncertain write:
-  - Inspect before retrying: `bboard DIR changes --since N`, `bboard DIR show ID`, or `bboard DIR active`.
+  - Check the original assignment, even if a newer one landed. Never retry automatically.
+    bboard DIR show kite --assignment 1 --expect patch-v2
+    bboard DIR changes --since 0 --only kite --assignment 1 --expect patch-v2
+  - $EXPECT_HELP A return preserves the last accepted submission in history.
+    A mismatch can mean a newer submission replaced it. Inspect private `assignments` with show.
+  - Repeat --only for more IDs. The cursor limits rows, including the closing replace, but never assignment_checks.
+    Read status and next before acting. A later assignment's landing belongs only to that assignment.
   - A stale view warning (`bboard.html may be stale`) means the decision WAS saved. Do not repeat the write;
     fix access and run `bboard DIR enable-view`.
   - Never edit `decision-N.md` manually. On I/O or malformed errors, restore a verified backup before writing.
@@ -370,7 +381,6 @@ priv fn parse_command(args: Vec<str>) -> Option<Command> {
     let action = args[1].clone()
     let count: u64 = match action {
         "summary" | "health" | "proposals" | "ready" | "active" | "list" | "json" | "html" | "markdown" | "enable-view" => 2
-        "show" => 3
         "claim" | "promote" | "decline" => 4
         "add" | "propose" | "discover" => args.len()
         "resume" => 5
@@ -431,6 +441,54 @@ priv fn list_tasks(b: Board) -> str {
         lines.push("\n")
     }
     lines
+}
+
+priv fn assignment_query(args: Vec<str>) -> Option<AssignmentQuery> {
+    let query = AssignmentQuery {}
+    let show = args[1] == "show"
+    if show {
+        if args.len() < 3 { return .None }
+        let _ = query.only.insert(args[2].clone())
+    }
+    let i: u64 = if show { 3 } else { 4 }
+    while i < args.len() {
+        if i + 1 == args.len() { return .None }
+        let value = args[i + 1]
+        match args[i] {
+            "--only" if !show => { let _ = query.only.insert(value.clone()) }
+            "--assignment" if query.assignment.is_none() && !value.starts_with("+") => {
+                query.assignment = try std.num.parse_u64(value)
+                if query.assignment.is_none() { return .None }
+            }
+            "--expect" if query.expect.is_none() => query.expect = .Some(value.clone())
+            _ => return .None
+        }
+        i += 2
+    }
+    if !valid_assignment_query(query) { return .None }
+    .Some(query)
+}
+
+priv fn show_history(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    let .Some(query) = assignment_query(args) else {
+        return reject("Invalid show arguments", "Use $SHOW_USAGE. $EXPECT_HELP")
+    }
+    let id = args[2]
+    let history: Vec<AssignmentHistory> = []
+    let completed: Vec<u64> = []
+    let board = replay_with(args[0], mut completed) { before, command, after =>
+        if command.id == id {
+            record_assignment(mut history, record_change(before, command, after), command.value)
+        }
+    }?
+    let i = task_index(board, id)
+    if i == board.tasks.len() { return reject("Task not found", "Run bboard DIRECTORY json to check task IDs.") }
+    let shown = shown_task(board.tasks[i], read_context_state(args[0])?)
+    if query.assignment is .Some(n) {
+        shown.assignment_check = .Some(assignment_check(board.tasks[i], history, n, query.expect))
+    }
+    shown.assignments = move history
+    output(std.json.encode(shown))?
 }
 
 priv fn show_task(root: str, b: Board, id: str) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
@@ -528,6 +586,7 @@ priv fn run_cli(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys
     }
     if args.len() >= 2 && !args[0].is_empty() {
         if args[1] == "mcp" { return mcp_cli(args) }
+        if args[1] == "show" { return show_history(args)? }
         if args[1] == "scope-check" { return scope_check_cli(args)? }
         if args[1] == "reserve" { return reserve_cli(args)? }
         if args[1] == "wake" { return wake_cli(args)? }
@@ -657,16 +716,21 @@ priv fn run_cli(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys
         return output(std.json.encode(report))?
     }
     if args.len() >= 2 && args[1] == "changes" {
-        let usage = "Use changes --since REVISION with an unsigned decimal board revision."
-        if args.len() != 4 || args[0].is_empty() || args[2] != "--since" || args[3].starts_with("+") {
+        let usage = "Use $CHANGES_USAGE with an unsigned decimal revision. Supply --only for assignment checks. $EXPECT_HELP"
+        if args.len() < 4 || args[0].is_empty() || args[2] != "--since" || args[3].starts_with("+") {
             return reject("Invalid changes arguments", usage)
         }
         let parsed_since: Option<u64> = try std.num.parse_u64(args[3])
         let .Some(since) = parsed_since else {
             return reject("Invalid board revision", usage)
         }
-        let .Some(delta) = load_changes(args[0], since)? else {
-            return reject("Revision $since is ahead of this board", "Run bboard DIRECTORY summary or json to check the current revision.")
+        let .Some(query) = assignment_query(args) else { return reject("Invalid changes arguments", usage) }
+        let result = load_changes(args[0], since, query) catch {
+            std.NotFound {} => return reject("Unknown task ID for --only", "Check IDs with bboard DIRECTORY summary.")
+            e => fail e
+        }
+        let .Some(delta) = result else {
+            return reject("Revision is ahead of this board", "Run bboard DIRECTORY summary or json to check the current revision.")
         }
         return output(std.json.encode(delta))?
     }
@@ -744,7 +808,6 @@ priv fn run_cli(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys
             revision: b.revision, tasks: b.tasks.filter { t => t.lane == "proposed" }
         }))?
         "list" => output(list_tasks(b))?
-        "show" => show_task(root, b, cmd.id)?
         "json" => output(std.json.encode(b))?
         "html" => output(journal_html(root, b, completed))?
         "enable-view" => {
@@ -828,8 +891,11 @@ priv fn publish_change(root: str, before: Board, cmd: Command, after: Board, mut
 
 pub fn main() -> u8 {
     provide { std.sys.Host } {
-        run_cli(std.os.args()) catch {
+        let args = std.os.args()
+        run_cli(args) catch {
             std.Malformed { .. } => reject("Invalid board data", "Inspect the decision records and restore a verified backup before writing.")
+            std.sys.IoError { .. } if args.len() >= 2 && (args[1] == "show" || args[1] == "changes") =>
+                reject("Could not read the assignment history", "Check board access and inspect the journal before writing.")
             std.sys.IoError { path, .. } => reject("I/O failed at $path", "Check access and inspect bboard DIRECTORY json before repeating any write.")
         }
     }

@@ -16,6 +16,132 @@ priv fn journal_rejected(root: str) -> bool needs { std.sys.Fs } {
     }
 }
 
+// Capture the final write separately so adding history to read-only show
+// cannot silently change the receipt a writer gets.
+priv fn recovery_example(root: str) -> str needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, std.Malformed } {
+    provide { std.sys.Stdio.Capture } {
+        let steps: Vec<Vec<str>> = [
+            [root.clone(), "add", "kite", "Fold", "paper"],
+            [root.clone(), "claim", "kite", "fox"],
+            [root.clone(), "handoff", "kite", "fox", "1", "hidden-brief"],
+            [root.clone(), "submit", "kite", "fox", "1", "patch-v1"],
+            [root.clone(), "return", "kite", "fox", "1", "hidden-reason"],
+            [root.clone(), "submit", "kite", "fox", "1", "patch-v2"],
+            [root.clone(), "replace", "kite", "fox", "1", "owl"],
+            [root.clone(), "add", "bell", "Ring", "metal"],
+            [root.clone(), "submit", "kite", "owl", "2", "patch-owl"],
+            [root.clone(), "done", "kite", "owl", "2", "land-owl"]
+        ]
+        for step in steps {
+            std.sys.Stdio.Capture.clear_stdout()
+            if run_cli(step)? != 0 { fail std.Malformed { at: 0 } }
+        }
+        std.sys.Stdio.Capture.stdout_text()?
+    }
+}
+
+test "assignment recovery separates a returned submission from a later owner's landing" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let root = dir.join("folds")?
+        let receipt = recovery_example(root)?
+        let before = load_board(root)?
+        assert receipt == "${std.json.encode(before.tasks[0])}\n"
+        provide { std.sys.Stdio.Capture } {
+            assert run_cli([root.clone(), "show", "kite", "--assignment", "1", "--expect", "patch-v2"])? == 0
+            let shown = std.json.decode<ShownTask>(std.sys.Stdio.Capture.stdout_text()?)?
+            assert shown.assignments == [
+                AssignmentHistory {
+                    assignment: 1, session: "fox", claimed_revision: 2, disposition: "reassigned_after_submit",
+                    submissions: [Submission { revision: 4, reference: "patch-v1" }, Submission { revision: 6, reference: "patch-v2" }],
+                    returns: 1, last_return_revision: .Some(5), replaced_revision: .Some(7), replaced_from_lane: "review"
+                },
+                AssignmentHistory {
+                    assignment: 2, session: "owl", claimed_revision: 7, disposition: "landed",
+                    submissions: [Submission { revision: 9, reference: "patch-owl" }], landed_revision: .Some(10), landing: "land-owl"
+                }
+            ]
+            let .Some(check) = shown.assignment_check else { assert false; return }
+            assert check.status == "reassigned_after_submit" && check.next.starts_with("Do not retry")
+            assert check.submission_accepted && check.submissions_count == 2 && check.last_submit_revision == .Some(6)
+            assert check.returns_count == 1 && check.last_return_revision == .Some(5)
+            assert check.replaced_revision == .Some(7) && check.replaced_from_lane == "review"
+            assert check.expected_submission_match == .Some(true) && check.expected_landing_match == .Some(false)
+            assert !check.landing_accepted && check.landed_revision.is_none() && check.current_assignment == 2 && check.current_lane == "done"
+            std.sys.Stdio.Capture.clear_stdout()
+            assert run_cli([root.clone(), "changes", "--since", "0", "--only", "kite", "--only", "kite", "--assignment", "1", "--expect", "patch-v2"])? == 0
+            let delta = std.json.decode<Changes>(std.sys.Stdio.Capture.stdout_text()?)?
+            assert delta.assignment_checks == [check] && delta.revision == 10 && delta.changes.len() == 6
+            assert delta.changes[0].revision == 2 && delta.changes[0].replaced_assignment.is_none()
+            assert delta.changes[5].assignment == 2 && delta.changes[5].replaced_assignment == .Some(1)
+            std.sys.Stdio.Capture.clear_stdout()
+            assert run_cli([root.clone(), "changes", "--since", "10", "--only", "bell", "--only", "kite", "--assignment", "2", "--expect", "land-owl"])? == 0
+            let current = std.json.decode<Changes>(std.sys.Stdio.Capture.stdout_text()?)?
+            assert current.changes.is_empty() && current.assignment_checks.len() == 2
+            assert current.assignment_checks[0].id == "bell" && current.assignment_checks[0].status == "not_granted"
+            let landed = current.assignment_checks[1]
+            assert landed.status == "landed" && landed.landing_accepted && landed.landed_revision == .Some(10)
+            assert landed.expected_landing_match == .Some(true) && landed.expected_submission_match == .Some(false)
+            assert load_board(root)? == before
+
+            // Even when the requested owner ended earlier, validate the tail.
+            std.sys.Fs.remove(std.path.join(root, "decision-10.md"))?
+            std.sys.Stdio.Capture.clear_stdout()
+            let show: Option<u8> = try run_cli([root.clone(), "show", "kite", "--assignment", "1"])
+            let changes: Option<u8> = try run_cli([root.clone(), "changes", "--since", "7", "--only", "kite", "--assignment", "1"])
+            assert show.is_none() && changes.is_none() && std.sys.Stdio.Capture.stdout_text()?.is_empty()
+        }
+    }
+}
+
+test "assignment recovery follows review return block and replacement without a submission" {
+    provide { std.sys.Host } {
+        provide { std.sys.Stdio.Capture } {
+            let dir = std.r#test.TempDir.new()?
+            defer dir.close_quiet()
+            let root = dir.path()
+            assert run_cli([root.clone(), "add", "fern", "Plant", "moss"])? == 0
+            std.sys.Stdio.Capture.clear_stdout()
+            assert run_cli([root.clone(), "show", "fern"])? == 0
+            assert !std.sys.Stdio.Capture.stdout_text()?.contains("assignments")
+            let steps: Vec<Vec<str>> = [
+                [root.clone(), "claim", "fern", "jay"],
+                [root.clone(), "block", "fern", "jay", "1", "snow"],
+                [root.clone(), "replace", "fern", "jay", "1", "wren"],
+                [root.clone(), "submit", "fern", "wren", "2", "sprout"],
+                [root.clone(), "return", "fern", "wren", "2", "trim"]
+            ]
+            let statuses = ["working_unsubmitted", "blocked", "reassigned_without_submit", "accepted_in_review", "returned_to_working"]
+            for i in 0..steps.len() {
+                assert run_cli(steps[i])? == 0
+                std.sys.Stdio.Capture.clear_stdout()
+                let n = if i < 3 { "1" } else { "2" }
+                assert run_cli([root.clone(), "show", "fern", "--assignment", n.clone()])? == 0
+                let shown = std.json.decode<ShownTask>(std.sys.Stdio.Capture.stdout_text()?)?
+                let .Some(check) = shown.assignment_check else { assert false; return }
+                assert check.status == statuses[i] && check.submission_accepted == (i >= 3)
+                assert check.expected_submission_match.is_none() && check.expected_landing_match.is_none()
+            }
+            std.sys.Stdio.Capture.clear_stdout()
+            assert run_cli([root.clone(), "show", "fern", "--assignment", "2", "--expect", "sprout"])? == 0
+            let returned = std.json.Cursor.new(std.sys.Stdio.Capture.stdout_text()?).field("assignment_check")?
+            assert returned.field("expected_submission_match")?.as_bool()?
+            std.sys.Stdio.Capture.clear_stdout()
+            let invalid: Vec<Vec<str>> = [
+                [root.clone(), "show", "fern", "--expect", "secret"],
+                [root.clone(), "show", "fern", "--assignment", "0"],
+                [root.clone(), "show", "fern", "--assignment", "1", "--expect", "secret\n"],
+                [root.clone(), "changes", "--since", "0", "--assignment", "1"],
+                [root.clone(), "changes", "--since", "0", "--only", "fern", "--only", "secret"],
+                [root.clone(), "changes", "--since", "0", "--only", "secret/path"]
+            ]
+            for args in invalid { assert run_cli(args)? == 1 }
+            assert std.sys.Stdio.Capture.stdout_text()?.is_empty() && !std.sys.Stdio.Capture.stderr_text()?.contains("secret")
+        }
+    }
+}
+
 test "journal reopens a lost response and refuses both stale writers" {
     provide { std.sys.Host } {
         let dir = std.r#test.TempDir.new()?

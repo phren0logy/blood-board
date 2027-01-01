@@ -132,6 +132,10 @@ priv struct ShownTask {
     pub context_updates: Option<u64> = .None
     @std.Json(omit_empty)
     pub context_revision: Option<u64> = .None
+    @std.Json(omit_empty)
+    pub assignments: Vec<AssignmentHistory> = []
+    @std.Json(omit_empty)
+    pub assignment_check: Option<AssignmentCheck> = .None
 }
 
 priv fn valid_evidence_level(level: str) -> bool {

@@ -22,7 +22,7 @@ journal deltas (`changes --since N`) over full dumps:
 2. Claim with the returned revision: `bboard DIR claim ID SESSION --if-revision N`.
 3. Submit and close with verified evidence: `submit ID SESSION A REF`, then `done ID SESSION A EVIDENCE`.
 4. Optionally link capability/evidence context (even on `done` cards): `bboard DIR context ID --capability echo-map --evidence-level local --limitation "bench only"`.
-5. If a reply is lost, inspect `changes --since N` or `show ID` before retrying.
+5. If a reply is lost, [check the original assignment](#recover-a-lost-reply) before acting.
 
 ## Add tasks and scopes
 
@@ -218,8 +218,47 @@ required reservation and replan before claiming. Reports release nothing.
   it verbatim without opening it. Read `handoff` in `active` or `show ID` before
   replacing a session; `replace` clears it. Earlier references remain in the
   local journal, so keep credentials and brief contents out of references.
-* On failure, read `error` and `next` on stderr. If a reply is lost or a write
-  is uncertain, inspect the board and decision records before retrying.
+* On failure, read `error` and `next` on stderr. Never retry a write automatically.
+
+## Recover a lost reply
+
+Use the number from the original claim or replacement. Suppose a reviewer
+returned `patch-v1` and you lost the response to `patch-v2` on assignment 1.
+Either read can confirm what the journal accepted.
+
+```sh
+bboard DIR show kite --assignment 1 --expect patch-v2
+bboard DIR changes --since 0 --only kite --assignment 1 --expect patch-v2
+```
+
+Read `assignment_check` in `show` or one entry per distinct ID in
+`assignment_checks` in `changes`. If someone replaced assignment 1 and
+assignment 2 landed, expect `reassigned_after_submit`, two submissions,
+one return and `expected_submission_match` true. Even though `current_lane`
+is `done`, `landing_accepted` is false for assignment 1. **Do not retry.**
+
+| Status | Next step |
+| --- | --- |
+| `not_granted` | Confirm the task and assignment number with the coordinator. |
+| `working_unsubmitted` | Verify ownership and inspect the work before submitting. |
+| `accepted_in_review` | Wait for review. |
+| `returned_to_working` | Check the requested corrections privately before submitting revised work. |
+| `blocked` | Check the blocker with the coordinator. |
+| `reassigned_without_submit`, `reassigned_after_submit` | Leave the new owner in control. |
+| `landed` | The journal recorded completion on this assignment. |
+
+The optional `--expect` takes a nonblank single line of at most 512 UTF-8
+bytes. It compares exactly with the **latest** accepted submission and the
+landing on that assignment. A return preserves the comparison until another
+submission is accepted. A mismatch alone cannot tell you whether an earlier
+submission succeeded. Keep private values out of shared command logs.
+
+For private inspection, `show ID` includes `assignments` once claimed.
+Each entry lists the session, claim revision, disposition, ordered submission
+references and revisions, return count and last return revision, and any
+replacement or landing evidence. These reads never grant ownership or verify
+the underlying patch. If replay fails, [recover the journal](views-and-recovery.md#journal-recovery)
+before writing.
 
 ## Status, health, changes and history
 
@@ -287,7 +326,11 @@ required reservation and replan before claiming. Reports release nothing.
   `intake` (`add`, `propose`, or `discover`, derived from the card's creation
   record during replay), plus `origin` when present). Pass `0` for the full
   journal or the current revision for an empty check; future or malformed
-  revisions fail.
+  revisions fail. Repeat `--only ID` to restrict the rows to existing tasks.
+  With at least one ID, add `--assignment N` for a positive assignment number.
+  A replacement appears for both the outgoing `replaced_assignment` and the
+  incoming `assignment`. The cursor limits rows only. [Assignment checks](#recover-a-lost-reply)
+  use the full journal even when the delta is empty.
 * `wake --since REVISION [--only ID]...` runs a deterministic dry-run recovery
   check for an external launcher without waking a planner. It compares the
   board at `REVISION` against the current board and emits `status: "wake"` with
