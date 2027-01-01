@@ -18,7 +18,7 @@ pub struct Task {
     pub origin: str = "",
 }
 
-// Only add-plan, propose-plan and discover encode this payload in Command.scope.
+// add-plan, propose-plan, discover and rescope encode this payload in Command.scope.
 // Legacy add and propose records keep their canonical JSON and omit empty origin.
 @derive(std.Json)
 pub struct Plan {
@@ -90,8 +90,60 @@ priv fn task_index(board: Board, id: str) -> u64 {
     board.tasks.len()
 }
 
+priv fn decode_plan(scope: str) -> Option<Plan> {
+    let .Ok(plan) = try std.json.decode<Plan>(scope) else { return .None }
+    if std.json.encode(plan) != scope { return .None }
+    .Some(plan)
+}
+
+priv fn scope_error(action: str, scopes: Vec<str>) -> str {
+    if scopes.is_empty() { return "$action requires a scope" }
+    let labels: Set<str> = Set.new()
+    for label in scopes {
+        if label.trim_view().is_empty() { return "$action requires a scope" }
+        if !labels.insert(label.clone()) { return "duplicate scope" }
+    }
+    ""
+}
+
+priv fn set_handoff(mut task: Task, reference: str) -> str {
+    if reference.trim_view().is_empty() || reference.len() > 256 || reference.contains("\n") || reference.contains("\r") {
+        return "handoff requires a nonblank single-line reference of at most 256 bytes"
+    }
+    task.handoff = reference.clone()
+    ""
+}
+
+priv fn rescope(board: Board, mut task: Task, c: Command) -> str {
+    let .Some(plan) = decode_plan(c.scope) else { return "invalid rescope plan" }
+    if !plan.prerequisites.is_empty() || !plan.origin.is_empty() {
+        return "rescope cannot change prerequisites or origin"
+    }
+    let error = scope_error("rescope", plan.scopes)
+    if !error.is_empty() { return error }
+    task.scope = std.text.join(plan.scopes, ", ")
+    task.scopes = plan.scopes
+    if holds_scope(task) {
+        for other in board.tasks {
+            if other.id != task.id && holds_scope(other) && overlaps(task, other) {
+                return "scope already held by task ${other.id}"
+            }
+        }
+        if !c.value.is_empty() { return set_handoff(mut task, c.value) }
+    }
+    ""
+}
+
 priv fn apply_to_task(board: Board, mut task: Task, c: Command) -> str {
-    if !c.scope.is_empty() { return "only add, propose and discover accept a scope" }
+    if c.action == "rescope" {
+        if task.lane == "ready" || task.lane == "proposed" {
+            if !c.session.is_empty() || c.assignment != 0 || !c.value.is_empty() {
+                return "unclaimed tasks take no session, assignment or handoff"
+            }
+            return rescope(board, mut task, c)
+        }
+        if !holds_scope(task) { return "closed tasks cannot change scopes" }
+    } else if !c.scope.is_empty() { return "only add, propose, discover and rescope accept a scope" }
     if proposal_decision(c.action) {
         if task.lane != "proposed" { return "only pending proposals can be promoted or declined" }
         if !c.session.is_empty() || c.assignment != 0 { return "proposal decisions cannot assign work" }
@@ -138,12 +190,8 @@ priv fn apply_to_task(board: Board, mut task: Task, c: Command) -> str {
             task.landing = ""
             task.handoff = ""
         },
-        "handoff" => {
-            if c.value.trim_view().is_empty() || c.value.len() > 256 || c.value.contains("\n") || c.value.contains("\r") {
-                return "handoff requires a nonblank single-line reference of at most 256 bytes"
-            }
-            task.handoff = c.value.clone()
-        },
+        "handoff" => return set_handoff(mut task, c.value),
+        "rescope" => return rescope(board, mut task, c),
         "block" => {
             if task.lane != "working" { return "only working tasks can be blocked" }
             if c.value.trim_view().is_empty() { return "block requires a reason" }
@@ -194,7 +242,7 @@ priv fn decide_live(board: Board, command: Command, expected: Option<u64>) -> De
     let review = proposal_decision(command.action)
     if review && expected.is_none() { return .Refused("proposal decisions require --if-revision") }
     if expected is .Some(revision) {
-        // CLI parsing limits --if-revision to claims and reviews. MCP requires it on every change.
+        // MCP requires a revision on every change.
         if revision != board.revision {
             return .Refused("stale board revision: expected $revision, current ${board.revision}")
         }
@@ -206,7 +254,17 @@ priv fn decide_live(board: Board, command: Command, expected: Option<u64>) -> De
             if !conflict.is_empty() { return .Refused(conflict) }
         }
     }
-    decide(board, command)
+    let result = decide(board, command)
+    if command.action == "rescope" && result is .Applied(after) {
+        let task = after.tasks[task_index(after, command.id)]
+        if holds_scope(task) {
+            let conflict = held_conflict(board, task)
+            if !conflict.is_empty() { return .Refused(conflict) }
+        } else if expected.is_none() {
+            return .Refused("unclaimed rescope requires --if-revision")
+        }
+    }
+    result
 }
 
 /// Replay and live requests share the same checks, including unused command fields.
@@ -227,11 +285,7 @@ pub fn decide(board: Board, command: Command) -> Decision {
         let plan = if command.action == "add" || command.action == "propose" {
             Plan { scopes: [command.scope.clone()], prerequisites: [] }
         } else {
-            let decoded = std.json.decode<Plan>(command.scope) catch {
-                std.json.Bad { .. } => return .Refused("invalid task plan"),
-            }
-            if std.json.encode(decoded) != command.scope { return .Refused("invalid task plan") }
-            decoded
+            decode_plan(command.scope) ?? return .Refused("invalid task plan")
         }
         if discovering {
             if plan.origin.is_empty() { return .Refused("discover requires --from EXISTING_ID") }
@@ -244,12 +298,8 @@ pub fn decide(board: Board, command: Command) -> Decision {
         } else if !plan.origin.is_empty() {
             return .Refused("invalid task plan")
         }
-        if plan.scopes.is_empty() { return .Refused("$action requires a scope") }
-        let labels: Set<str> = Set.new()
-        for label in plan.scopes {
-            if label.trim_view().is_empty() { return .Refused("$action requires a scope") }
-            if !labels.insert(label.clone()) { return .Refused("duplicate scope") }
-        }
+        let label_error = scope_error(action, plan.scopes)
+        if !label_error.is_empty() { return .Refused(label_error) }
         // Immutable edges to earlier IDs strictly decrease creation order.
         // A cycle would require a forward edge or a repeated task ID.
         let ids: Set<str> = Set.new()

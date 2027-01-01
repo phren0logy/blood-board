@@ -51,7 +51,7 @@ Use `bboard DIRECTORY ACTION ...`. Read commands print to stdout; errors print
 JSON (`error`, `next`) to stderr with a nonzero exit. See
 [Coordinator workflow](docs/workflow.md) and [Proposals](docs/proposals.md) for
 full read queries (`ready`, `next`, `plan`, `recommend`, `summary`, `health`,
-`changes`, `proposals`, `history`, `active`, `list`, `show`, `json`, `html`,
+`scope-check`, `changes`, `proposals`, `history`, `active`, `list`, `show`, `json`, `html`,
 `markdown`).
 
 | Action and arguments | Rule |
@@ -62,6 +62,9 @@ full read queries (`ready`, `next`, `plan`, `recommend`, `summary`, `health`,
 | `promote ID REASON --if-revision N` | Pending only; moves to `ready` keeping ID, order, scopes and prerequisites. |
 | `decline ID REASON --if-revision N` | Pending only; final, excluded from completed work. |
 | `claim ID SESSION [--if-revision N]` | Ready only; increments assignment and checks slash overlaps against held scopes. With `--if-revision N`, also requires the current revision. |
+| `scope-check ID LABEL [LABEL]...` | Compare supplied labels to the declaration. Coverage runs from parent to child. Overlap runs both ways. No reservation changes. |
+| `rescope ID SCOPE [--scope LABEL]... --if-revision REV` | Replace a proposed or ready declaration at the current revision. No ownership or handoff. |
+| `rescope ID SESSION N SCOPE [--scope LABEL]... [--handoff REFERENCE] [--if-revision REV]` | Replace all scopes on the current working, blocked or review assignment. Keep the handoff unless replaced in the same decision. |
 | `handoff ID SESSION N REFERENCE` | Active assignment; stores verbatim single-line reference (<=256 bytes). |
 | `block ID SESSION N REASON` | Working to blocked; keeps scopes. |
 | `resume ID SESSION N` | Blocked to working. |
@@ -73,6 +76,16 @@ full read queries (`ready`, `next`, `plan`, `recommend`, `summary`, `health`,
 Outside `--if-revision`, `N` is the current assignment number. IDs and sessions
 are 1–64 ASCII letters, digits, dots, underscores or hyphens. Never infer
 authority from timestamps or free a claim on timeout.
+
+`rescope` stores a canonical `Plan` in `Command.scope` with empty prerequisites
+and no origin. `value` holds the optional private handoff. Only the scope list,
+display string and explicit handoff can change. The assignment, lane, evidence,
+links, creation intake and trial window survive. Replay checks exact conflicts
+with other active claims. Live writes also check slash hierarchy and any
+revision guard. This keeps older journals with historical slash overlaps
+readable. Upgrade every reader and writer before the first `rescope` decision.
+Older versions cannot replay it. See the [MCP schemas](MCP.md#tools) for
+`board_scope_check` and `board_rescope`.
 
 ## Files, recovery and cutover
 

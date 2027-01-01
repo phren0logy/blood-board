@@ -108,13 +108,81 @@ priv fn below(label: str, parent: str) -> bool {
     label.len() > parent.len() && label.starts_with(parent) && label.byte(parent.len()) == 47
 }
 
+priv fn covers(scope: str, label: str) -> bool {
+    scope == label || (!label.starts_with("contract:") && below(label, scope))
+}
+
+priv fn is_covered(scopes: Vec<str>, label: str) -> bool {
+    for scope in scopes {
+        if covers(scope, label) { return true }
+    }
+    false
+}
+
+@derive(std.Json)
+priv struct ScopeCheck {
+    pub revision: u64
+    pub id: str
+    pub lane: str
+    pub declared_scopes: Vec<str>
+    pub has_handoff: bool
+    pub within_scope: bool
+    pub covered: Vec<str>
+    pub uncovered: Vec<str>
+    pub held_conflicts: Vec<str>
+    pub ready_overlaps: Vec<str>
+    pub recommended_scopes: Vec<str>
+    pub next: str
+}
+
+// Coverage is directional. Conflict checks use both directions and only
+// the supplied labels, independent of what this card already reserves.
+priv fn scope_check(b: Board, id: str, paths: Vec<str>) -> Option<ScopeCheck> {
+    let index = task_index(b, id)
+    if index == b.tasks.len() { return .None }
+    let task = b.tasks[index]
+    let declared: Vec<str> = if task.scopes.is_empty() { [task.scope.clone()] } else { task.scopes.clone() }
+    let covered: Vec<str> = []
+    let uncovered: Vec<str> = []
+    for path in paths {
+        if is_covered(declared, path) { covered.push(path.clone()) }
+        else { uncovered.push(path.clone()) }
+    }
+    let held: Vec<str> = []
+    let ready: Vec<str> = []
+    let candidate = Task { scopes: paths.clone(), ..task.clone() }
+    for other in b.tasks {
+        if other.id == id || (!holds_scope(other) && other.lane != "ready") { continue }
+        if planning_conflict(candidate, other, other.lane).is_empty() { continue }
+        if holds_scope(other) { held.push(other.id.clone()) }
+        else { ready.push(other.id.clone()) }
+    }
+    let next = if !held.is_empty() {
+        "Leave occupied scopes with their owners. Coordinate or wait, then check again."
+    } else if task.lane == "done" || task.lane == "declined" {
+        "Closed tasks cannot change scopes. Review any follow-up separately."
+    } else if !uncovered.is_empty() {
+        "Check authority and ready overlaps before rescope. Supply the complete set at this revision."
+    } else if !holds_scope(task) {
+        "Labels are covered. Confirm readiness and claim before starting work."
+    } else {
+        "Labels are covered. Verify the assignment and brief before proceeding."
+    }
+    let recommended = declared.clone()
+    for path in uncovered { recommended.push(path.clone()) }
+    .Some(ScopeCheck {
+        revision: b.revision, id: id.clone(), lane: task.lane.clone(), declared_scopes: declared,
+        has_handoff: !task.handoff.is_empty(), within_scope: uncovered.is_empty(),
+        covered, uncovered, held_conflicts: held, ready_overlaps: ready, recommended_scopes: recommended, next
+    })
+}
+
 priv fn planning_conflict(task: Task, other: Task, source: str) -> str {
     for i in 0..std.num.max(1, task.scopes.len()) {
         let a = planning_label(task, i)
         for j in 0..std.num.max(1, other.scopes.len()) {
             let b = planning_label(other, j)
-            if a == b || (!a.starts_with("contract:") && !b.starts_with("contract:") &&
-                (below(a, b) || below(b, a))) {
+            if covers(a, b) || covers(b, a) {
                 return "scope $a overlaps $b on $source task ${other.id}"
             }
         }
@@ -145,7 +213,7 @@ priv fn readiness(board: Board) -> Readiness {
 
 priv fn held_conflict(board: Board, task: Task) -> str {
     for other in board.tasks {
-        if !holds_scope(other) { continue }
+        if !holds_scope(other) || other.id == task.id { continue }
         let conflict = planning_conflict(task, other, other.lane)
         if !conflict.is_empty() { return conflict }
     }

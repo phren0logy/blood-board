@@ -17,6 +17,11 @@ Quick workflow (prefer bounded plan/recommend and changes --since N for routine 
                             DIRECTORY must already hold a saved CLI decision.
                             Start with bboard DIR add ID TITLE SCOPE. See MCP.md.
   ready                     JSON tasks available to claim (excludes held slash overlaps)
+  scope-check ID LABEL [LABEL]...
+                            Compare distinct nonblank labels with declared scopes at one revision.
+                            JSON lists covered and uncovered labels, held conflicts, ready overlaps
+                            and recommended scopes. Reads the journal only and grants no claim.
+                            paint covers paint/red, never the reverse. contract: labels match exactly.
   next --limit N            Up to N disjoint ready tasks with slash overlap checks, oldest first (N > 0)
   plan --limit N [--only ID]...
                             Advisory JSON batch with slash overlap checks
@@ -114,6 +119,15 @@ Quick workflow (prefer bounded plan/recommend and changes --since N for routine 
   claim ID SESSION [--if-revision N]
                             Enforces slash overlaps against held scopes; with N,
                             also requires the current board revision from plan.
+  rescope ID SCOPE [--scope LABEL]... --if-revision REV
+                            Proposed or ready only. Use the revision from scope-check.
+  rescope ID SESSION N SCOPE [--scope LABEL]... [--handoff REFERENCE] [--if-revision REV]
+                            Working, blocked or review only. Keeps ownership and lane.
+                            Refuses other held scopes, including parent or child paths.
+                            Keeps the private handoff unless replaced (one nonblank line, up to 256 bytes).
+                            Both forms replace ALL scopes. Omitted labels lose protection.
+                            Upgrade every reader and writer first. Older versions cannot replay rescope.
+                            Example: bboard DIR rescope kite lark 1 paint --scope paper --if-revision 8
   handoff ID SESSION N REFERENCE
   block ID SESSION N REASON
   resume ID SESSION N
@@ -144,6 +158,37 @@ priv fn output(s: str) -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
         std.sys.Stdio.write_out("\n")?
     }
     0
+}
+
+priv fn parse_rescope(args: Vec<str>, mut expected: Option<u64>) -> Option<Command> {
+    if args.len() < 4 || args[0].is_empty() { return .None }
+    let cmd = Command { action: "rescope", id: args[2].clone(), session: "", assignment: 0, value: "", scope: "" }
+    let i: u64 = 3
+    if args.len() > 4 && !args[4].starts_with("--") {
+        if args.len() < 6 || args[4].starts_with("+") { return .None }
+        cmd.session = args[3].clone()
+        cmd.assignment = std.num.parse_u64(args[4]) ?? 0
+        if cmd.assignment == 0 { return .None }
+        i = 5
+    }
+    let plan = Plan { scopes: [args[i].clone()], prerequisites: [] }
+    i += 1
+    while i < args.len() {
+        if i + 1 == args.len() { return .None }
+        let value = args[i + 1]
+        match args[i] {
+            "--scope" => plan.scopes.push(value.clone())
+            "--handoff" if cmd.assignment != 0 && cmd.value.is_empty() && !value.is_empty() => cmd.value = value.clone()
+            "--if-revision" if expected.is_none() && !value.starts_with("+") => {
+                expected = try std.num.parse_u64(value)
+                if expected.is_none() { return .None }
+            }
+            _ => return .None
+        }
+        i += 2
+    }
+    cmd.scope = std.json.encode(plan)
+    .Some(cmd)
 }
 
 // Keep operands literal (including leading dashes) and report usage errors as JSON.
@@ -237,6 +282,17 @@ priv fn run_cli(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys
     }
     if args.len() >= 2 && !args[0].is_empty() {
         if args[1] == "mcp" { return mcp_cli(args) }
+        if args[1] == "scope-check" {
+            let usage = "Use scope-check ID LABEL [LABEL]... with distinct nonblank labels."
+            if args.len() < 4 { return reject("Missing task or labels", usage) }
+            let paths = args.slice(3, args.len())
+            let error = scope_error("scope-check", paths)
+            if !error.is_empty() { return reject(error, usage) }
+            let .Some(report) = scope_check(load_board(args[0])?, args[2], paths) else {
+                return reject("Unknown task ID", "Check the task ID with bboard DIRECTORY json.")
+            }
+            return output(std.json.encode(report))?
+        }
         if args[1] == "reserve" { return reserve_cli(args)? }
         if args[1] == "wake" { return wake_cli(args)? }
         if args[1] == "watch" { return watch_cli(args)? }
@@ -409,7 +465,9 @@ priv fn run_cli(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys
     let completed: Vec<u64> = []
     let expected: Option<u64> = .None
     let review = args.len() >= 2 && proposal_decision(args[1])
-    let parsed = if review || (args.len() > 4 && args[1] == "claim") {
+    let parsed = if args.len() >= 2 && args[1] == "rescope" {
+        parse_rescope(args, mut expected)
+    } else if review || (args.len() > 4 && args[1] == "claim") {
         let usage = if review {
             "Use ${args[1]} ID REASON --if-revision N with the unsigned decimal revision from proposals."
         } else {
@@ -427,6 +485,9 @@ priv fn run_cli(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys
         parse_command(args)
     }
     let .Some(cmd) = parsed else {
+        if args.len() >= 2 && args[1] == "rescope" {
+            return reject("Invalid rescope arguments", "Supply ID, owner SESSION and N for active tasks, then all scopes. Unclaimed tasks require --if-revision REV. See bboard --help.")
+        }
         if args.len() >= 2 && args[1] == "discover" {
             return reject("Invalid discover arguments", "Use discover ID TITLE SCOPE --from EXISTING_ID [--scope LABEL]... [--after ID]...")
         }
@@ -454,6 +515,9 @@ priv fn run_cli(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys
         _ => {
             match decide_live(b, cmd, expected) {
                 .Refused(reason) => {
+                    if cmd.action == "rescope" {
+                        return reject(reason, "Nothing saved. Verify ownership with show ID and rerun scope-check before retrying.")
+                    }
                     if review {
                         return reject(reason, "Rerun bboard DIRECTORY proposals and check the ID and revision before retrying.")
                     }

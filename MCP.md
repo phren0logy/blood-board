@@ -37,6 +37,7 @@ full `structuredContent`. Writes and errors always retain their text.
 | --- | --- | --- |
 | `board_capabilities` | Optional `offset` from zero and `limit` from 1 to 25 (default 10) | Capability names, lane counts and evidence counts only |
 | `board_summary` | None | CLI summary with blocked reasons blanked |
+| `board_scope_check` | `id`, nonempty array `paths` of distinct nonblank label strings | `revision`, `id`, `lane`, `declared_scopes`, `has_handoff`, `within_scope`, `covered`, `uncovered`, `held_conflicts`, `ready_overlaps`, `recommended_scopes`, `next` |
 | `board_plan` | Positive integer `limit`, optional nonempty array `only` of IDs | CLI plan with selected IDs and first skip reasons |
 | `board_recommend` | Optional positive integer `limit` and optional nonempty array `only` of IDs | Compatible picks ranked by direct dependents freed, with `picks` reasons, `blocked` conflicts and strictly wider safe `alternatives` (`replaces`, `narrower`, `selected`, `frees_count`, `reason`, `next`) keeping every other pick when a broad choice crowds out multiple compatible tasks below `limit` |
 | `board_health` | Optional positive integer `writers`, plus optional pair `as_of` (UTC `YYYY-MM-DDTHH:MM:SSZ`) and positive integer `stale_after_seconds` | Availability, blockers, distinct session counts (`sessions`), `handoff_check` (`missing_handoffs`, `shared_session_cards`, `returned_without_resubmission`, `old_open_observations`, `action_ids`, `items` with `severity` `info` vs `check_needed`), `resume` guidance (`status`, `options` distinguishing `outstanding_review`, `interrupted_handoffs`, `blocked_claims`, `pending_proposals`, `blocked_scopes`, `blocked_prerequisites`, and `active_work_in_progress` when no ready work is claimable), proposals and reviews. Informational `shared_session` items and named `held` leads never imply auto-dispatch, auto-retry, or claim release. Session names, aliases, handoffs, blocker notes and paths are omitted |
@@ -91,6 +92,7 @@ actions. Integers must be unsigned 64-bit decimal; extra arguments fail.
 | `board_discover` | Same as `board_propose` plus `origin`, an existing task ID |
 | `board_promote`, `board_decline` | `reason` |
 | `board_claim` | `session` |
+| `board_rescope` | Nonempty array `scopes` of distinct nonblank strings. Include both `session` and `assignment` for working, blocked or review tasks. Omit both for proposed or ready tasks. |
 | `board_block`, `board_return` | `session`, `assignment`, `reason` |
 | `board_resume` | `session`, `assignment` |
 | `board_submit` | `session`, `assignment`, `reference` |
@@ -99,6 +101,21 @@ actions. Integers must be unsigned 64-bit decimal; extra arguments fail.
 `board_discover` records a pending follow-up. Its `origin` corresponds to CLI
 `--from` and adds no prerequisite. Check [journal compatibility](docs/proposals.md#journal-compatibility)
 before using it.
+
+Use `board_scope_check` with `{"id":"leaf","paths":["paper/red","ink"]}`
+to compare supplied labels. A parent covers a child in one direction only.
+`contract:` labels match exactly. Overlap lists give other IDs in either
+direction. Check authority before adopting any recommendation. Only a boolean
+reports handoff presence. Keep private paths out of planning labels.
+
+Upgrade every reader and writer before the first `board_rescope`. Older
+versions cannot replay the new decision. For example,
+`{"id":"leaf","revision":1,"scopes":["paper","ink"]}` replaces the complete
+declaration on the unclaimed example above. Omitted labels lose protection.
+Active corrections refuse overlaps with other held tasks and preserve
+ownership, lane and evidence. Closed tasks cannot change. Use the
+[CLI](docs/workflow.md#check-and-correct-scopes) to replace a private handoff
+in the same decision. MCP keeps the existing reference and rejects `handoff`.
 
 A successful write returns the saved `revision`, `id`, `lane`, `assignment` and
 any refresh `warning`. Every `board_claim` enforces held slash-overlap checks,

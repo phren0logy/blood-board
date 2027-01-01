@@ -32,7 +32,7 @@ ideas=$(mktemp -d)
   decision fails without writing. The reason stays in the journal and appears in
   `note` until a claim clears it.
 * Promotion moves the same ID to `ready` with its original creation order,
-  scopes and prerequisites. Only a successful `claim` assigns work.
+  current scopes and original prerequisites. Only a successful `claim` assigns work.
 * A decline is final and keeps the ID reserved. Neither pending nor declined
   ideas hold scopes, appear in `active`, `list`, `ready`, `next`, `plan` or
   `history`, or qualify as `--after` prerequisites (promote an idea first).
@@ -40,9 +40,25 @@ ideas=$(mktemp -d)
   `declined` separately from `done`. Use `show ID` to inspect a decision. HTML
   and Markdown show Proposals and Declined sections when populated.
 
+## Correct an unclaimed declaration
+
+Use `scope-check ID LABEL [LABEL]...` to compare candidate labels with a
+proposal or ready task. At the returned revision, use
+`rescope ID SCOPE [--scope LABEL]... --if-revision REV` to replace all labels.
+For example, after the walkthrough above, `./bboard "$ideas" scope-check D ribbon scissors`
+reports revision 7. `./bboard "$ideas" rescope D ribbon --scope scissors --if-revision 7`
+keeps D ready with its original discovery link and prerequisite. No session,
+assignment or handoff is allowed. Reread before promotion or claim.
+
+The [MCP tools](../MCP.md#tools) accept `board_scope_check` with `id` and
+`paths`, then `board_rescope` with `id`, `revision` and `scopes` in write mode.
+For assigned work, follow the [ownership checks](workflow.md#check-and-correct-scopes).
+
 ## Journal compatibility
 
 Existing boards need no migration. BloodBoard omits empty `origin` fields
 so earlier `add` and `propose` records keep their original JSON.
 Before using `discover`, upgrade every reader and writer. A version that
 only understands `propose` cannot reopen a journal containing `discover`.
+Likewise, upgrade every reader and writer before the first `rescope`.
+Older versions cannot replay that decision. Never edit old records to correct scopes.

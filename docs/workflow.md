@@ -27,6 +27,51 @@ Compare the JSON `scopes` and `prerequisites` arrays for exact values; `scope`
 is for display. A quoted label like `"red, blue"` stays one label. Give
 overlapping paths or shared interfaces a common label, even across checkouts.
 
+## Check and correct scopes
+
+Compare the actual changed paths and shared labels with the brief before
+review. Pass distinct nonblank labels to `scope-check ID LABEL [LABEL]...`.
+It reads the journal, never the submitted files. For example, suppose task
+`kite` holds `paint` and also needs `paper`.
+
+```sh
+bboard DIR scope-check kite paint/red paper
+```
+
+The JSON gives `revision`, `id`, `lane`, `declared_scopes`, `has_handoff` and
+`next`. Check three parts of the result before acting.
+
+* `covered` and `uncovered` partition the input. `within_scope` means every
+  label is covered. A declared `paint` covers `paint/red`. A declared
+  `paint/red` cannot cover `paint`. Use exact matches for `contract:` labels.
+* `held_conflicts` and `ready_overlaps` list other IDs overlapping the input
+  in either direction. Leave occupied work with its owner. Wait or coordinate
+  a separate change. Ready tasks hold nothing but may have to wait.
+* `recommended_scopes` keeps the original labels and adds uncovered ones.
+  Check authority and the entire proposed set before using it. The report
+  grants no permission. A conflict can still prevent a write.
+
+Upgrade every reader and writer before using `rescope`. An older version
+cannot reopen the journal after the first correction. Never edit a decision
+file. **Supply the complete replacement list.** Omitting a label can release
+part of an active reservation. Confirm the writer has stopped using it first.
+
+For working, blocked or review tasks use
+`rescope ID SESSION N SCOPE [--scope LABEL]... [--handoff REFERENCE] [--if-revision REV]`.
+For example, if the check returned revision 8 and the owner is `lark` on
+assignment 1, save the expanded reservation and updated private reference
+together with `bboard DIR rescope kite lark 1 paint --scope paper --handoff brief-v2 --if-revision 8`.
+Omit `--handoff` to keep the existing reference. Use the revision guard to
+reject intervening decisions. Reread after any conflict.
+
+The same assignment keeps its lane, note, submission, prerequisites, origin
+and trial timing, including after a return. A correction adds one revision
+and does not resubmit work. Check `show ID` and replan before dispatch.
+For proposed or ready tasks use
+`rescope ID SCOPE [--scope LABEL]... --if-revision REV`. These declarations
+grant no claim. Done and declined tasks are closed. The equivalent
+[MCP tools](../MCP.md#tools) keep private handoff changes CLI-only.
+
 ## Plan and recommend work
 
 * `ready` lists ready tasks whose prerequisites are `done` and whose scopes do

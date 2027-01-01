@@ -50,12 +50,13 @@ test "MCP defaults to read only and supports handshake and stateless tools" {
         let list = std.json.Cursor.new(replies[3])
         assert list.field("id")?.as_i64()? == -1
         let tools = list.field("result")?.field("tools")?
-        assert tools.decode<std.json.Value>()?.len() == 9
+        assert tools.decode<std.json.Value>()?.len() == 10
         assert tools.index(1)?.field("name")?.as_str()? == "board_plan"
         assert tools.index(6)?.field("name")?.as_str()? == "board_reserve"
         assert tools.index(7)?.field("name")?.as_str()? == "board_capabilities"
         assert tools.index(8)?.field("name")?.as_str()? == "board_wake"
-        for i in 0..9 { assert tools.index(i)?.field("annotations")?.field("readOnlyHint")?.as_bool()? }
+        assert tools.index(9)?.field("name")?.as_str()? == "board_scope_check"
+        for i in 0..10 { assert tools.index(i)?.field("annotations")?.field("readOnlyHint")?.as_bool()? }
         assert !replies[3].contains("board_claim") && !replies[3].contains("board_discover")
         let summary = std.json.Cursor.new(replies[4])
         assert summary.field("id")?.as_str()? == "a\"b"
@@ -84,6 +85,54 @@ test "MCP defaults to read only and supports handshake and stateless tools" {
         assert result.field("content")?.decode<std.json.Value>()?.len() == 0
         assert std.json.encode(result.field("structuredContent")?.decode<Batch>()?) == std.json.encode(plan_batch(before, 2))
         assert load_board(root)? == before
+    }
+}
+
+@target(os: "linux")
+test "rescope shares CLI and MCP decisions without exposing private handoffs" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let root = dir.path()
+        provide { std.sys.Stdio.Capture } {
+            assert run_cli([root.clone(), "add", "reed", "Cut", "field"])? == 0
+            assert run_cli([root.clone(), "discover", "flute", "Tune", "wood", "--from", "reed"])? == 0
+        }
+        let idea = call_frame("rescope", r#"{"id":"flute","revision":2,"scopes":["wood/key"]}"#)
+        assert exchange(root, idea)?[0].contains("-32602")
+        let edits = exchange(root, idea, true)?
+        assert std.json.Cursor.new(edits[0]).field("result")?.field("structuredContent")?.field("lane")?.as_str()? == "proposed"
+        let cli = ""
+        provide { std.sys.Stdio.Capture } {
+            assert run_cli([root.clone(), "promote", "flute", "Tune now", "--if-revision", "3"])? == 0
+            assert run_cli([root.clone(), "rescope", "flute", "wood/key", "--scope", "bell", "--if-revision", "4"])? == 0
+            assert run_cli([root.clone(), "claim", "flute", "jay"])? == 0
+            assert run_cli([root.clone(), "rescope", "flute", "jay", "1", "wood", "--scope", "bell", "--handoff", "hidden-note", "--if-revision", "6"])? == 0
+            assert run_cli([root.clone(), "submit", "flute", "jay", "1", "hidden-patch"])? == 0
+            std.sys.Stdio.Capture.clear_stdout()
+            assert run_cli([root.clone(), "scope-check", "flute", "wood/key", "bell"])? == 0
+            cli = std.sys.Stdio.Capture.stdout_text()?.trim()
+        }
+        let before = load_board(root)?
+        let read = call_frame("scope_check", r#"{"id":"flute","paths":["wood/key","bell"]}"#)
+        let reply = exchange(root, read)?[0]
+        assert std.json.Cursor.new(reply).field("result")?.field("content")?.index(0)?.field("text")?.as_str()? == cli
+        let report = std.json.decode<ScopeCheck>(cli)?
+        assert report.has_handoff && report.within_scope && report.revision == 8
+        let input = call_frame("rescope", r#"{"id":"flute","revision":8,"scopes":["oak"],"handoff":"private"}"#)
+        input.push(call_frame("rescope", r#"{"id":"flute","revision":8,"scopes":["oak"],"session":"jay"}"#))
+        input.push(call_frame("rescope", r#"{"id":"flute","revision":8,"scopes":["oak"],"session":"jay","assignment":1}"#))
+        let replies = exchange(root, input, true)?
+        assert replies[0].contains("invalid_arguments") && replies[1].contains("invalid_arguments")
+        for secret in ["jay", "hidden-note", "hidden-patch", root.clone()] {
+            assert !reply.contains(secret) && !replies[2].contains(secret)
+        }
+        let after = load_board(root)?
+        assert after.tasks[1] == Task { scope: "oak", scopes: ["oak"], ..before.tasks[1].clone() }
+        let .Some(delta) = load_changes(root, 8)? else { assert false; return }
+        assert delta.changes[0].action == "rescope" && delta.changes[0].intake == "discover"
+        let .Some(wake) = load_wake(root, 8, [])? else { assert false; return }
+        assert wake.status == "quiet"
     }
 }
 
@@ -176,8 +225,8 @@ test "MCP opt in writes replay with CLI proposal and assignment decisions" {
         let replies = exchange(root, input, true)?
         assert replies.len() == 13
         let tools = std.json.Cursor.new(replies[1]).field("result")?.field("tools")?
-        assert tools.decode<std.json.Value>()?.len() == 19
-        for i in 9..19 {
+        assert tools.decode<std.json.Value>()?.len() == 21
+        for i in 10..21 {
             let tool = tools.index(i)?
             assert !tool.field("annotations")?.field("readOnlyHint")?.as_bool()?
             assert tool.field("inputSchema")?.field("required")?.decode<Vec<str>>()?.contains("revision")

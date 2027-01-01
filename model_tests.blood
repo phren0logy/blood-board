@@ -26,6 +26,45 @@ priv fn refused(before: Board, c: Command) -> bool {
     false
 }
 
+test "scope check separates directional coverage from symmetric contention" {
+    let b = Board { revision: 0, tasks: [] }
+    b = accepted(b, planned("fin", ["sea/fin", "contract:color"], []))
+    b = accepted(b, request("claim", "fin", "eel", 0, ""))
+    b = accepted(b, add_task("tail", "sea/tail"))
+    b = accepted(b, request("claim", "tail", "ray", 0, ""))
+    b = accepted(b, request("block", "tail", "ray", 1, "Wait for ink"))
+    b = accepted(b, add_task("net", "rope"))
+    let .Some(report) = scope_check(b, "fin", ["sea/fin/red", "contract:color", "sea", "sea/fins", "contract:color/red", "rope/end"]) else { assert false; return }
+    assert !report.within_scope && report.covered == ["sea/fin/red", "contract:color"]
+    assert report.uncovered == ["sea", "sea/fins", "contract:color/red", "rope/end"]
+    assert report.held_conflicts == ["tail"] && report.ready_overlaps == ["net"]
+    assert report.recommended_scopes == ["sea/fin", "contract:color", "sea", "sea/fins", "contract:color/red", "rope/end"]
+}
+
+test "rescope protects active claims on replay and adds slash checks live" {
+    let b = Board { revision: 0, tasks: [] }
+    b = accepted(b, add_task("fin", "sea/fin"))
+    b = accepted(b, add_task("tail", "sea/tail"))
+    let edit = Command { action: "rescope", value: "", ..planned("fin", ["sea/fin", "ink"], []) }
+    assert decide_live(b, edit, .None) is .Refused(_)
+    assert decide_live(b, edit, .Some(1)) is .Refused(_)
+    assert refused(b, Command { value: "brief", ..edit.clone() })
+    assert refused(b, Command { scope: planned("fin", ["ink"], ["tail"]).scope, ..edit.clone() })
+    b = accepted(b, request("claim", "tail", "ray", 0, ""))
+    b = accepted(b, request("claim", "fin", "eel", 0, ""))
+    b = accepted(b, request("block", "fin", "eel", 1, "Wait for ink"))
+    let owned = Command { session: "eel", assignment: 1, value: "new-brief", ..edit.clone() }
+    assert refused(b, Command { session: "ray", ..owned.clone() })
+    assert refused(b, Command { assignment: 2, ..owned.clone() })
+    assert refused(b, Command { value: "two\nlines", ..owned.clone() })
+    assert refused(b, Command { scope: planned("fin", ["sea/tail"], []).scope, ..owned.clone() })
+    let broad = Command { scope: planned("fin", ["sea"], []).scope, ..owned.clone() }
+    assert decide(b, broad) is .Applied(_)
+    assert decide_live(b, broad, .None) is .Refused(_)
+    let .Applied(after) = decide_live(b, owned, .None) else { assert false; return }
+    assert after.tasks[0] == Task { handoff: "new-brief", scopes: ["sea/fin", "ink"], scope: "sea/fin, ink", ..b.tasks[0].clone() }
+}
+
 test "parallel claims hold exact scopes through block and review" {
     let b = Board { revision: 0, tasks: [] }
     b = accepted(b, add_task("a", "map"))
