@@ -41,7 +41,7 @@ test "MCP defaults to read only and supports handshake and stateless tools" {
         assert replies.len() == 6
         assert replies[0].contains("-32602") && replies[2].contains("-32602")
         let startup = std.json.Cursor.new(replies[0]).field("error")?.field("message")?.as_str()?
-        for step in ["initialize", "notifications/initialized", LEGACY, MODERN, "params._meta", VERSION_KEY, CAPS_KEY, "{}", "MCP.md"] {
+        for step in ["initialize", "notifications/initialized", LEGACY, MODERN, "params._meta", VERSION_KEY, CAPS_KEY, "{}", "bboard guide mcp"] {
             assert startup.contains(step)
         }
         let hello = std.json.Cursor.new(replies[1])
@@ -148,7 +148,7 @@ test "MCP refuses missing empty or damaged boards and fails closed on oversized 
             std.sys.Stdio.Capture.clear_stderr()
             assert run_cli([root.clone(), "mcp"])? == 1
             let refusal = std.json.decode<CliError>(std.sys.Stdio.Capture.stderr_text()?)?
-            assert refusal.next.contains("saved CLI decision") && refusal.next.contains("bboard DIR add") && refusal.next.contains("MCP.md")
+            assert refusal.next.contains("saved CLI decision") && refusal.next.contains("bboard DIR add") && refusal.next.contains("bboard guide mcp")
             assert std.sys.Fs.list(root)?.is_empty()
             assert run_cli([root.clone(), "add", "ice", "Chill", "blue"])? == 0
             std.sys.Stdio.Capture.clear_stdout()
@@ -878,5 +878,158 @@ test "MCP board_changes exposes replay-derived intake across reopened legacy and
         }
         assert std.sys.Fs.read_text(std.path.join(root, "decision-1.md"))? == legacy_add
         assert std.sys.Fs.read_text(std.path.join(root, "decision-2.md"))? == legacy_prop
+    }
+}
+
+test "offline guide runs with Stdio only, fails closed on unknown or extra args, and respects ./guide board escape" {
+    // Pure Stdio-only check: guide_cli runs without std.sys.Host or std.sys.Fs.
+    provide { std.sys.Stdio.Capture } {
+        assert guide_cli(["guide"])? == 0
+        let list_out = std.sys.Stdio.Capture.stdout_text()?
+        assert list_out.contains("./guide")
+        std.sys.Stdio.Capture.clear_stdout()
+        assert guide_cli(["guide", "list"])? == 0
+        assert std.sys.Stdio.Capture.stdout_text()? == list_out
+        std.sys.Stdio.Capture.clear_stdout()
+        assert guide_cli(["--guide"])? == 0
+        assert std.sys.Stdio.Capture.stdout_text()? == list_out
+        std.sys.Stdio.Capture.clear_stdout()
+        assert guide_cli(["--guide", "list"])? == 0
+        assert std.sys.Stdio.Capture.stdout_text()? == list_out
+
+        for topic in guide_topics() {
+            assert list_out.contains(topic.name)
+            std.sys.Stdio.Capture.clear_stdout()
+            assert guide_cli(["guide", topic.name.clone()])? == 0
+            let topic_out = std.sys.Stdio.Capture.stdout_text()?
+            assert topic_out.contains("BloodBoard offline guide: ${topic.name}")
+            std.sys.Stdio.Capture.clear_stdout()
+            assert guide_cli(["--guide", topic.name.clone()])? == 0
+            assert std.sys.Stdio.Capture.stdout_text()? == topic_out
+        }
+
+        let bad_cases: Vec<Vec<str>> = [
+            ["guide", "summary"],
+            ["guide", "add", "kite", "Fold", "craft"],
+            ["--guide", "unknown"],
+            ["guide", "workflow", "extra"],
+        ]
+        for bad in bad_cases {
+            std.sys.Stdio.Capture.clear_stdout()
+            std.sys.Stdio.Capture.clear_stderr()
+            assert guide_cli(bad)? == 1
+            assert std.sys.Stdio.Capture.stdout_text()?.is_empty()
+            let err = std.json.decode<CliError>(std.sys.Stdio.Capture.stderr_text()?)?
+            assert err.next.contains("./guide")
+            for topic in guide_topics() { assert err.next.contains(topic.name) }
+        }
+    }
+
+    // Board directory named "guide" via separator path works normally and never leaks into bare `bboard guide`.
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let guide_board = dir.join("guide")?
+        provide { std.sys.Stdio.Capture } {
+            assert run_cli([guide_board.clone(), "add", "secret_kite", "Secret fold", "craft"])? == 0
+            assert run_cli([guide_board.clone(), "claim", "secret_kite", "hidden_fox"])? == 0
+            assert run_cli([guide_board.clone(), "handoff", "secret_kite", "hidden_fox", "1", "hidden_brief"])? == 0
+            assert run_cli([guide_board.clone(), "block", "secret_kite", "hidden_fox", "1", "hidden_note"])? == 0
+            std.sys.Stdio.Capture.clear_stdout()
+            assert run_cli([guide_board.clone(), "list"])? == 0
+            assert std.sys.Stdio.Capture.stdout_text()?.contains("secret_kite")
+            std.sys.Stdio.Capture.clear_stdout()
+            assert run_cli([guide_board.clone(), "json"])? == 0
+            assert std.sys.Stdio.Capture.stdout_text()?.contains("secret_kite")
+
+            let before = load_board(guide_board)?
+            let guide_cmds: Vec<Vec<str>> = [["guide", "list"], ["guide", "mcp"], ["--guide", "workflow"]]
+            for cmd in guide_cmds {
+                std.sys.Stdio.Capture.clear_stdout()
+                std.sys.Stdio.Capture.clear_stderr()
+                assert run_cli(cmd)? == 0
+                let out = std.sys.Stdio.Capture.stdout_text()?
+                for secret in ["secret_kite", "hidden_fox", "hidden_brief", "hidden_note"] {
+                    assert !out.contains(secret)
+                }
+            }
+            std.sys.Stdio.Capture.clear_stderr()
+            assert run_cli(["guide", "add", "other", "Other", "paper"])? == 1
+            let err = std.json.decode<CliError>(std.sys.Stdio.Capture.stderr_text()?)?
+            assert err.next.contains("./guide")
+            assert load_board(guide_board)? == before
+        }
+    }
+}
+
+test "shared CLI, guide, and MCP metadata stay concise and free of drift" {
+    let expected_actions: Vec<str> = [
+        "mcp", "ready", "scope-check", "next", "plan", "recommend", "reserve",
+        "summary", "health", "changes", "wake", "watch", "wake-ack", "proposals",
+        "capabilities", "context", "history", "active", "list", "show", "json",
+        "add", "propose", "discover", "promote", "decline", "claim", "rescope",
+        "handoff", "block", "resume", "replace", "submit", "return", "done",
+        "html", "markdown", "enable-view", "enable-activity", "observe", "activity",
+        "trial-start", "trial-end", "trial-fixes", "trial-report",
+    ]
+    let cmds = cli_commands()
+    assert cmds.len() == expected_actions.len()
+    let seen_actions: Set<str> = Set.new()
+    let help = help_text()
+    let help_lines = help.trim_end().split("\n").len()
+    assert help_lines >= 75 && help_lines <= 95
+    assert !help.contains("See MCP.md") && help.contains("bboard guide mcp")
+    assert help.contains("./guide") && help.contains("bboard guide list") && help.contains("bboard guide <topic>")
+    for cmd in cmds {
+        assert seen_actions.insert(cmd.action.clone())
+        assert expected_actions.contains(cmd.action)
+        assert help.contains("  ${cmd.usage} — ")
+    }
+    for action in expected_actions { assert seen_actions.contains(action) }
+
+    let expected_topics: Vec<str> = ["workflow", "scopes", "recovery", "trials", "mcp"]
+    let topics = guide_topics()
+    assert topics.len() == expected_topics.len()
+    let seen_topics: Set<str> = Set.new()
+    for topic in topics {
+        assert seen_topics.insert(topic.name.clone())
+        assert expected_topics.contains(topic.name)
+        assert help.contains("  ${topic.name} — ")
+        let .Some(body) = guide_topic_text(topic.name) else { assert false; return }
+        assert !body.is_empty()
+    }
+
+    let .Some(workflow_guide) = guide_topic_text("workflow") else { assert false; return }
+    assert workflow_guide.contains("./guide")
+    let .Some(scopes_guide) = guide_topic_text("scopes") else { assert false; return }
+    assert scopes_guide.contains("--stdin-nul") && scopes_guide.contains("UPGRADE EVERY READER")
+    let .Some(recovery_guide) = guide_topic_text("recovery") else { assert false; return }
+    assert recovery_guide.contains("watch --state") && recovery_guide.contains("--rebind")
+    let .Some(trials_guide) = guide_topic_text("trials") else { assert false; return }
+    for shared in [COMPONENTS, TRIAL_KINDS, TRIAL_GRADES, TRIAL_SIZES, TRIAL_ARMS, TRIAL_MODELS, TRIAL_EFFORTS, TRIAL_RISKS, TRIAL_REASONS, TRIAL_INDICATORS] {
+        assert trials_guide.contains(shared)
+    }
+    let .Some(mcp_guide) = guide_topic_text("mcp") else { assert false; return }
+    for shared in [LEGACY, MODERN, VERSION_KEY, CAPS_KEY] { assert mcp_guide.contains(shared) }
+
+    // Verify MCP tools in board_tools(true) match both tools/list and offline `bboard guide mcp`.
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let root = dir.path()
+        provide { std.sys.Stdio.Capture } {
+            assert run_cli([root.clone(), "add", "leaf", "Fold", "paper"])? == 0
+        }
+        let replies = exchange(root, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\",\"params\":{$META}}\n", true)?
+        let listed = std.json.Cursor.new(replies[0]).field("result")?.field("tools")?
+        let all_tools = board_tools(true)
+        assert listed.decode<std.json.Value>()?.len() == all_tools.len()
+        let seen_tools: Set<str> = Set.new()
+        for i in 0..all_tools.len() {
+            let expected_name = mcp_tool_name(all_tools[i])
+            assert seen_tools.insert(expected_name.clone())
+            assert listed.index(i)?.field("name")?.as_str()? == expected_name
+            assert mcp_guide.contains("  $expected_name — ")
+        }
     }
 }

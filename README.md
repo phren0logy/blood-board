@@ -33,6 +33,7 @@ checkout. The example uses invented tasks and a fresh temporary directory.
 blood pkg fetch --frozen
 blood build
 ./bboard --help
+./bboard guide list
 root=$(mktemp -d)
 
 ./bboard "$root" add A "Parse colors" parser
@@ -75,7 +76,12 @@ root=$(mktemp -d)
 
 The default build writes `./bboard`. To install it into an existing directory
 on your `PATH`, run `blood build -o "$HOME/.local/bin/bboard"`. The package
-namespace remains `board`. Check [reader compatibility](docs/proposals.md#journal-compatibility) before using `discover`.
+namespace remains `board`. For offline multi-step walkthroughs without the
+repository, run `bboard guide list` or `bboard guide <topic>` (`--guide` is an
+alias). Bare `guide` and `--guide` never read disk; to open a board directory
+named `guide`, pass a path with a directory separator such as `./guide`
+(`bboard ./guide add ...`, `bboard ./guide list`, `bboard ./guide mcp`).
+Check [reader compatibility](docs/proposals.md#journal-compatibility) before using `discover`.
 
 ## Guides and references
 

@@ -7,6 +7,14 @@ and private conversations out of the board.
 
 ## First-use workflow
 
+For concise CLI reference run `bboard --help`. For offline multi-step
+walkthroughs (`workflow`, `scopes`, `recovery`, `trials`, `mcp`) without the
+repository, run `bboard guide list` or `bboard guide <topic>` (or `--guide`).
+Bare `guide` and `--guide` are reserved for offline help and never read disk;
+to open a board directory named `guide`, include a directory separator such as
+`./guide`, `parent/guide`, or `/abs/path/guide` (for example,
+`bboard ./guide add ...`, `bboard ./guide list`, `bboard ./guide mcp`).
+
 For routine agent reads, prefer bounded planning (`plan` / `recommend`) and
 journal deltas (`changes --since N`) over full dumps:
 

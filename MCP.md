@@ -5,7 +5,8 @@ can change them). The directory must be local and hold at least one valid
 decision. The adapter resolves it once, checks its file identity on every call
 and replays the journal for each read or change. It refuses missing, empty or
 damaged boards. Keep the directory and its parents stable and under your
-control.
+control. Outside the repository, run `bboard guide mcp` for the offline MCP
+framing, tool list and error-recovery guide.
 
 Disposable example after building:
 

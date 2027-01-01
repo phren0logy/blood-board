@@ -9,6 +9,10 @@ priv struct BoardTool {
     write: bool = false
 }
 
+priv fn mcp_tool_name(tool: BoardTool) -> str {
+    "board_${tool.action}"
+}
+
 priv fn board_tools(write: bool) -> Vec<BoardTool> {
     let tools = [
         BoardTool { action: "summary", description: "Counts, IDs and readiness at one revision. Block notes omitted." },
@@ -74,7 +78,7 @@ priv fn tool_schema(tool: BoardTool) -> str {
     } else { "" }
     let input = "{\"type\":\"object\",\"properties\":{$fields},\"required\":${std.json.encode(required)},\"additionalProperties\":false$pair}"
     let hints = "{\"readOnlyHint\":${!tool.write},\"openWorldHint\":false}"
-    "{\"name\":\"board_${tool.action}\",\"description\":${std.json.encode(tool.description)},\"inputSchema\":$input,\"annotations\":$hints}"
+    "{\"name\":\"${mcp_tool_name(tool)}\",\"description\":${std.json.encode(tool.description)},\"inputSchema\":$input,\"annotations\":$hints}"
 }
 
 priv fn valid_arguments(tool: BoardTool, args: std.json.DocNode) -> bool {

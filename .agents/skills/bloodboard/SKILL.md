@@ -9,6 +9,13 @@ Verify the package pin and read the matching compiler skill per
 [AGENTS.md](../../../AGENTS.md). Use invented tasks in a disposable folder.
 Activity observations and views must never grant ownership.
 
+For offline CLI options and multi-step workflows, start with `bboard --help`
+and `bboard guide list` / `bboard guide <topic>` (`workflow`, `scopes`,
+`recovery`, `trials`, `mcp`; alias `--guide`). Bare `guide` and `--guide` never
+read disk; use `./guide` (or any path with a directory separator) to open a
+board directory named `guide`. Keep CLI help, offline guides, docs, and MCP
+tool metadata aligned with their shared definitions.
+
 ## Choose checks by risk
 
 For prose or skill edits alone, follow [AGENTS.md](../../../AGENTS.md). For
