@@ -246,7 +246,7 @@ test "advisory batch checks reservations and proposals without changing exact cl
     b = accepted(b, parse_command(["dir", "add", "j", "Ink", "cup", "--after", "a"]) ?? add_task("j", "cup"))
     let initial = plan_batch(b, 2)
     assert initial.selected == ["a", "c"]
-    assert initial.skipped[0].reason.contains("proposed task a")
+    assert initial.skipped[0].reason.contains("planned task a")
     b = accepted(b, request("claim", "a", "fox", 0, ""))
     for lane in ["working", "blocked", "review"] {
         if lane == "blocked" { b = accepted(b, request("block", "a", "fox", 1, "hold")) }
@@ -258,9 +258,9 @@ test "advisory batch checks reservations and proposals without changing exact cl
         assert batch.selected == ["c", "d", "g", "h"]
         assert batch.skipped.len() == 5
         assert batch.skipped[0].reason.contains("$lane task a")
-        assert batch.skipped[1].reason.contains("proposed task d")
+        assert batch.skipped[1].reason.contains("planned task d")
         assert batch.skipped[2].reason.contains("$lane task a")
-        assert batch.skipped[3].reason.contains("proposed task g")
+        assert batch.skipped[3].reason.contains("planned task g")
         assert batch.skipped[4].reason == "waiting for prerequisite a"
         assert !std.json.encode(batch).contains("fox")
         assert next_tasks(b, 1)[0].id == "c"
@@ -323,7 +323,7 @@ test "candidate plan filters proposals but checks the whole board" {
     assert waiting.selected == ["red"]
     assert waiting.skipped.len() == 2
     assert waiting.skipped[0].reason == "waiting for prerequisite prep"
-    assert waiting.skipped[1].reason.contains("proposed task red")
+    assert waiting.skipped[1].reason.contains("planned task red")
     b = accepted(b, request("claim", "prep", "owl", 0, ""))
     b = accepted(b, request("submit", "prep", "owl", 1, "draft"))
     b = accepted(b, request("done", "prep", "owl", 1, "sealed"))
@@ -799,10 +799,10 @@ test "planning reports every overlapping scope pair with the blocker" {
     let b = Board { revision: 0, tasks: [] }
     b = accepted(b, planned("kiln", ["craft/docs/guide.md", "craft/main.blood", "craft/shapes"], []))
     b = accepted(b, planned("glaze", ["craft/docs/guide.md", "craft/main.blood", "craft/shapes/bowl"], []))
-    let pairs = "scope craft/docs/guide.md overlaps craft/docs/guide.md on proposed task kiln; scope craft/main.blood overlaps craft/main.blood on proposed task kiln; scope craft/shapes/bowl overlaps craft/shapes on proposed task kiln"
+    let pairs = "scope craft/docs/guide.md overlaps craft/docs/guide.md on planned task kiln; scope craft/main.blood overlaps craft/main.blood on planned task kiln; scope craft/shapes/bowl overlaps craft/shapes on planned task kiln"
     let batch = plan_candidates(b, 2, [])
     assert batch.selected == ["kiln"] && batch.skipped[0].reason == pairs
-    assert board_health(b).conflicting_choices[0].reason == pairs.replace("on proposed task", "on recommended task")
+    assert board_health(b).conflicting_choices[0].reason == pairs.replace("on planned task", "on recommended task")
     let reserved = lead_reserve(b, Lead { name: "clay", target: 2, status: "available", candidates: ["kiln", "glaze"] }, [])
     assert reserved.selected == ["kiln"] && reserved.blockers[0].reason == pairs
 }

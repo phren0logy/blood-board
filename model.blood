@@ -8,6 +8,10 @@ pub struct Task {
     pub lane: str,
     pub session: str,
     pub note: str,
+    // Derived from accepted returns for this assignment. Block and resume
+    // change the current note without resolving requested corrections.
+    @std.Json(omit_empty)
+    pub return_reason: str = "",
     pub submission: str,
     pub landing: str,
     pub assignment: u64,
@@ -80,6 +84,11 @@ priv fn holds_scope(task: Task) -> bool {
 
 priv fn unfinished_work(task: Task) -> bool {
     task.lane == "ready" || holds_scope(task)
+}
+
+priv fn return_next(task: Task) -> str {
+    if task.lane == "blocked" { return "Wait for the blocker to clear, then resume, correct and resubmit." }
+    "Correct and resubmit for review."
 }
 
 priv fn proposal_decision(action: str) -> bool {
@@ -201,6 +210,7 @@ priv fn apply_to_task(board: Board, mut task: Task, c: Command) -> str {
             }
             task.assignment += 1
             task.lane = "working"
+            task.return_reason = ""
             task.note = ""
             task.submission = ""
             task.landing = ""
@@ -224,6 +234,7 @@ priv fn apply_to_task(board: Board, mut task: Task, c: Command) -> str {
             if task.lane != "working" { return "only working tasks can be submitted" }
             if c.value.trim_view().is_empty() { return "submit requires a reference" }
             task.lane = "review"
+            task.return_reason = ""
             task.submission = c.value.clone()
             task.note = ""
         },
@@ -231,6 +242,7 @@ priv fn apply_to_task(board: Board, mut task: Task, c: Command) -> str {
             if task.lane != "review" { return "only tasks in review can be returned" }
             if c.value.trim_view().is_empty() { return "return requires a reason" }
             task.lane = "working"
+            task.return_reason = c.value.clone()
             task.note = c.value.clone()
             task.submission = ""
         },
@@ -266,8 +278,8 @@ priv fn decide_live(board: Board, command: Command, expected: Option<u64>) -> De
     if command.action == "claim" {
         let index = task_index(board, command.id)
         if index < board.tasks.len() && board.tasks[index].lane == "ready" {
-            let conflict = held_conflict(board, board.tasks[index])
-            if !conflict.is_empty() { return .Refused(conflict) }
+            let wait = claim_wait(board, board.tasks[index])
+            if !wait.reasons.is_empty() { return .Refused(std.text.join(wait.reasons, "; ")) }
         }
     }
     let result = decide(board, command)
@@ -359,13 +371,9 @@ pub fn preview_claim(board: Board, task: Task) -> Decision {
 
 pub fn wait_reason(board: Board, task: Task) -> str {
     if task.lane != "ready" { return "" }
-    // Run the same decision checks on just the target, without copying the board.
-    let error = request_error(board, task.id)
-    if !error.is_empty() { return error }
     let index = task_index(board, task.id)
     if index == board.tasks.len() { return "unknown task ID" }
-    let target = board.tasks[index].clone()
-    apply_to_task(board, mut target, Command {
-        action: "claim", id: task.id.clone(), session: "probe", assignment: 0, value: "", scope: ""
-    })
+    let target = board.tasks[index]
+    if target.lane != "ready" { return "only ready tasks can be claimed" }
+    std.text.join(claim_wait(board, target).reasons, "; ")
 }

@@ -45,6 +45,7 @@ pub struct Summary {
     pub counts: Counts
     pub alert: str
     pub ready: Vec<str>
+    pub ready_alternatives: Vec<Attention>
     pub waiting: Vec<Attention>
     pub active: Vec<str>
     pub blocked: Vec<Attention>
@@ -80,20 +81,36 @@ pub fn coordinator_summary(board: Board) -> Summary {
     }
     let counts = Counts {
         total: board.tasks.len(), ready: ready.len(), waiting: waiting.len(),
-        compatible: report.compatible, occupied: report.occupied, conflicting: report.conflicting,
+        compatible: report.compatible, occupied: report.occupied, conflicting: report.alternatives.len(),
         active: active.len(), blocked: blocked.len(), review: review.len(), done, proposed, declined
     }
     Summary {
-        alert: report.alert,
+        alert: report.alert, ready_alternatives: report.alternatives,
         revision: board.revision, counts: counts, ready: ready, waiting: waiting,
         active: active, blocked: blocked, review: review
     }
 }
 
 @derive(std.Json)
+pub struct SelectedTask {
+    pub id: str
+    pub title: str
+    pub scopes: Vec<str>
+}
+
+// Allowlist fields shared with MCP. A promoted task can still carry a private note.
+priv fn selected_task(task: Task) -> SelectedTask {
+    SelectedTask { id: task.id.clone(), title: task.title.clone(),
+        scopes: if task.scopes.is_empty() { [task.scope.clone()] } else { task.scopes.clone() } }
+}
+
+priv const SELECTED_HELP: str = "selected_tasks gives each selected ID, title and scopes in order."
+
+@derive(std.Json)
 priv struct Batch {
     pub revision: u64
     pub selected: Vec<str> = []
+    pub selected_tasks: Vec<SelectedTask> = []
     pub skipped: Vec<Attention> = []
     @std.Json(omit_empty)
     pub avoided_scopes: Option<Vec<str>> = .None
@@ -190,6 +207,7 @@ priv struct ScopeCheck {
     pub uncovered: Vec<str>
     pub held_conflicts: Vec<str>
     pub ready_overlaps: Vec<str>
+    pub waiting_overlaps: Vec<str> = []
     pub recommended_scopes: Vec<str>
     pub next: str
     @std.Json(omit_empty)
@@ -222,13 +240,15 @@ priv fn scope_check(b: Board, id: str, paths: Vec<str>) -> Option<ScopeCheck> {
     }
     let held: Vec<str> = []
     let ready: Vec<str> = []
+    let waiting: Vec<str> = []
     if !paths.is_empty() {
         let candidate = Task { scopes: paths.clone(), ..task.clone() }
         for other in b.tasks {
             if other.id == id || (!holds_scope(other) && other.lane != "ready") { continue }
             if planning_conflict(candidate, other, other.lane).is_empty() { continue }
             if holds_scope(other) { held.push(other.id.clone()) }
-            else { ready.push(other.id.clone()) }
+            else if claimable(b, other) { ready.push(other.id.clone()) }
+            else { waiting.push(other.id.clone()) }
         }
     }
     let next = if !held.is_empty() {
@@ -251,7 +271,7 @@ priv fn scope_check(b: Board, id: str, paths: Vec<str>) -> Option<ScopeCheck> {
     .Some(ScopeCheck {
         revision: b.revision, id: id.clone(), lane: task.lane.clone(), declared_scopes: declared,
         has_handoff: !task.handoff.is_empty(), within_scope: uncovered.is_empty(),
-        covered, uncovered, held_conflicts: held, ready_overlaps: ready, recommended_scopes: recommended, next,
+        covered, uncovered, held_conflicts: held, ready_overlaps: ready, waiting_overlaps: waiting, recommended_scopes: recommended, next,
         possible_compound_scopes
     })
 }
@@ -736,7 +756,7 @@ priv struct Readiness {
     pub ready: u64 = 0
     pub compatible: u64 = 0
     pub occupied: u64 = 0
-    pub conflicting: u64 = 0
+    pub alternatives: Vec<Attention> = []
     pub alert: str = ""
 }
 
@@ -834,12 +854,23 @@ priv fn held_overlaps(board: Board, task: Task) -> Vec<ScopeConflict> {
     conflicts
 }
 
-// Ready tasks only. Keep every pair for planning, without changing the
-// exact-match decision used by replay, summary and the snapshot.
-priv fn planning_wait(board: Board, task: Task, mut holders: Vec<ScopeConflict>) -> str {
+priv struct ClaimWait {
+    reasons: Vec<str> = []
+    holders: Vec<ScopeConflict> = []
+    has_unfinished_prerequisites: bool = false
+}
+
+priv fn claimable(board: Board, task: Task) -> bool {
+    task.lane == "ready" && claim_wait(board, task).reasons.is_empty()
+}
+
+// Individual availability at this revision, before advisory filters or
+// choices within a batch. Historical journal decisions use their own rules.
+priv fn claim_wait(board: Board, task: Task) -> ClaimWait {
+    if task.lane != "ready" { return ClaimWait {} }
     let error = request_error(board, task.id)
-    if !error.is_empty() { return error }
-    if task.assignment == std.u64.MAX { return "assignment number exhausted" }
+    if !error.is_empty() { return ClaimWait { reasons: [error] } }
+    if task.assignment == std.u64.MAX { return ClaimWait { reasons: ["assignment number exhausted"] } }
     let unfinished = unfinished_prerequisites(board, task)
     let reasons = ["waiting for prerequisite ${p.id}" for p in unfinished]
     let conflicts = held_overlaps(board, task)
@@ -847,16 +878,21 @@ priv fn planning_wait(board: Board, task: Task, mut holders: Vec<ScopeConflict>)
         let other = board.tasks[conflict.index]
         reasons.push(conflict_reason(conflict.pairs, other, other.lane))
     }
+    ClaimWait { reasons, holders: move conflicts, has_unfinished_prerequisites: !unfinished.is_empty() }
+}
+
+priv fn planning_wait(board: Board, task: Task, mut holders: Vec<ScopeConflict>) -> str {
+    let wait = claim_wait(board, task)
     // Scope-only forecasts cannot clear an unfinished prerequisite.
-    if unfinished.is_empty() { holders = move conflicts }
-    std.text.join(reasons, "; ")
+    if !wait.has_unfinished_prerequisites { holders = move wait.holders }
+    std.text.join(wait.reasons, "; ")
 }
 
 priv fn selected_conflict(board: Board, task: Task, selected: Vec<u64>, mut report: Readiness) -> str {
     for index in selected {
-        let conflict = planning_conflict(task, board.tasks[index], "proposed")
+        let conflict = planning_conflict(task, board.tasks[index], "planned")
         if !conflict.is_empty() {
-            report.conflicting += 1
+            report.alternatives.push(Attention { id: task.id.clone(), reason: conflict.clone() })
             return conflict
         }
     }
@@ -869,11 +905,11 @@ priv fn plan_batch(board: Board, limit: u64) -> Batch {
 
 priv fn plan_candidates(board: Board, limit: u64, only: Vec<str>, avoid_scopes: Vec<str> = []) -> Batch {
     let report = Readiness {}
-    scan_plan(board, limit, only, mut report, true, distinct_avoided_scopes(avoid_scopes))
+    scan_plan(board, limit, only, mut report, distinct_avoided_scopes(avoid_scopes), true)
 }
 
 priv fn scan_plan(board: Board, limit: u64, only: Vec<str>, mut report: Readiness,
-    detail_holds: bool = false, avoided_scopes: Vec<str> = []) -> Batch {
+    avoided_scopes: Vec<str> = [], include_tasks: bool = false) -> Batch {
     let batch = Batch { revision: board.revision }
     let selected: Vec<u64> = []
     let collisions: Vec<AvoidedCollision> = []
@@ -885,22 +921,20 @@ priv fn scan_plan(board: Board, limit: u64, only: Vec<str>, mut report: Readines
         if !only.is_empty() && !only.contains(task.id) { continue }
         let pairs = if task.lane == "ready" { avoided_scope_pairs(task, avoided_scopes) } else { [] }
         if full && pairs.is_empty() { continue }
-        let holders: Vec<ScopeConflict> = []
-        let reason = if detail_holds && task.lane == "ready" {
-            planning_wait(board, task, mut holders)
-        } else { wait_reason(board, task) }
+        let wait = claim_wait(board, task)
+        let reason = std.text.join(wait.reasons, "; ")
+        if !wait.holders.is_empty() { report.occupied += 1 }
         report.reasons.push(reason.clone())
         if task.lane != "ready" { continue }
         add_avoidance(task, pairs, mut reason, mut collisions)
         if reason.is_empty() {
             report.ready += 1
-            if !detail_holds { reason = held_conflict(board, task) }
-            if reason.is_empty() { reason = selected_conflict(board, task, selected, mut report) }
-            else { report.occupied += 1 }
+            reason = selected_conflict(board, task, selected, mut report)
         }
         if reason.is_empty() {
             selected.push(i)
             batch.selected.push(task.id.clone())
+            if include_tasks { batch.selected_tasks.push(selected_task(task)) }
         } else {
             batch.skipped.push(Attention { id: task.id.clone(), reason })
         }
@@ -954,6 +988,7 @@ pub struct HeldBottleneck {
 pub struct Recommendation {
     pub revision: u64
     pub selected: Vec<str> = []
+    pub selected_tasks: Vec<SelectedTask> = []
     pub picks: Vec<Pick> = []
     pub blocked: Vec<Attention> = []
     pub alternatives: Vec<AlternativeSet> = []
@@ -1240,6 +1275,7 @@ priv fn ranked_recommendation(board: Board, limit: u64, only: Vec<str>, inspect:
             chosen.push(cand.index)
             chosen_pos.push(pos)
             result.selected.push(task.id.clone())
+            result.selected_tasks.push(selected_task(task))
             result.picks.push(Pick {
                 id: task.id.clone(), frees_count: cand.frees.len(),
                 frees: cand.frees.clone(), reason: pick_reason(cand.frees, cand.still_blocked),
@@ -1951,10 +1987,10 @@ pub fn board_health(board: Board, writers: u64 = 0, set_aside: Vec<SetAsideTask>
                     if !(set_aside.any { entry => entry.id == task.id }) {
                         remaining_working.push(task.id.clone())
                     }
-                    if !task.note.is_empty() && task.submission.is_empty() {
-                        returned_without_resubmission.push(task.id.clone())
-                        reasons.push("returned without resubmission")
-                    }
+                }
+                if !task.return_reason.is_empty() {
+                    returned_without_resubmission.push(task.id.clone())
+                    reasons.push("returned without resubmission")
                 }
                 if task.lane == "blocked" {
                     blocked_tasks.push(task.id.clone())

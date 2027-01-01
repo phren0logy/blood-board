@@ -85,6 +85,7 @@ priv struct Reserve {
     pub status: str
     pub target: u64
     pub selected: Vec<str>
+    pub selected_tasks: Vec<SelectedTask>
     pub blockers: Vec<Attention>
     pub shortfall: u64
     pub next: str
@@ -105,6 +106,7 @@ priv struct LeadRefill {
     pub status: str
     pub target: u64
     pub selected: Vec<str> = []
+    pub selected_tasks: Vec<SelectedTask> = []
     pub shortfall: u64
     pub shared: Vec<str> = []
     pub waiting: Vec<str> = []
@@ -117,6 +119,7 @@ priv struct JointReserve {
     pub status: str
     pub target: u64
     pub selected: Vec<str> = []
+    pub selected_tasks: Vec<SelectedTask> = []
     pub shortfall: u64
     pub blockers: Vec<Attention> = []
     pub next: str = ""
@@ -153,7 +156,7 @@ priv fn lead_reserve(b: Board, lead: Lead, rows: Vec<Trial>) -> Reserve {
         else { "clear blocker for ${batch.skipped[0].id}: ${batch.skipped[0].reason}, then replan or supply more candidates" }
     let forecast = estimate(b, lead, rows, n)
     Reserve { lead: lead.name.clone(), status: lead.status.clone(), target: lead.target,
-        selected: batch.selected, blockers: batch.skipped, shortfall, next, estimate: forecast }
+        selected: batch.selected, selected_tasks: batch.selected_tasks, blockers: batch.skipped, shortfall, next, estimate: forecast }
 }
 
 priv fn reserve_conflict(task: Task, other: Task) -> str {
@@ -202,6 +205,7 @@ priv fn joint_reserves(b: Board, leads: Vec<Lead>) -> Vec<JointReserve> {
         let chosen = pools[pick][0]
         let task = b.tasks[chosen]
         joint[pick].selected.push(task.id.clone())
+        joint[pick].selected_tasks.push(selected_task(task))
         joint[pick].shortfall -= 1
         for i in 0..pools.len() {
             if leads[i].status == "held" { continue }
@@ -228,6 +232,7 @@ priv fn joint_reserves(b: Board, leads: Vec<Lead>) -> Vec<JointReserve> {
     // Pass 2: extend the disjoint allocation up to two batches per available lead
     // without displacing any Pass 1 choice.
     let two_selected: Vec<Vec<str>> = [row.selected.clone() for row in joint]
+    let two_tasks = [row.selected_tasks.clone() for row in joint]
     let two_need: Vec<u64> = []
     for i in 0..leads.len() {
         if leads[i].status == "held" || leads[i].target > std.u64.MAX / 2 {
@@ -246,6 +251,7 @@ priv fn joint_reserves(b: Board, leads: Vec<Lead>) -> Vec<JointReserve> {
         let chosen = pools[pick][0]
         let task = b.tasks[chosen]
         two_selected[pick].push(task.id.clone())
+        two_tasks[pick].push(selected_task(task))
         two_need[pick] -= 1
         for i in 0..pools.len() {
             if leads[i].status == "held" { continue }
@@ -287,7 +293,7 @@ priv fn joint_reserves(b: Board, leads: Vec<Lead>) -> Vec<JointReserve> {
                     "check existing ready work for disjoint candidates or hold the lead"
                 }
             joint[i].two_batch = .Some(LeadRefill {
-                status, target, selected: two_selected[i].clone(), shortfall,
+                status, target, selected: two_selected[i].clone(), selected_tasks: std.mem.take(mut two_tasks[i]), shortfall,
                 shared: shared[i].clone(), waiting: waiting[i].clone(), next
             })
         }
@@ -338,7 +344,7 @@ priv fn reserve_cli(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fa
     }
     let b = load_board(args[0])?
     if unknown_reserve_task(b, leads) is .Some(missing) {
-        return reject("Unknown task ID: ${missing.id}", "Check IDs for ${missing.reason}.")
+        return unknown_task("Unknown task ID: ${missing.id} for ${missing.reason}")
     }
     let samples = false
     for lead in leads {

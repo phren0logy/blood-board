@@ -38,8 +38,8 @@ full `structuredContent`. Writes and errors always retain their text.
 | --- | --- | --- |
 | `board_capabilities` | Optional `offset` from zero and `limit` from 1 to 25 (default 10) | Capability names, lane counts and evidence counts only |
 | `board_summary` | None | CLI summary with blocked reasons blanked |
-| `board_scope_check` | `id`, nonempty array `paths` of distinct nonblank label strings | `revision`, `id`, `lane`, `declared_scopes`, `has_handoff`, `within_scope`, `covered`, `uncovered`, `held_conflicts`, `ready_overlaps`, `recommended_scopes`, `next`, optional `possible_compound_scopes` |
-| `board_plan` | Positive integer `limit`, optional nonempty array `only` of IDs and optional `avoid_scopes` | CLI plan with selected IDs and first skip reasons |
+| `board_scope_check` | `id`, nonempty array `paths` of distinct nonblank label strings | `revision`, `id`, `lane`, `declared_scopes`, `has_handoff`, `within_scope`, `covered`, `uncovered`, `held_conflicts`, `ready_overlaps`, `waiting_overlaps`, `recommended_scopes`, `next`, optional `possible_compound_scopes` |
+| `board_plan` | Positive integer `limit`, optional nonempty array `only` of IDs and optional `avoid_scopes` | CLI plan with selected IDs, titles, scopes and skip reasons |
 | `board_recommend` | Optional positive integer `limit`, optional nonempty arrays `only` and `inspect` of existing task IDs, and optional `avoid_scopes` | Compatible picks ranked by direct dependents freed, with `picks` reasons, `blocked` conflicts, `unblock_requirements`, advisory `doc_overlaps` and strictly wider safe `alternatives` (`replaces`, `narrower`, `selected`, `frees_count`, `reason`, `next`) keeping every other pick when a broad choice crowds out multiple compatible tasks below `limit` |
 | `board_health` | Optional positive integer `writers`, optional nonempty array `set_aside` of existing task IDs, optional pair `as_of` (UTC `YYYY-MM-DDTHH:MM:SSZ`) and positive integer `stale_after_seconds` | Availability, blockers, distinct session counts (`sessions`), `handoff_check` diagnostics, `resume` guidance, proposals, reviews and assignment IDs. Session names, aliases, handoff references, blocker notes and board paths are omitted |
 | `board_changes` | Nonnegative integer `since`, optional nonempty array `only` of existing IDs, optional positive integer `assignment` requiring `only`, optional string `expect` requiring `assignment` | Ordered transitions after `since`, current `revision` and, when requested, full-journal `assignment_checks` |
@@ -62,6 +62,19 @@ appended entries in `.board-context.jsonl`. Context edits advance
 entry stays CLI-only because the journal revision cannot guard a competing
 context change. Use small pages and journal deltas to keep both result formats
 short. Journal deltas omit context edits.
+
+`board_summary.ready` lists individually claimable tasks. The subset
+`ready_alternatives` names conflicts with earlier picks in the oldest-first
+plan. Waiting tasks include every unfinished prerequisite
+and every held overlap, including parent and child paths. `board_scope_check`
+separates claimable `ready_overlaps` from `waiting_overlaps`.
+
+`board_plan` and `board_recommend` keep their top-level `selected` IDs.
+The parallel `selected_tasks` list gives only `id`, `title` and `scopes`
+in selection order. For example, a selection of `["leaf"]` could have
+`[{"id":"leaf","title":"Fold leaf","scopes":["paper","edge"]}]`.
+Each `board_reserve` selection includes the same fields. Promotion notes,
+return reasons and blocker notes stay private.
 
 Recommendations default to all compatible picks. Planning tools (`board_plan`,
 `board_recommend`, `board_reserve`) never claim work or save holds.
@@ -268,7 +281,9 @@ malformed requests still use JSON-RPC errors.
 | `stale_revision`, `board_conflict`, `claim_refused` | `replan` | Nothing saved. Call `board_plan` with `{"limit":1}` and reconsider the action at the new revision. Never just replace the revision and retry. |
 | `decision_refused` | `review_decision` | Check the lane in `board_summary` and verify assignment details privately in the CLI. |
 | `future_revision` | `read_summary` | Check the board and revision before choosing a change cursor. |
-| `unknown_task` | `check_ids` | Compare IDs with `board_summary`. |
+| `unknown_task` | `check_ids` | Compare IDs with `board_summary` or check with the coordinator. |
+| `ownership_mismatch` | `verify_ownership` | Stop. Verify the owning session and current assignment privately with `show ID` before proceeding. |
+| `unmet_prerequisites` | `check_prerequisites` | Inspect `board_summary.waiting`, wait for all prerequisites to land and replan. |
 | `invalid_arguments` | `check_schema` | Read the input schema in `tools/list`. |
 | `decision_too_large` | `shorten_input` | Shorten the decision before resubmitting. |
 | `rate_limited` | `wait_one_second` | Wait one second before calling again. |

@@ -91,6 +91,41 @@ priv fn route(board: Board, positions: Map<str, u64>) -> str {
     ""
 }
 
+// Only explicit tags distinguish a pause from a decision. Conflicting
+// tags and ordinary block notes leave the card in the neutral group.
+priv fn block_label(task: Task) -> str {
+    let pause = task.tags.contains("attention/pause")
+    let decision = task.tags.contains("attention/decision")
+    if pause == decision { return "Blocked" }
+    if pause { "Tagged pause" } else { "Tagged decision" }
+}
+
+priv fn attention_html(board: Board) -> str {
+    let rows = ""
+    for label in ["Tagged decision", "Awaiting review", "Returned for changes", "Blocked", "Tagged pause"] {
+        let links: Vec<str> = []
+        for i in 0..board.tasks.len() {
+            let task = board.tasks[i]
+            let include = match label {
+                "Awaiting review" => task.lane == "review"
+                "Returned for changes" => !task.return_reason.is_empty()
+                _ => task.lane == "blocked" && block_label(task) == label
+            }
+            if include { links.push("<a href='#task-$i'>${view_text(task.id, true)}</a>") }
+        }
+        if links.is_empty() { continue }
+        let count = links.len()
+        let shown = std.num.min(count, 2)
+        rows.push("<div><strong>$label ($count)</strong> ${std.text.join(links.slice(0, shown), " ")}")
+        if shown < count {
+            rows.push("<details><summary>${count - shown} more · $label</summary>${std.text.join(links.slice(shown, count), " ")}</details>")
+        }
+        rows.push("</div>")
+    }
+    if rows.is_empty() { return "" }
+    "<aside class='attention' aria-labelledby='attention'><h2 id='attention'>Needs attention</h2>$rows</aside>"
+}
+
 priv fn view_card(mut out: str, task: Task, waiting: str, html: bool, links: ViewIndex, conflict: str = "", page: u64 = 0) {
     let index = links.positions.get(task.id) ?? 0
     let id = view_text(task.id, html)
@@ -115,9 +150,10 @@ priv fn view_card(mut out: str, task: Task, waiting: str, html: bool, links: Vie
         if html { out.push("<strong>Declined</strong>") }
         view_field(mut out, "Reason", task.note, html)
     } else if task.session.is_empty() {
-        if html && waiting.is_empty() && task.lane == "ready" {
-            if conflict.is_empty() { out.push("<strong class='pick'>In this plan</strong> · Unassigned") }
-            else { view_field(mut out, "Outside this plan", conflict, true) }
+        if waiting.is_empty() && task.lane == "ready" {
+            if conflict.is_empty() {
+                out.push(if html { "<strong class='pick'>In this plan</strong> · Unassigned" } else { "**In this plan** · Unassigned\n\n" })
+            } else { view_field(mut out, "Ready alternative", conflict, html) }
         } else {
             out.push(if html { "<strong>Unassigned</strong>" } else { "**Unassigned**\n\n" })
         }
@@ -147,7 +183,13 @@ priv fn view_card(mut out: str, task: Task, waiting: str, html: bool, links: Vie
     }
     view_field(mut out, "Reason", waiting, html)
     let reason = if task.lane == "blocked" { "Blocker" } else { "Note" }
-    if task.lane != "declined" { view_field(mut out, reason, task.note, html) }
+    if task.lane == "blocked" || (task.lane != "declined" && task.return_reason.is_empty()) {
+        view_field(mut out, reason, task.note, html)
+    }
+    if !task.return_reason.is_empty() {
+        view_field(mut out, "Returned for changes", task.return_reason, html)
+        view_field(mut out, "Next", return_next(task), html)
+    }
     if show_submission { view_field(mut out, "Submitted", task.submission, html) }
     view_field(mut out, "Scope", task.scope, html)
     view_field(mut out, "Tags", tags, html)
@@ -158,7 +200,9 @@ priv fn view_card(mut out: str, task: Task, waiting: str, html: bool, links: Vie
         view_field(mut out, "Prerequisites", prerequisites, false)
         view_field(mut out, "Origin", task.origin, false)
     }
-    if task.lane == "blocked" { view_field(mut out, "Next", "Resolve the blocker, then resume.", html) }
+    if task.lane == "blocked" && task.return_reason.is_empty() {
+        view_field(mut out, "Next", "Keep the hold until its condition clears, then resume.", html)
+    }
     if task.lane == "review" { view_field(mut out, "Next", "Verify the submission, then record a landing or return for changes.", html) }
     if html { out.push(if done { "</details>" } else { "</article>" }) }
 }
@@ -262,34 +306,14 @@ priv fn snapshot_with_extras(board: Board, html: bool, closed: Vec<u64>, activit
     let out = if html { view_head() } else { "# BloodBoard\n\n" }
     let body = ""
     let counts: Vec<str> = []
-    let report = Readiness {}
+    let report = readiness(board)
     let conflicts = Map.new<str, str>()
     let index = view_index(board, closed, linked)
-    if html {
-        let batch = scan_plan(board, total, [], mut report)
-        report.compatible = batch.selected.len()
-        for item in batch.skipped { conflicts.insert(item.id.clone(), item.reason.clone()) }
-        if report.compatible == 0 {
-            body.push(resume_html(board, total == 0))
-        }
-    } else {
-        if total == 0 {
-            body.push("\nNo tasks yet. New tasks will appear in Ready.\n")
-        }
-        for task in board.tasks { report.reasons.push(wait_reason(board, task)) }
-    }
-    // Like CLI ready, exclude held scopes but keep individually claimable alternatives.
-    let occupied: u64 = 0
-    let ready: u64 = 0
-    for i in 0..total {
-        let task = board.tasks[i]
-        if task.lane != "ready" { continue }
-        let held = if html && !conflicts.contains(task.id) { "" } else { held_conflict(board, task) }
-        if !held.is_empty() {
-            occupied += 1
-            if report.reasons[i].is_empty() { report.reasons[i] = held }
-        }
-        if report.reasons[i].is_empty() { ready += 1 }
+    for item in report.alternatives { conflicts.insert(item.id.clone(), item.reason.clone()) }
+    if html && report.compatible == 0 {
+        body.push(resume_html(board, total == 0))
+    } else if !html && total == 0 {
+        body.push("\nNo tasks yet. New tasks will appear in Ready.\n")
     }
     for lane in ["working", "blocked", "review", "ready", "waiting", "proposed", "done"] {
         let name = match lane {
@@ -349,12 +373,14 @@ priv fn snapshot_with_extras(board: Board, html: bool, closed: Vec<u64>, activit
     }
     if html {
         let links = std.text.join(counts, "")
-        out.push("<p class='meta'>$summary</p></div><div class='signal'>")
+        out.push("<p class='meta'>$summary</p></div>")
+        out.push(attention_html(board))
+        out.push("<div class='signal'>")
         out.push(contours())
-        out.push("<a class='plan' href='#ready'><small>Oldest-first plan</small><strong>${report.compatible} compatible</strong> of $ready ready</a>")
+        out.push("<a class='plan' href='#ready'><small>Oldest-first plan</small><strong>${report.compatible} of ${report.ready}</strong> can start together</a>")
         out.push(route(board, index.positions))
         out.push("</div>")
-        out.push("<details><summary>Waiting on scope $occupied · Ready alternatives ${report.conflicting}</summary>")
+        out.push("<details><summary>Waiting on scope ${report.occupied} · Ready alternatives ${report.alternatives.len()}</summary>")
         out.push("<p>Cards that overlap held scopes wait. Ready alternatives overlap another card in this plan. Recheck the plan before each claim.</p><p>$note</p></details>")
         out.push("<nav aria-label='Tasks by status'>$links</nav>")
         if !activity.is_empty() { out.push("<details><summary>Recorded activity</summary>$activity</details>") }
@@ -390,6 +416,14 @@ h1:before{content:"";display:inline-block;width:.32em;height:.92em;background:va
 p,aside,summary{color:var(--muted)}
 p{margin:.4rem 0 0}
 .meta{margin:0}
+.attention{display:flex;align-items:baseline;flex-wrap:wrap;gap:.15rem 1.25rem;padding:.35rem .85rem}
+.attention h2{color:#f5d598}
+.attention div{min-width:0}
+.attention strong{font-size:.9rem;color:var(--text)}
+.attention a,.attention summary{display:inline-block;padding:.5rem .25rem}
+.attention details{display:inline-block;max-width:100%}
+.attention summary{display:list-item}
+.attention details[open]{display:block}
 a,small{color:var(--blue);text-underline-offset:.2em}
 .signal{position:relative;isolation:isolate;justify-content:space-between;gap:2rem;padding:2.4rem 4%;border:1px solid var(--blue);background-color:var(--panel);background-image:linear-gradient(#cdd6f422 1px,transparent 1px),linear-gradient(90deg,#cdd6f422 1px,transparent 1px);background-size:32px 32px}
 .contours{position:absolute;inset:0;width:100%;height:100%;z-index:-1;fill:none;stroke:#88aafc75;stroke-width:1}

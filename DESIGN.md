@@ -30,7 +30,10 @@ or long-term file compatibility is promised.
 
 * `Task` holds `id`, `title`, `scope`, `lane`, `session`, `note`, `submission`,
   `landing`, `assignment: u64`, plus `handoff`, `scopes`, `prerequisites` and
-  optional `origin` and `tags` (omitted from JSON when empty). Lanes are `ready`,
+  optional `origin`, `tags` and `return_reason` (omitted from JSON when empty).
+  Replay derives the outstanding return reason from validated commands.
+  Blocking and resuming preserve it. Resubmission and replacement clear it.
+  Lanes are `ready`,
   `working`, `blocked`, `review`, `done`, `proposed` and `declined`.
 * `Command` holds `action`, `id`, `session`, `value`, `scope` and `assignment`.
   Empty strings and `0` denote unused fields.
@@ -48,7 +51,9 @@ or long-term file compatibility is promised.
 ## Command line
 
 Use `bboard DIRECTORY ACTION ...`. Read commands print to stdout; errors print
-JSON (`error`, `next`) to stderr with a nonzero exit. See
+JSON (`error`, `next`) to stderr with a nonzero exit. Common refusals add
+`code` and `next_action` matching the [MCP error table](MCP.md#concurrency-and-recovery).
+Run `bboard guide recovery` for offline instructions. See
 [Coordinator workflow](docs/workflow.md) and [Proposals](docs/proposals.md) for
 full read queries (`ready`, `next`, `plan`, `recommend`, `summary`, `health`,
 `scope-check`, `changes`, `proposals`, `history`, `active`, `list`, `show`, `json`, `html`,

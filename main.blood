@@ -38,10 +38,10 @@ priv fn cli_commands() -> Vec<CliCommand> {
         CliCommand { action: "ready", section: "Planning & inspection", usage: "ready [--tag TAG]", summary: "JSON tasks available to claim (excludes held slash overlaps)." },
         CliCommand { action: "scope-check", section: "Planning & inspection", usage: "scope-check ID [--prefix P] [--stdin|--stdin-nul|--patch] [LABEL]...", summary: "Compare labels or piped git diff (<=1 MiB) with scopes; never runs git or claims. See bboard guide scopes.\n    Example: git diff -z --name-status | bboard DIR scope-check kite --prefix workshop --stdin-nul" },
         CliCommand { action: "next", section: "Planning & inspection", usage: "next --limit N", summary: "Up to N disjoint ready tasks with slash overlap checks, oldest first (N > 0)." },
-        CliCommand { action: "plan", section: "Planning & inspection", usage: PLAN_USAGE, summary: "Advisory JSON batch with slash overlap checks and a positive limit. $HELD_HELP\n    Repeat --avoid-scope to skip overlapping tasks in plan or recommend. $AVOID_HELP" },
-        CliCommand { action: "recommend", section: "Planning & inspection", usage: RECOMMEND_USAGE, summary: "Rank all compatible picks by freed dependents. Surfaces wider compatible alternatives keeping other picks. Limit to N > 0 or filter with --only.\n    --inspect explains any existing ID, even outside --only, without changing picks. $UNBLOCK_HELP\n    $DOC_HELP $BOTTLENECK_HELP\n    Example: bboard DIR recommend --limit 2 --avoid-scope craft/paint --inspect glaze" },
-        CliCommand { action: "reserve", section: "Planning & inspection", usage: "reserve --lead NAME TARGET available|held (--empty|--only ID...) [--sample ID]...", summary: "Independent lead plans, joint allocation and two-batch shortfall at one revision." },
-        CliCommand { action: "summary", section: "Planning & inspection", usage: "summary", summary: "JSON counts, task IDs and reasons by status." },
+        CliCommand { action: "plan", section: "Planning & inspection", usage: PLAN_USAGE, summary: "Advisory JSON batch with slash overlap checks and a positive limit. $SELECTED_HELP $HELD_HELP\n    Repeat --avoid-scope to skip overlapping tasks in plan or recommend. $AVOID_HELP" },
+        CliCommand { action: "recommend", section: "Planning & inspection", usage: RECOMMEND_USAGE, summary: "Rank all compatible picks by freed dependents. $SELECTED_HELP Surfaces wider compatible alternatives keeping other picks. Limit to N > 0 or filter with --only.\n    --inspect explains any existing ID, even outside --only, without changing picks. $UNBLOCK_HELP\n    $DOC_HELP $BOTTLENECK_HELP\n    Example: bboard DIR recommend --limit 2 --avoid-scope craft/paint --inspect glaze" },
+        CliCommand { action: "reserve", section: "Planning & inspection", usage: "reserve --lead NAME TARGET available|held (--empty|--only ID...) [--sample ID]...", summary: "Independent lead plans, joint allocation and two-batch shortfall at one revision. $SELECTED_HELP" },
+        CliCommand { action: "summary", section: "Planning & inspection", usage: "summary", summary: "Ready IDs are individually claimable. ready_alternatives lists those overlapping a planned pick. $HELD_HELP" },
         CliCommand { action: "health", section: "Planning & inspection", usage: HEALTH_USAGE, summary: "Availability, session counts, handoff checks, held_bottlenecks and resume guidance (read-only).\n    Repeat --set-aside with existing IDs. $SET_ASIDE_HELP\n    $INTEGRATION_HELP" },
         CliCommand { action: "changes", section: "Planning & inspection", usage: CHANGES_USAGE, summary: "Ordered transitions after REV (0 for all), creation intake and current cursor. Assignment checks require --only and cover the full journal." },
         CliCommand { action: "wake", section: "Planning & inspection", usage: "wake --since REV [--only ID]...", summary: "Dry-run wake check for newly eligible claims or unhandled submissions." },
@@ -51,15 +51,15 @@ priv fn cli_commands() -> Vec<CliCommand> {
         CliCommand { action: "capabilities", section: "Planning & inspection", usage: "capabilities [--capability NAME]", summary: "Group cards by optional capability with evidence levels and limitations.\n    NAME uses 1-64 ASCII letters, digits, dots, underscores or hyphens (e.g. echo-map)." },
         CliCommand { action: "context", section: "Planning & inspection", usage: "context ID [--capability NAME] [--evidence-level LEVEL] [--evidence TEXT] [--limitation TEXT]", summary: "Append card context to .board-context.jsonl without changing journal revision." },
         CliCommand { action: "history", section: "Planning & inspection", usage: HISTORY_USAGE, summary: "Done and declined tasks with creation intake, newest first, 25/page. Filter by exact tag or search ID, title, scope, origin, landing or decline reason." },
-        CliCommand { action: "active", section: "Planning & inspection", usage: "active [--tag TAG]", summary: "Unfinished JSON tasks with private handoffs." },
-        CliCommand { action: "list", section: "Planning & inspection", usage: "list [--tag TAG]", summary: "Human summary of unfinished tasks." },
-        CliCommand { action: "show", section: "Planning & inspection", usage: SHOW_USAGE, summary: "JSON task with private assignment history and linked capability/evidence context. $EXPECT_HELP" },
-        CliCommand { action: "json", section: "Planning & inspection", usage: "json [--tag TAG]", summary: "Board with revision. All --tag filters match one exact, case-sensitive tag." },
+        CliCommand { action: "active", section: "Planning & inspection", usage: "active [--tag TAG]", summary: "Unfinished JSON tasks with private handoffs, claimable and waiting_on." },
+        CliCommand { action: "list", section: "Planning & inspection", usage: "list [--tag TAG]", summary: "Unfinished tasks. Waiting includes all prerequisites still open and held overlaps." },
+        CliCommand { action: "show", section: "Planning & inspection", usage: SHOW_USAGE, summary: "JSON task with stored lane, claimable, waiting_on, private assignment history and capability context. $EXPECT_HELP" },
+        CliCommand { action: "json", section: "Planning & inspection", usage: "json [--tag TAG]", summary: "Board with revision, stored lanes, claimable and waiting_on. All --tag filters match one exact, case-sensitive tag." },
 
-        CliCommand { action: "add", section: "Lifecycle & mutations", usage: "add ID TITLE SCOPE [--scope LABEL]... [--after ID]... [--tag TAG]...", summary: "Add a ready task; every --after task must be done before claim. $SCOPE_INTAKE_HELP\n    For add, propose and discover, upgrade readers and writers before the first --tag. $TAG_HELP" },
+        CliCommand { action: "add", section: "Lifecycle & mutations", usage: "add ID TITLE SCOPE [--scope LABEL]... [--after ID]... [--tag TAG]...", summary: "Add an unclaimed task. Every --after task must be done before claim. $SCOPE_INTAKE_HELP\n    For add, propose and discover, upgrade readers and writers before the first --tag. $TAG_HELP" },
         CliCommand { action: "propose", section: "Lifecycle & mutations", usage: "propose ID TITLE SCOPE [--scope LABEL]... [--after ID]... [--tag TAG]...", summary: "Record an idea without assigning work or holding scopes. $SCOPE_INTAKE_HELP" },
         CliCommand { action: "discover", section: "Lifecycle & mutations", usage: "discover ID TITLE SCOPE --from EXISTING_ID [--scope LABEL]... [--after ID]... [--tag TAG]...", summary: "Propose follow-up work with durable origin distinct from --after. $SCOPE_INTAKE_HELP" },
-        CliCommand { action: "promote", section: "Lifecycle & mutations", usage: "promote ID REASON --if-revision N", summary: "Promote a pending proposal into Ready (use revision from proposals)." },
+        CliCommand { action: "promote", section: "Lifecycle & mutations", usage: "promote ID REASON --if-revision N", summary: "Accept a proposal for planning (use revision from proposals)." },
         CliCommand { action: "decline", section: "Lifecycle & mutations", usage: "decline ID REASON --if-revision N", summary: "Permanently decline a pending proposal (use revision from proposals)." },
         CliCommand { action: "claim", section: "Lifecycle & mutations", usage: "claim ID SESSION [--if-revision N]", summary: "Claim a ready task with slash-overlap checks and optional revision guard." },
         CliCommand { action: "rescope", section: "Lifecycle & mutations", usage: "rescope ID [SESSION N] SCOPE [--scope LABEL]... [--handoff REF] [--if-revision REV]", summary: "Replace ALL scopes (upgrade readers first; active needs SESSION N; unclaimed needs --if-revision).\n    Example: bboard DIR rescope kite lark 1 paint --scope paper --if-revision 8" },
@@ -71,7 +71,7 @@ priv fn cli_commands() -> Vec<CliCommand> {
         CliCommand { action: "return", section: "Lifecycle & mutations", usage: "return ID SESSION N REASON", summary: "Return reviewed work for correction." },
         CliCommand { action: "done", section: "Lifecycle & mutations", usage: "done ID SESSION N EVIDENCE", summary: "Close reviewed work with independently verified landing evidence." },
 
-        CliCommand { action: "html", section: "Views, activity & trials", usage: "html", summary: "Print current work and up to five recent landings as HTML." },
+        CliCommand { action: "html", section: "Views, activity & trials", usage: "html", summary: "Read-only attention links, current work and up to five recent landings." },
         CliCommand { action: "markdown", section: "Views, activity & trials", usage: "markdown", summary: "Print the same board as Markdown." },
         CliCommand { action: "enable-view", section: "Views, activity & trials", usage: "enable-view", summary: "Publish bboard.html and separate history pages. Refresh on saves." },
         CliCommand { action: "enable-activity", section: "Views, activity & trials", usage: "enable-activity", summary: "Start optional local activity capture (run before dispatch for trial windows)." },
@@ -112,7 +112,7 @@ Quick workflow (prefer bounded plan/recommend and changes --since N for routine 
         out.push("  ${topic.name} — ${topic.summary}\n")
     }
     out.push("\nFor assigned actions use the assignment number N from the latest claim or replacement.\n")
-    out.push("Changes print the saved task as JSON. Errors go to stderr as JSON.\n")
+    out.push("Changes print the saved task as JSON. Errors go to stderr as JSON. See bboard guide recovery for refusal codes.\n")
     out
 }
 
@@ -169,6 +169,9 @@ Privacy and recovery:
     Read assignment_checks even when changes is empty. A match confirms a recorded value, never permission to write.
   - Tool errors set isError=true with structuredContent.code and structuredContent.next_action:
     stale_revision / board_conflict / claim_refused -> replan (call board_plan, do not blindly retry)
+    unknown_task -> check_ids (check board_summary or ask the coordinator)
+    ownership_mismatch -> verify_ownership (stop and verify the assignment privately)
+    unmet_prerequisites -> check_prerequisites (read board_summary, wait for landing, then replan)
     board_unavailable -> inspect_journal (a write may have saved; check with CLI before repeating)
     decision_refused -> review_decision | rate_limited -> wait_one_second | board_changed -> stop
 """
@@ -190,6 +193,9 @@ Invented multi-step workflow:
   2. Pick disjoint work (prefer bounded plan/recommend over full dumps):
      bboard DIR plan --limit 2
      bboard DIR recommend --limit 2 --inspect tail
+     $SELECTED_HELP Keep titles and scopes suitable for sharing.
+     In show, active and json, read claimable and waiting_on alongside the stored lane.
+     A ready lane may still be waiting. Ready alternatives can start individually but compete with a pick.
      Read unblock_requirements for tail while kite can proceed. Repeat --inspect for
      other IDs without changing picks. Every --after task must reach done.
      When coordinating shared paths, repeat --avoid-scope LABEL on plan or recommend.
@@ -286,6 +292,12 @@ Lost reply or uncertain write:
     fix access and run `bboard DIR enable-view`.
   - Never edit `decision-N.md` manually. On I/O or malformed errors, restore a verified backup before writing.
 
+Common refusals include code and next_action alongside error and next. Nothing was saved.
+  - unknown_task -> check_ids. Check the directory and compare IDs with bboard DIR json privately.
+  - ownership_mismatch -> verify_ownership. Stop and verify the session and assignment with show ID.
+  - unmet_prerequisites -> check_prerequisites. Read summary and wait for every prerequisite to land before replanning.
+  - stale_revision or claim_refused on a claim -> replan. Check plan --limit 1 before claiming again.
+
 Session handoff and replacement:
   - Read `bboard DIR active` or `bboard DIR show ID` to inspect private `handoff` before replacing a session.
   - `bboard DIR replace ID SESSION N NEW_SESSION` clears the handoff and increments assignment N.
@@ -293,6 +305,9 @@ Session handoff and replacement:
     and `resume` guidance when no ready work is claimable. Guidance is read-only and never infers liveness.
   - Repeat `--set-aside ID` to distinguish known assignments from remaining working cards.
     $SET_ASIDE_HELP Handoff checks still cover all active claims.
+  - HTML links reviews, returns and blockers first. On blocked cards only, an exact attention/pause
+    or attention/decision tag labels the hold. Both or neither keep the plain Blocked label.
+    Tags are fixed at creation. Check the current blocker before resuming.
 
 Launcher wake, watch --rebind and wake-ack recovery:
   - `bboard DIR wake --since REV [--only ID]...` reports `newly_eligible_claim` (worker) or
@@ -362,11 +377,42 @@ priv fn guide_cli(args: Vec<str>) -> u8 needs { std.sys.Stdio } fails { std.sys.
 priv struct CliError {
     pub error: str
     pub next: str
+    @std.Json(omit_empty)
+    pub code: str = ""
+    @std.Json(omit_empty)
+    pub next_action: str = ""
+}
+
+priv fn reject_error(error: CliError) -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln(std.json.encode(error))
+    1
 }
 
 priv fn reject(reason: str, next: str) -> u8 needs { std.sys.Stdio } {
-    std.sys.Stdio.eprintln(std.json.encode(CliError { error: reason.clone(), next: next.clone() }))
-    1
+    reject_error(CliError { error: reason.clone(), next: next.clone() })
+}
+
+priv fn unknown_task(reason: str) -> u8 needs { std.sys.Stdio } {
+    reject_error(CliError { error: reason.clone(), code: "unknown_task", next_action: "check_ids",
+        next: "Check the directory and compare IDs with bboard DIRECTORY json before continuing." })
+}
+
+// Only controlled decision errors reach this mapping. Never echo ownership
+// details or use the contents of a note to choose a recovery action.
+priv fn refusal_help(reason: str) -> Option<CliError> {
+    if reason == "unknown task ID" || reason.starts_with("unknown prerequisite ") || reason.starts_with("unknown origin ") {
+        return .Some(CliError { error: reason.clone(), code: "unknown_task", next_action: "check_ids",
+            next: "Nothing saved. Check the ID with the coordinator or inspect bboard DIRECTORY json privately." })
+    }
+    if reason == "session does not own this task" || reason == "stale assignment number" || reason == "task has no active assignment" {
+        return .Some(CliError { error: reason.clone(), code: "ownership_mismatch", next_action: "verify_ownership",
+            next: "Nothing saved. Stop and verify the session and assignment privately with bboard DIRECTORY show ID. Do not retry without authority." })
+    }
+    if reason.starts_with("waiting for prerequisite ") {
+        return .Some(CliError { error: reason.clone(), code: "unmet_prerequisites", next_action: "check_prerequisites",
+            next: "Nothing saved. Check summary for all waiting reasons. Wait for every prerequisite to land, then replan before claiming." })
+    }
+    .None
 }
 
 priv fn output(s: str) -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
@@ -461,18 +507,18 @@ priv fn parse_command(args: Vec<str>) -> Option<Command> {
     .Some(cmd)
 }
 
-priv fn claimable(b: Board, t: Task) -> bool {
-    t.lane == "ready" && wait_reason(b, t).is_empty() && held_conflict(b, t).is_empty()
-}
-
 priv fn list_tasks(b: Board, tag: str = "") -> str {
     let lines = ""
     for t in b.tasks {
         if !unfinished_work(t) || !matches_tag(t, tag) { continue }
-        lines.push("${t.id}\t${t.lane}\t${t.scope}\t${t.title}")
+        let waiting = wait_reason(b, t)
+        let status = if waiting.is_empty() { t.lane.clone() } else { "waiting" }
+        lines.push("${t.id}\t$status\t${t.scope}\t${t.title}")
         if !t.session.is_empty() { lines.push("\t${t.session} #${t.assignment}") }
         if !t.tags.is_empty() { lines.push("\t${std.text.join(t.tags, ", ")}") }
-        if !t.note.is_empty() { lines.push("\t${t.note}") }
+        if !t.note.is_empty() && (t.lane == "blocked" || t.return_reason.is_empty()) { lines.push("\t${t.note}") }
+        if !t.return_reason.is_empty() { lines.push("\tReturned for changes · ${t.return_reason}\t${return_next(t)}") }
+        if !waiting.is_empty() { lines.push("\t$waiting") }
         lines.push("\n")
     }
     lines
@@ -517,8 +563,8 @@ priv fn show_history(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } f
         }
     }?
     let i = task_index(board, id)
-    if i == board.tasks.len() { return reject("Task not found", "Run bboard DIRECTORY json to check task IDs.") }
-    let shown = shown_task(board.tasks[i], read_context_state(args[0])?)
+    if i == board.tasks.len() { return unknown_task("Task not found") }
+    let shown = current_task(board, board.tasks[i], read_context_state(args[0])?)
     if query.assignment is .Some(n) {
         shown.assignment_check = .Some(assignment_check(board.tasks[i], history, n, query.expect))
     }
@@ -533,7 +579,7 @@ priv fn show_task(root: str, b: Board, id: str) -> u8 needs { std.sys.Fs, std.sy
             return output(std.json.encode(shown_task(t, state)))?
         }
     }
-    reject("Task not found", "Run bboard DIRECTORY json to check task IDs.")
+    unknown_task("Task not found")
 }
 
 priv fn utc_seconds(value: str) -> Option<u64> {
@@ -607,7 +653,7 @@ priv fn scope_check_cli(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio 
         paths = merge_scope_labels(stream_paths, prefix, positional)
     }
     let .Some(report) = scope_check(load_board(args[0])?, args[2], paths) else {
-        return reject("Unknown task ID", "Check the task ID with bboard DIRECTORY json.")
+        return unknown_task("Unknown task ID")
     }
     output(std.json.encode(report))?
 }
@@ -670,7 +716,7 @@ priv fn run_cli(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys
             }
             let b = load_board(args[0])?
             let .Some(set_aside) = resolve_set_aside(b, set_aside_ids) else {
-                return reject("Unknown task ID in --set-aside", "Check task IDs with list or history, then rerun health.")
+                return unknown_task("Unknown task ID in --set-aside")
             }
             let h = board_health(b, writers, set_aside)
             if as_of_sec is .Some(at) && stale_after is .Some(secs) {
@@ -758,11 +804,11 @@ priv fn run_cli(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys
         let board = load_board(args[0])?
         for id in only {
             if task_index(board, id) == board.tasks.len() {
-                return reject("Unknown task ID for --only", "Check the task IDs before recommending work.")
+                return unknown_task("Unknown task ID for --only")
             }
         }
         let .Some(report) = requested_recommendation(board, limit ?? board.tasks.len(), only, inspect, avoid_scopes) else {
-            return reject("Invalid or unknown task ID for --inspect", usage)
+            return unknown_task("Invalid or unknown task ID for --inspect")
         }
         return output(std.json.encode(report))?
     }
@@ -777,7 +823,7 @@ priv fn run_cli(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys
         }
         let .Some(query) = assignment_query(args) else { return reject("Invalid changes arguments", usage) }
         let result = load_changes(args[0], since, query) catch {
-            std.NotFound {} => return reject("Unknown task ID for --only", "Check IDs with bboard DIRECTORY summary.")
+            std.NotFound {} => return unknown_task("Unknown task ID for --only")
             e => fail e
         }
         let .Some(delta) = result else {
@@ -813,7 +859,7 @@ priv fn run_cli(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys
         if args[1] == "plan" {
             for id in only {
                 if task_index(board, id) == board.tasks.len() {
-                    return reject("Unknown task ID for --only: $id", "Check the task IDs before planning.")
+                    return unknown_task("Unknown task ID for --only: $id")
                 }
             }
             return output(std.json.encode(plan_candidates(board, limit, only, avoid_scopes)))?
@@ -872,8 +918,8 @@ priv fn run_cli(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys
         }))?
         "list" => output(list_tasks(b, tag))?
         "json" => {
-            if tag.is_empty() { return output(std.json.encode(b))? }
-            output(std.json.encode(Board { revision: b.revision, tasks: b.tasks.filter { t => matches_tag(t, tag) } }))?
+            let tasks = [current_task(b, t) for t in b.tasks if matches_tag(t, tag)]
+            output("{\"revision\":${b.revision},\"tasks\":${std.json.encode(tasks)}}")?
         }
         "html" => output(journal_html(root, b, closed, history_linked(root)?))?
         "enable-view" => {
@@ -884,19 +930,24 @@ priv fn run_cli(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys
             if closed.is_empty() { return output(render_markdown(b))? }
             output(snapshot_with_extras(b, false, closed, "", "", history_linked(root)?))?
         }
-        "active" => output(std.json.encode(b.tasks.filter { t => unfinished_work(t) && matches_tag(t, tag) }))?
+        "active" => output(std.json.encode([current_task(b, t) for t in b.tasks if unfinished_work(t) && matches_tag(t, tag)]))?
         "ready" => output(std.json.encode(b.tasks.filter { t => matches_tag(t, tag) && claimable(b, t) }))?
         _ => {
             match decide_live(b, cmd, expected) {
                 .Refused(reason) => {
+                    if refusal_help(reason) is .Some(help) {
+                        return reject_error(help)
+                    }
                     if cmd.action == "rescope" {
                         return reject(reason, "Nothing saved. Verify ownership with show ID and rerun scope-check before retrying.")
                     }
                     if review {
                         return reject(reason, "Rerun bboard DIRECTORY proposals and check the ID and revision before retrying.")
                     }
-                    if expected.is_some() {
-                        return reject(reason, "Rerun bboard DIRECTORY plan --limit 1 and check the task and revision before retrying.")
+                    if cmd.action == "claim" {
+                        let stale = expected is .Some(revision) && revision != b.revision
+                        return reject_error(CliError { error: reason.clone(), code: if stale { "stale_revision" } else { "claim_refused" },
+                            next_action: "replan", next: "Nothing saved. Run bboard DIRECTORY plan --limit 1 and check the task and revision before claiming." })
                     }
                     if cmd.action == "discover" {
                         return reject(reason, "Run bboard DIRECTORY json to check existing task IDs before retrying discover.")
@@ -1143,7 +1194,7 @@ test "coordinator reads select disjoint labels and recover current ownership on 
             assert report.counts.total == 5 && report.counts.waiting == 2
             assert report.ready.is_empty() && report.active == ["d"] && report.review == ["b"]
             assert report.blocked[0].id == "z" && report.blocked[0].reason == "need paper"
-            assert report.waiting[0].reason == "scope already held by task z"
+            assert report.waiting[0].reason == "scope blue overlaps blue on blocked task z; scope green overlaps green on working task d"
             assert report.waiting[1].reason == "waiting for prerequisite z"
             std.sys.Stdio.Capture.clear_stdout()
             assert run_cli([root.clone(), "active"])? == 0

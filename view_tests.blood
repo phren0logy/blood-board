@@ -119,7 +119,7 @@ test "snapshots keep scope conflicts waiting until release" {
             assert page.contains("Waiting <span>1</span></h2><article id='task-2' tabindex='-1'><small>C</small>")
             assert md.contains("## Waiting (1)\n\n### C · Fold map\n\n**Unassigned**")
             for text in [page, md] {
-                assert text.contains("scope already held by task A")
+                assert text.contains("scope parser overlaps parser on $lane task A")
                 assert !text.contains("probe")
             }
         }
@@ -193,7 +193,7 @@ test "compatible choices warn when many ready cards share one scope" {
     assert report.counts.conflicting == 63 && report.counts.occupied == 0
     assert report.alert.contains("Only one")
     let page = render_html(b)
-    assert page.contains("1 compatible</strong> of 64 ready") && page.contains("Ready alternatives 63")
+    assert page.contains("1 of 64</strong> can start together") && page.contains("Ready alternatives 63")
     assert plan_batch(b, 3).selected == ["fold-0"]
 }
 
@@ -205,18 +205,19 @@ test "compatible choices separate occupied scopes from dependencies and proposal
         view_example("same", "ready")
     ] }
     let report = coordinator_summary(b)
-    assert report.ready == ["red"] && report.counts.compatible == 0
-    assert report.counts.occupied == 1 && report.counts.conflicting == 0
-    assert report.waiting[0].reason == "waiting for prerequisite fold"
-    assert report.waiting[1].reason == "scope already held by task fold"
+    assert report.ready.is_empty() && report.counts.compatible == 0
+    assert report.counts.occupied == 2 && report.counts.conflicting == 0
+    assert report.waiting[0].reason == "scope paper/red overlaps paper on working task fold"
+    assert report.waiting[1].reason == "waiting for prerequisite fold"
+    assert report.waiting[2].reason == "scope paper overlaps paper on working task fold"
     assert report.alert.contains("No compatible")
     let page = render_html(b)
-    assert page.contains("0 compatible</strong> of 0 ready") && page.contains("Waiting on scope 2")
+    assert page.contains("0 of 0</strong> can start together") && page.contains("Waiting on scope 2")
     b.tasks.push(Task { scope: "ink", ..view_example("ink", "ready") })
     b.tasks.push(Task { scope: "glue", ..view_example("glue", "ready") })
     let more = coordinator_summary(b)
     assert more.counts.compatible == 2 && more.alert.is_empty()
-    assert render_html(b).contains("2 compatible</strong> of 2 ready")
+    assert render_html(b).contains("2 of 2</strong> can start together")
     assert plan_batch(b, 2).selected == ["ink", "glue"]
 }
 
@@ -228,7 +229,7 @@ test "Sonar leads with compatible work and keeps context below the queue" {
         Task { session: "", assignment: 0, scope: "ink", ..view_example("ochre", "ready") }
     ] }
     let page = snapshot_with_extras(board, true, [], "", "<section id='capabilities'></section>")
-    assert page.contains("1 compatible") && page.contains("2 ready")
+    assert page.contains("1 of 2</strong> can start together")
     assert page.contains("Ready alternatives 1") && page.contains("Waiting on scope 1")
     assert page.find("<small>ochre</small>")? < page.find("id='waiting'")?
     assert page.find("id='waiting'")? < page.find("<small>blue</small>")?

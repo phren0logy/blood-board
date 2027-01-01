@@ -26,6 +26,10 @@ the parent scope of `bark` and must finish before `leaf`. The empty list for
 
 ## Rules
 
+Each `selected` list in `leads`, `joint` and `two_batch` has a matching
+`selected_tasks` list of IDs, titles and literal scope arrays, in order.
+These fields are visible over MCP. Private notes stay off the report.
+
 * Each unique lead name uses the task ID grammar, a positive target and either
   `available` or `held`. A held lead selects nothing until cleared in a new
   query.
@@ -43,7 +47,7 @@ the parent scope of `bark` and must finish before `leaf`. The empty list for
   For a held lead, `leads` reports `lead held` for ready candidates and
   the lane for the others. `joint` skips that lead’s candidate checks.
 * Once prerequisites and held scopes are clear, a batch conflict names
-  only the first conflicting pick. In `leads` the reason says `proposed task`.
+  only the first conflicting pick. In `leads` the reason says `planned task`.
   In `joint` it says `selected task` or `same task` and ends with `for lead NAME`.
 * `competition` lists pairs of independent selections that share a task or
   overlap in scope across leads. Do not sum independent plans. `reserve`

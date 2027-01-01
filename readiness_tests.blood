@@ -1,0 +1,138 @@
+namespace board
+
+test "current views agree on every wait and preserve claimable alternatives" {
+    let b = accepted(Board { revision: 0, tasks: [] }, add_task("ink", "paint"))
+    b = accepted(b, request("claim", "ink", "jay", 0, ""))
+    b = accepted(b, add_task("cut", "paper/red"))
+    b = accepted(b, request("claim", "cut", "wren", 0, ""))
+    b = accepted(b, planned("print", ["paint/gold", "paper"], ["cut", "ink"]))
+    b = accepted(b, add_task("box", "pack"))
+    b = accepted(b, add_task("lid", "pack/lid"))
+    let s = coordinator_summary(b)
+    assert s.ready == ["box", "lid"] && s.waiting.len() == 1
+    assert s.counts.occupied == 1 && s.counts.conflicting == 1 && s.counts.compatible == 1
+    assert s.ready_alternatives.len() == 1 && s.ready_alternatives[0].id == "lid"
+    assert s.ready_alternatives[0].reason.contains("planned task box")
+    let reason = "waiting for prerequisite cut; waiting for prerequisite ink; scope paint/gold overlaps paint on working task ink; scope paper overlaps paper/red on working task cut"
+    assert s.waiting[0].reason == reason
+    assert preview_claim(b, b.tasks[2]) is .Refused(why) && why == reason
+    let .Some(check) = scope_check(b, "cut", ["paint", "pack"]) else { assert false; return }
+    assert check.ready_overlaps == ["box", "lid"] && check.waiting_overlaps == ["print"]
+    assert list_tasks(b).contains("print\twaiting\t") && list_tasks(b).contains(reason)
+    assert list_tasks(b).contains("lid\tready\t")
+    for text in [render_html(b), render_markdown(b)] {
+        assert text.contains(reason) && text.contains("planned task box")
+    }
+    for t in b.tasks {
+        assert s.ready.contains(t.id) == (preview_claim(b, t) is .Applied(_))
+    }
+}
+
+test "attention links only explicit categories and follows the current return" {
+    let b = accepted(Board { revision: 0, tasks: [] }, add_task("fold", "paper"))
+    b = accepted(b, request("claim", "fold", "jay", 0, ""))
+    b = accepted(b, request("submit", "fold", "jay", 1, "patch"))
+    b = accepted(b, request("return", "fold", "jay", 1, "Fix <edge>"))
+    b = accepted(b, request("block", "fold", "jay", 1, "Decision needed or intentional pause"))
+    let page = render_html(b)
+    assert page.contains("Returned for changes") && page.contains("Fix &lt;edge&gt;")
+    assert page.contains("Blocked") && !page.contains("Tagged pause") && !page.contains("Tagged decision")
+    assert page.find("Needs attention")? < page.find("Oldest-first plan")?
+    assert page.contains("href='#task-0'>fold</a>") && !page.contains("<edge>")
+    assert board_health(b).handoff_check.returned_without_resubmission == ["fold"]
+    b = accepted(b, request("resume", "fold", "jay", 1, ""))
+    assert list_tasks(b).contains("Returned for changes · Fix <edge>") && list_tasks(b).contains("Correct and resubmit")
+    assert board_health(b).handoff_check.returned_without_resubmission == ["fold"]
+    for text in [render_html(b), render_markdown(b)] {
+        assert text.contains("Returned for changes") && text.contains("Fix &lt;edge&gt;")
+        assert text.contains("Correct and resubmit")
+    }
+    let replaced = accepted(b, request("replace", "fold", "jay", 1, "owl"))
+    assert !render_html(replaced).contains("Returned for changes")
+    b = accepted(b, request("submit", "fold", "jay", 1, "second"))
+    assert !render_html(b).contains("Fix &lt;edge&gt;")
+    assert render_html(b).contains("href='#task-0'>fold</a>")
+}
+
+test "blocked groups use exact tags only and keep long lists collapsed" {
+    let b = Board { revision: 7, tasks: [] }
+    for i in 0..5 {
+        b.tasks.push(Task { note: "Decision needed", tags: ["attention/pause"], ..view_example("hold-$i", "blocked") })
+    }
+    b.tasks.push(Task { tags: ["attention/decision"], ..view_example("choice", "blocked") })
+    b.tasks.push(Task { tags: ["attention/decision", "attention/pause"], ..view_example("unclear", "blocked") })
+    let page = render_html(b)
+    assert page.contains("Tagged decision (1)</strong> <a href='#task-5'>choice</a>")
+    assert page.contains("Blocked (1)</strong> <a href='#task-6'>unclear</a>")
+    assert page.contains("Tagged pause (5)") && page.contains("<details><summary>3 more · Tagged pause</summary>")
+    assert page.contains("href='#task-4'>hold-4</a>") && page.contains("id='task-4' tabindex='-1'")
+    assert !page.contains("<script") && !page.contains("<form")
+}
+
+test "selected details and waiting reasons agree across CLI and MCP" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let root = dir.path()
+        provide { std.sys.Stdio.Capture } {
+            assert run_cli([root.clone(), "propose", "leaf", "Fold leaf", "paper", "--scope", "edge"])? == 0
+            assert run_cli([root.clone(), "promote", "leaf", "hidden-note", "--if-revision", "1"])? == 0
+            assert run_cli([root.clone(), "add", "tip", "Hidden title", "tip", "--after", "leaf", "--tag", "kit"])? == 0
+            let plan = reserves(load_board(root)?, [Lead { name: "shop", status: "available", target: 1, candidates: ["leaf", "tip"] }], [])
+            assert plan.leads[0].selected_tasks[0].title == "Fold leaf" && plan.joint[0].selected_tasks[0].id == "leaf"
+            assert plan.joint[0].two_batch is .Some(two) && two.selected_tasks[0].scopes == ["paper", "edge"]
+            assert !std.json.encode(plan).contains("hidden-note")
+            for action in ["plan", "recommend"] {
+                std.sys.Stdio.Capture.clear_stdout()
+                assert run_cli([root.clone(), action.clone(), "--limit", "1"])? == 0
+                let raw = std.sys.Stdio.Capture.stdout_text()?
+                assert raw.contains(r#""selected":["leaf"]"#)
+                assert raw.contains(r#""selected_tasks":[{"id":"leaf","title":"Fold leaf","scopes":["paper","edge"]}]"#)
+                assert !raw.contains("hidden-note") && !raw.contains("Hidden title")
+            }
+            let queries: Vec<Vec<str>> = [[root.clone(), "show", "tip"], [root.clone(), "active", "--tag", "kit"], [root.clone(), "json", "--tag", "kit"]]
+            for args in queries {
+                std.sys.Stdio.Capture.clear_stdout()
+                assert run_cli(args)? == 0
+                let text = std.sys.Stdio.Capture.stdout_text()?
+                assert text.contains(r#""lane":"ready""#) && text.contains(r#""claimable":false"#)
+                assert text.contains(r#""waiting_on":["waiting for prerequisite leaf"]"#)
+            }
+        }
+        for action in ["plan", "recommend"] {
+            let reply = exchange(root, call_frame(action, r#"{"limit":1}"#))?[0]
+            assert reply.contains("selected_tasks") && reply.contains("Fold leaf")
+            assert !reply.contains("hidden-note") && !reply.contains("Hidden title")
+        }
+    }
+}
+
+@target(os: "linux")
+test "specific refusal codes match without disclosing the owner or saving a decision" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let root = dir.path()
+        provide { std.sys.Stdio.Capture } {
+            assert run_cli([root.clone(), "add", "fold", "Fold", "paper"])? == 0
+            assert run_cli([root.clone(), "add", "tie", "Tie", "cord", "--after", "fold"])? == 0
+            assert run_cli([root.clone(), "claim", "fold", "hidden-owner"])? == 0
+        }
+        let before = load_board(root)?
+        for (id, code, action) in [("gone", "unknown_task", "check_ids"), ("tie", "unmet_prerequisites", "check_prerequisites"), ("fold", "ownership_mismatch", "verify_ownership")] {
+            let owned = id == "fold"
+            let verb = if owned { "submit" } else { "claim" }
+            let args: Vec<str> = [root.clone(), verb.clone(), id.clone(), "jay"]
+            if owned { args.push("1"); args.push("attempt") }
+            provide { std.sys.Stdio.Capture } {
+                assert run_cli(args)? == 1
+                let raw = std.sys.Stdio.Capture.stderr_text()?
+                assert raw.contains(code) && raw.contains(action) && !raw.contains("hidden-owner")
+            }
+            let extra = if owned { r#","assignment":1,"reference":"attempt""# } else { "" }
+            let reply = exchange(root, call_frame(verb, "{\"id\":\"$id\",\"revision\":3,\"session\":\"jay\"$extra}"), true)?[0]
+            assert reply.contains(code) && reply.contains(action) && !reply.contains("hidden-owner")
+        }
+        assert load_board(root)? == before
+    }
+}

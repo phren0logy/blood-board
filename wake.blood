@@ -145,7 +145,7 @@ priv fn wake_cli(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails
     let b = load_board(args[0])?
     for id in only {
         if task_index(b, id) == b.tasks.len() {
-            return reject("Unknown task ID in --only", "Check task IDs with summary or json.")
+            return unknown_task("Unknown task ID in --only")
         }
     }
     let .Some(report) = load_wake(args[0], cursor, only)? else {
@@ -268,7 +268,7 @@ priv fn prepare_ack_state(root: str, path: str, only: Vec<str>, rebind: bool) ->
     let board = load_board(root)?
     for id in only {
         if task_index(board, id) == board.tasks.len() {
-            let _ = reject("Unknown task ID in --only", "Check task IDs with summary or json.")
+            let _ = unknown_task("Unknown task ID in --only")
             return .None
         }
     }

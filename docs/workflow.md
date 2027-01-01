@@ -104,9 +104,10 @@ The JSON gives `revision`, `id`, `lane`, `declared_scopes`, `has_handoff` and
 * `covered` and `uncovered` partition the input. `within_scope` means every
   label is covered. A declared `paint` covers `paint/red`. A declared
   `paint/red` cannot cover `paint`. Use exact matches for `contract:` labels.
-* `held_conflicts` and `ready_overlaps` list other IDs overlapping the input
-  in either direction. Leave occupied work with its owner. Wait or coordinate
-  a separate change. Ready tasks hold nothing but may have to wait.
+* `held_conflicts`, `ready_overlaps` and `waiting_overlaps` list other IDs
+  overlapping the input in either direction. The latter two distinguish
+  individually claimable tasks from those still waiting. Only holders
+  reserve scopes. Leave occupied work with its owner.
 * `recommended_scopes` keeps the original labels and adds uncovered ones.
   Check authority and the entire proposed set before using it. The report
   grants no permission. A conflict can still prevent a write.
@@ -141,6 +142,11 @@ grant no claim. Done and declined tasks are closed. The equivalent
 [MCP tools](../MCP.md#tools) keep private handoff changes CLI-only.
 
 ## Plan and recommend work
+
+Both `plan` and `recommend` keep the `selected` ID list and add
+`selected_tasks` in the same order. Each entry contains only `id`, `title`
+and the array of literal `scopes`. These fields are visible over MCP.
+Keep private information out of titles and scope labels.
 
 * `ready` lists ready tasks whose prerequisites are `done` and whose scopes do
   not slash-overlap any working, blocked or review task.
@@ -318,15 +324,33 @@ before writing.
 
 ## Status, health, changes and history
 
+On refusal, read the JSON error and next step on standard error.
+The following `code` and `next_action` pairs also work over [MCP](../MCP.md#concurrency-and-recovery).
+
+| Code | Next action | How to recover |
+| --- | --- | --- |
+| `unknown_task` | `check_ids` | Verify the directory and compare IDs with `json` privately. |
+| `ownership_mismatch` | `verify_ownership` | Stop. Verify the owning session and assignment with `show ID`. |
+| `unmet_prerequisites` | `check_prerequisites` | Read `summary`, wait for every prerequisite to land and replan. |
+| `stale_revision` or `claim_refused` on a claim | `replan` | Run `plan --limit 1` and reconsider the claim. |
+
+* `show ID`, `active` and `json` keep the stored `lane` and add `claimable`
+  and `waiting_on`. Only a task in the `ready` lane can be claimable.
+  For that lane, `waiting_on` lists all unfinished prerequisites and scope
+  conflicts across the full board, even with a tag filter. Other lanes have
+  `claimable: false` and an empty list. `list` prints `waiting` and the reasons
+  for an unclaimed task that cannot start. `return_reason` on a private read
+  records outstanding corrections through a block and resume.
 * `summary` returns `revision`, `counts` (including `total`, `done`, `ready`,
   `compatible`, `occupied`, `conflicting`, `proposed` and `declined`), `alert`
   (warns at 0 or 1 compatible choice; otherwise empty) and five disjoint groups:
-  `ready`, `active` (working only), `review`, `waiting` (ID + first claim
-  refusal) and `blocked` (ID + recorded reason). `counts.ready` counts
-  individually claimable tasks; `counts.compatible` counts how many fit together
-  in the full plan. Remaining ready tasks overlap a held scope
-  (`counts.occupied`) or an earlier plan selection (`counts.conflicting`, where
-  "proposed task" refers to that earlier selection). Inspect review submissions
+  `ready`, `active` (working only), `review`, `waiting` (ID and all reasons)
+  and `blocked` (ID and recorded reason). `counts.ready` counts individually
+  claimable tasks. Of those, `counts.compatible` fit the oldest-first plan
+  and `counts.conflicting` are alternatives that overlap an earlier pick.
+  `ready_alternatives` lists this subset of `ready` with the conflicting pick.
+  `counts.occupied` counts waiting tasks that overlap held scopes, including
+  those also waiting on prerequisites. Inspect review submissions
   with `show ID` and private recovery fields with `active`.
 * `health` returns read-only JSON showing whether claimable work is available,
   separating `unclaimed_choices` (`independent_choices` and

@@ -52,11 +52,11 @@ test "proposal promotion preserves eligibility and grants no assignment" {
     assert b.tasks[1] == Task { lane: "ready", note: promote.value.clone(), ..proposal }
     assert refused(b, promote)
     assert refused(b, request("decline", "kite", "", 0, "Changed plan"))
-    assert wait_reason(b, b.tasks[1]) == "waiting for prerequisite base"
+    assert wait_reason(b, b.tasks[1]) == "waiting for prerequisite base; scope ink overlaps ink on working task brush"
     b = accepted(b, planned("fly", ["sky"], ["kite"]))
     for (id, owner) in [("base", "fox"), ("brush", "bee")] {
         if id == "base" { b = accepted(b, request("claim", id, owner, 0, "")) }
-        else { assert wait_reason(b, b.tasks[1]) == "scope already held by task brush" }
+        else { assert wait_reason(b, b.tasks[1]) == "scope ink overlaps ink on working task brush" }
         assert refused(b, claim)
         b = accepted(b, request("submit", id, owner, 1, "draft"))
         b = accepted(b, request("done", id, owner, 1, "sealed"))

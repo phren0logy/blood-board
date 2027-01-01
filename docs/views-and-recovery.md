@@ -11,11 +11,20 @@ Reserve `bboard-history-N.html` in the same directory for the history pages.
 is replaced atomically. A refresh can stop between files. Remove `.board-view`
 to stop updates. Existing pages stay on disk.
 
-* Select the compatible count to jump to Ready. **In this plan** marks cards
+* **Needs attention** links to reviews, returned work and blocked cards.
+  Each group shows up to two links. Expand the rest with the keyboard or a tap.
+  A blocked return appears in both groups and keeps its owner and scopes.
+  **Returned for changes** shows the last return reason for this assignment
+  until resubmission or replacement, even through a block and resume.
+* For a known hold, the exact tag `attention/pause` or `attention/decision`
+  labels the blocked card in the summary. Both tags together, or neither,
+  leave it under **Blocked**. The page never guesses from a note. Tags stay
+  fixed at creation, so check the current reason before acting.
+* Select the plan count to jump to Ready. **In this plan** marks cards
   that fit together in the oldest-first plan. Ready alternatives can be claimed
   individually but overlap a selected card. Cards that overlap held scopes
   appear in Waiting. Run `./bboard "$root" plan --limit 1` before claiming.
-* When `0 compatible` work is available, the view shows the same read-only
+* When no work can start, the view shows the same read-only
   **Resume guidance** as `health` with its default options. Blocked claims
   with recorded handoffs have their own entry. Inspect blockers privately and
   preserve intentional holds until their reopen condition clears. Working

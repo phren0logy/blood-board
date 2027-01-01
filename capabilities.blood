@@ -110,8 +110,14 @@ priv struct ShownTask {
     pub title: str
     pub scope: str
     pub lane: str
+    @std.Json(omit_empty)
+    pub claimable: Option<bool> = .None
+    @std.Json(omit_empty)
+    pub waiting_on: Option<Vec<str>> = .None
     pub session: str
     pub note: str
+    @std.Json(omit_empty)
+    pub return_reason: str = ""
     pub submission: str
     pub landing: str
     pub assignment: u64
@@ -373,6 +379,16 @@ priv fn render_capabilities_html(report: CapabilitiesReport) -> str {
     out
 }
 
+// Reads include availability. Keep the receipt for a saved command separate.
+priv fn current_task(board: Board, task: Task, state: ContextState = ContextState {}) -> ShownTask {
+    let shown = shown_task(task, state)
+    let wait = claim_wait(board, task)
+    shown.claimable = .Some(task.lane == "ready" && wait.reasons.is_empty())
+    shown.waiting_on = .Some(wait.reasons)
+    shown.return_reason = task.return_reason.clone()
+    shown
+}
+
 priv fn shown_task(task: Task, state: ContextState) -> ShownTask {
     let base = ShownTask {
         id: task.id.clone(), title: task.title.clone(), scope: task.scope.clone(),
@@ -494,7 +510,7 @@ priv fn capabilities_cli(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio
     let b = replay(root, mut closed)?
     let idx = task_index(b, entry.id)
     if idx == b.tasks.len() {
-        return reject("Unknown task ID", "Inspect existing cards with list or show before adding context.")
+        return unknown_task("Unknown task ID")
     }
     let _ = read_context_state(root)?
     if !append_context(root, entry)? {

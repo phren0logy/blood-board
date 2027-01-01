@@ -19,7 +19,8 @@ test "held overlap reasons include unfinished prerequisites across planning repo
     let rec = recommend_candidates(b, 2, lead.candidates)
     assert rec.blocked[0].reason == pairs && board_health(b).blocked_scopes[0].reason == pairs
     assert rec.held_bottlenecks.is_empty() && rec.doc_overlaps.is_empty()
-    assert coordinator_summary(b).waiting[0].reason == "scope already held by task oak"
+    assert coordinator_summary(b).waiting[0].reason == pairs
+    assert coordinator_summary(b).waiting[1].reason == compound
 }
 
 test "reserve independent choices include explicit empty and shared alternatives" {
