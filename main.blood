@@ -31,20 +31,26 @@ Quick workflow (prefer bounded plan/recommend and changes --since N for routine 
   next --limit N            Up to N disjoint ready tasks with slash overlap checks, oldest first (N > 0)
   plan --limit N [--only ID]...
                             Advisory JSON batch with slash overlap checks
+                            $HELD_HELP
                             Repeat --only to restrict candidates in creation order
   recommend [--limit N] [--only ID]...
                             Independent claimable tasks ranked by freed direct dependents
                             Defaults to all compatible picks. Repeat --only to restrict candidates.
-                            JSON blocked reasons list all overlapping scope pairs with the blocker.
-                            Advisory doc_overlaps lists ready tasks with other scopes that share only exact .md labels with a pick.
+                            $HELD_HELP
+                            $DOC_HELP
+                            $DOC_RULE
                             Keep shared docs with one owner and pass proposed prose in the handoff. Claims still enforce overlaps.
+                            $BOTTLENECK_HELP
+                            Each forecast respects the limit and releases nothing. Check actual paths with scope-check before rescoping.
                             Example: bboard DIR recommend --limit 2 --only kiln --only loom
                             Surfaces wider compatible alternatives keeping other picks when a broad choice leaves room below limit
   reserve --lead NAME TARGET available|held (--empty | --only ID [--only ID]...) [--sample ID]...
                             Repeat --lead for independent plans, disjoint joint and two-batch shortfall at one revision
+                            $HELD_HELP
   summary                   JSON counts, task IDs and reasons by status
   health [--writers N] [--as-of UTC --stale-after SECONDS]
                             Show available work, distinct session counts, handoff checks, reviews and resume guidance
+                            $BOTTLENECK_HELP
                             When no ready work is claimable, see interrupted handoffs, blocked claims and active work alongside reviews, proposals and waiting tasks
                             Inspect blockers privately and preserve intentional holds until their reopen condition clears
                             Guidance is read-only and does not infer liveness

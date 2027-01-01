@@ -1,5 +1,26 @@
 namespace board
 
+test "held overlap reasons cover every holder after prerequisites across planning reports" {
+    let b = Board { revision: 0, tasks: [] }
+    b = accepted(b, planned("oak", ["wood", "guide.md"], []))
+    b = accepted(b, request("claim", "oak", "jay", 0, ""))
+    b = accepted(b, request("block", "oak", "jay", 1, "wait for stain"))
+    b = accepted(b, add_task("ink", "paint/red"))
+    b = accepted(b, request("claim", "ink", "owl", 0, ""))
+    b = accepted(b, request("submit", "ink", "owl", 1, "sample"))
+    b = accepted(b, planned("sign", ["guide.md", "paint", "wood/sign"], []))
+    b = accepted(b, planned("note", ["guide.md"], ["ink"]))
+    let pairs = "scope guide.md overlaps guide.md on blocked task oak; scope wood/sign overlaps wood on blocked task oak; scope paint overlaps paint/red on review task ink"
+    let lead = Lead { name: "shop", status: "available", target: 1, candidates: ["sign", "note"] }
+    let r = reserves(b, [lead.clone()], [])
+    assert r.leads[0].blockers[0].reason == pairs && r.joint[0].blockers[0].reason == pairs
+    assert r.leads[0].blockers[1].reason == "waiting for prerequisite ink" && r.joint[0].blockers[1].reason == "waiting for prerequisite ink"
+    let rec = recommend_candidates(b, 2, lead.candidates)
+    assert rec.blocked[0].reason == pairs && board_health(b).blocked_scopes[0].reason == pairs
+    assert rec.held_bottlenecks.is_empty() && rec.doc_overlaps.is_empty()
+    assert coordinator_summary(b).waiting[0].reason == "scope already held by task oak"
+}
+
 test "reserve independent choices include explicit empty and shared alternatives" {
     let b = Board { revision: 0, tasks: [] }
     b = accepted(b, add_task("oak", "wood"))

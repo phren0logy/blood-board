@@ -64,15 +64,33 @@ short. Journal deltas omit context edits.
 
 Recommendations default to all compatible picks. Planning tools (`board_plan`,
 `board_recommend`, `board_reserve`) never claim work or save holds.
-Planning conflict reasons list all distinct overlapping label pairs with the
-reported blocker. Each `doc_overlaps` entry contains `id`, `blocking_pick`,
-`shared_docs`, `disjoint_scopes` and `next`. It flags a ready task with no held
-conflicts and at least one non-Markdown scope when its only collisions with
-that pick are exact shared `.md` labels outside the `contract:` namespace.
-Check the rest of the batch, keep each shared document with one owner and
-pass proposed prose in the handoff. On upgraded boards, use `board_rescope`
-to record the agreed assignment before replanning. `board_claim` still
-enforces Markdown overlaps.
+These tools and `board_health` report unfinished prerequisites first. For
+held conflicts they list every overlapping label pair with each holder's
+lane and ID. Conflicts within a batch name the first conflicting pick.
+
+`board_recommend` returns one `doc_overlaps` entry per blocker when a ready
+task has completed prerequisites, at least one non-Markdown scope and only
+exact shared `.md` collisions outside `contract:` across all picks and holders.
+Each entry contains `id`, the blocking task ID in `blocking_pick`,
+`blocking_lane` (`recommended`, `working`, `blocked` or `review`),
+`shared_docs`, `disjoint_scopes` and `next`. Keep each shared document with
+one owner and pass proposed prose in the handoff. `board_claim` still
+enforces Markdown reservations.
+
+`board_recommend` and `board_health` return advisory `held_bottlenecks`.
+Each `holder` is the sole active blocker of at least one ready task with
+completed prerequisites. The row includes its `lane`, `colliding_held_scopes`
+and `next`. If its scopes cleared, `unblocks_compatible` could fit alongside
+existing picks in rank order. The recommendation respects `only` and
+`limit`, and health considers all candidates. `frees_count` counts the
+direct dependents those extra tasks could individually free in this forecast.
+Each row stands alone. It exposes declared labels and task IDs without
+sessions, private notes, handoff references or board paths.
+
+No forecast releases a reservation. Preserve intentional holds until their
+reopen condition clears. For working or review tasks use `board_scope_check`
+with actual paths before any `board_rescope` on an upgraded board, then replan.
+
 `board_reserve` follows [reserve rules](docs/reserve.md) without sample or trial
 inputs and never reads trial files (optional `trial-*` commands are CLI-only).
 Health reports worker capacity and agent liveness as unknown.

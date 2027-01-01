@@ -12,12 +12,12 @@ priv struct BoardTool {
 priv fn board_tools(write: bool) -> Vec<BoardTool> {
     let tools = [
         BoardTool { action: "summary", description: "Counts, IDs and readiness at one revision. Block notes omitted." },
-        BoardTool { action: "plan", description: "Plan up to limit compatible tasks, optionally restricted to only these IDs. Does not claim.", fields: ["limit", "only"] },
+        BoardTool { action: "plan", description: "Plan up to limit compatible tasks, optionally restricted to only these IDs. $HELD_HELP Does not claim.", fields: ["limit", "only"] },
         BoardTool { action: "proposals", description: "Pending IDs, titles, scopes, prerequisites and any origin at one revision." },
-        BoardTool { action: "recommend", description: "Rank compatible tasks by direct dependents freed. Defaults to all compatible picks. Optionally restrict IDs or limit picks. Blocked reasons list all overlapping scope pairs with the blocker. Advisory doc_overlaps lists ready tasks with other scopes that share only exact .md labels with a pick and have no held overlaps. Keep shared docs with one owner and pass proposed prose in the handoff. Claims still enforce overlaps. When a broad pick leaves room below limit by crowding out multiple compatible narrower tasks, alternatives lists strictly wider safe sets that keep the other picks. Does not claim.", fields: ["limit", "only"] },
-        BoardTool { action: "health", description: "Show available work, blockers, distinct session counts and handoff checks. When no ready work is claimable, resume guidance lists interrupted handoffs, blocked claims and active work alongside reviews, proposals and waiting tasks. Inspect blockers privately and preserve intentional holds until their reopen condition clears. Supply writers for two-batch shortfall, and as_of (UTC) with stale_after_seconds to flag old open activity observations. Guidance is read-only and does not infer liveness.", fields: ["writers", "as_of", "stale_after_seconds"] },
+        BoardTool { action: "recommend", description: "Rank compatible tasks by direct dependents freed. Defaults to all compatible picks. Optionally restrict IDs or limit picks. $HELD_HELP $DOC_HELP $DOC_RULE Keep each shared document with one owner and pass proposed prose in the handoff. $BOTTLENECK_HELP These forecasts respect the limit. Check actual paths with board_scope_check before rescoping. When a broad pick leaves room below limit by crowding out multiple compatible narrower tasks, alternatives lists strictly wider safe sets that keep the other picks. No claims or releases.", fields: ["limit", "only"] },
+        BoardTool { action: "health", description: "Show available work, blockers, distinct session counts and handoff checks. $HELD_HELP $BOTTLENECK_HELP When no ready work is claimable, resume guidance lists interrupted handoffs, blocked claims and active work alongside reviews, proposals and waiting tasks. Inspect blockers privately and preserve intentional holds until their reopen condition clears. Supply writers for two-batch shortfall, and as_of (UTC) with stale_after_seconds to flag old open activity observations. Guidance is read-only and does not infer liveness.", fields: ["writers", "as_of", "stale_after_seconds"] },
         BoardTool { action: "changes", description: "Return ordered transitions after since and the current revision, including each card's creation intake (add, propose, or discover) and any origin, without sessions or notes. Use zero for all transitions.", fields: ["since"] },
-        BoardTool { action: "reserve", description: "Compare lead candidate lists, cross-lead conflicts, one disjoint joint allocation and per-lead two-batch shortfall at one revision. Held leads select nothing. Does not claim or read trial files.", fields: ["leads"] },
+        BoardTool { action: "reserve", description: "Compare lead candidate lists, cross-lead conflicts, one disjoint joint allocation and per-lead two-batch shortfall at one revision. $HELD_HELP Held leads select nothing. Does not claim or read trial files.", fields: ["leads"] },
         BoardTool { action: "capabilities", description: "Capability names and lane and evidence counts with revision and context_revision. Offset starts at 0. Default 10 groups, maximum 25. Restart pagination from 0 if revision or context_revision changes. Counts do not establish completion.", fields: ["offset", "limit"] },
         BoardTool { action: "wake", description: "Dry-run wake check since a revision cursor, optionally restricted to only these IDs. Reports newly eligible claims (worker) or unhandled submissions (reviewer) with stable dedupe_key and revision_guard. Quiet when unchanged; never triggers reassignment.", fields: ["since", "only"] },
         BoardTool { action: "scope_check", description: "Compare distinct nonblank path labels with a task at one revision. Declared scopes cover exact labels and slash descendants. contract: labels match exactly. Returns coverage, other held and ready IDs, recommended scopes and handoff presence only. Does not claim or inspect files.", fields: ["id", "paths"] }
@@ -219,6 +219,7 @@ priv struct PublicHealth {
     pub conflicting_choices: Vec<Attention>
     pub blocked_prerequisites: Vec<Attention>
     pub blocked_scopes: Vec<Attention>
+    pub held_bottlenecks: Vec<HeldBottleneck>
     pub pending_proposals: Vec<str>
     pub outstanding_review: Vec<str>
     pub missing_handoffs: Vec<str>
@@ -240,6 +241,7 @@ priv fn public_health(move report: Health) -> PublicHealth {
         independent_choices: report.independent_choices, conflicting_choices: report.conflicting_choices,
         refill: report.refill, integration_candidates: report.integration_candidates,
         blocked_prerequisites: report.blocked_prerequisites, blocked_scopes: report.blocked_scopes,
+        held_bottlenecks: report.held_bottlenecks,
         pending_proposals: report.pending_proposals, outstanding_review: report.outstanding_review,
         missing_handoffs: report.missing_handoffs, sessions: report.sessions,
         handoff_check: report.handoff_check, resume: report.resume,

@@ -642,8 +642,12 @@ priv fn scope_overlaps(task: Task, other: Task) -> Vec<ScopeOverlap> {
 }
 
 priv fn planning_conflict(task: Task, other: Task, source: str) -> str {
+    conflict_reason(scope_overlaps(task, other), other, source)
+}
+
+priv fn conflict_reason(pairs: Vec<ScopeOverlap>, other: Task, source: str) -> str {
     let reason = ""
-    for pair in scope_overlaps(task, other) {
+    for pair in pairs {
         if !reason.is_empty() { reason.push("; ") }
         reason.push("scope ${pair.scope} overlaps ${pair.other_scope} on $source task ${other.id}")
     }
@@ -672,20 +676,60 @@ priv fn readiness(board: Board) -> Readiness {
 }
 
 priv fn held_conflict(board: Board, task: Task) -> str {
+    held_conflict_except(board, task, task.id)
+}
+
+priv fn held_conflict_except(board: Board, task: Task, excluded_id: str) -> str {
     for other in board.tasks {
-        if !holds_scope(other) || other.id == task.id { continue }
+        if !holds_scope(other) || other.id == excluded_id { continue }
         let conflict = planning_conflict(task, other, other.lane)
         if !conflict.is_empty() { return conflict }
     }
     ""
 }
 
-priv fn planning_reason(board: Board, task: Task, selected: Vec<u64>, mut report: Readiness) -> str {
-    let held = held_conflict(board, task)
-    if !held.is_empty() {
-        report.occupied += 1
-        return held
+priv const HELD_HELP: str = "After prerequisites, see every overlapping label pair with each holding task and its lane."
+priv const DOC_HELP: str = "Advisory doc_overlaps identifies exact .md conflicts with picks or holders by blocking_pick and blocking_lane."
+priv const DOC_RULE: str = "Requires a non-Markdown scope and no other conflicts. contract: labels never qualify as docs."
+priv const BOTTLENECK_HELP: str = "held_bottlenecks shows which extra tasks could fit alongside picks if one holder's scopes cleared."
+
+priv struct ScopeConflict {
+    index: u64
+    pairs: Vec<ScopeOverlap>
+}
+
+priv fn prerequisite_wait(board: Board, task: Task, except: str = "") -> str {
+    for id in task.prerequisites {
+        if id == except { continue }
+        let i = task_index(board, id)
+        if i == board.tasks.len() || board.tasks[i].lane != "done" {
+            return "waiting for prerequisite $id"
+        }
     }
+    ""
+}
+
+// Ready tasks only. Keep every pair for planning, without changing the
+// exact-match decision used by replay, summary and the snapshot.
+priv fn planning_wait(board: Board, task: Task, mut holders: Vec<ScopeConflict>) -> str {
+    let error = request_error(board, task.id)
+    if !error.is_empty() { return error }
+    let waiting = prerequisite_wait(board, task)
+    if !waiting.is_empty() { return waiting }
+    if task.assignment == std.u64.MAX { return "assignment number exhausted" }
+    let reasons: Vec<str> = []
+    for i in 0..board.tasks.len() {
+        let other = board.tasks[i]
+        if !holds_scope(other) { continue }
+        let pairs = scope_overlaps(task, other)
+        if pairs.is_empty() { continue }
+        reasons.push(conflict_reason(pairs, other, other.lane))
+        holders.push(ScopeConflict { index: i, pairs })
+    }
+    std.text.join(reasons, "; ")
+}
+
+priv fn selected_conflict(board: Board, task: Task, selected: Vec<u64>, mut report: Readiness) -> str {
     for index in selected {
         let conflict = planning_conflict(task, board.tasks[index], "proposed")
         if !conflict.is_empty() {
@@ -702,22 +746,27 @@ priv fn plan_batch(board: Board, limit: u64) -> Batch {
 
 priv fn plan_candidates(board: Board, limit: u64, only: Vec<str>) -> Batch {
     let report = Readiness {}
-    scan_plan(board, limit, only, mut report)
+    scan_plan(board, limit, only, mut report, true)
 }
 
-priv fn scan_plan(board: Board, limit: u64, only: Vec<str>, mut report: Readiness) -> Batch {
+priv fn scan_plan(board: Board, limit: u64, only: Vec<str>, mut report: Readiness, detail_holds: bool = false) -> Batch {
     let batch = Batch { revision: board.revision }
     let selected: Vec<u64> = []
     for i in 0..board.tasks.len() {
         if selected.len() == limit { break }
         let task = board.tasks[i]
         if !only.is_empty() && !only.contains(task.id) { continue }
-        let reason = wait_reason(board, task)
+        let holders: Vec<ScopeConflict> = []
+        let reason = if detail_holds && task.lane == "ready" {
+            planning_wait(board, task, mut holders)
+        } else { wait_reason(board, task) }
         report.reasons.push(reason.clone())
         if task.lane != "ready" { continue }
         if reason.is_empty() {
             report.ready += 1
-            reason = planning_reason(board, task, selected, mut report)
+            if !detail_holds { reason = held_conflict(board, task) }
+            if reason.is_empty() { reason = selected_conflict(board, task, selected, mut report) }
+            else { report.occupied += 1 }
         }
         if reason.is_empty() {
             selected.push(i)
@@ -751,8 +800,19 @@ pub struct AlternativeSet {
 pub struct DocOverlap {
     pub id: str
     pub blocking_pick: str
+    pub blocking_lane: str = "recommended"
     pub shared_docs: Vec<str>
     pub disjoint_scopes: Vec<str>
+    pub next: str
+}
+
+@derive(std.Json)
+pub struct HeldBottleneck {
+    pub holder: str
+    pub lane: str
+    pub colliding_held_scopes: Vec<str> = []
+    pub unblocks_compatible: Vec<str> = []
+    pub frees_count: u64 = 0
     pub next: str
 }
 
@@ -764,25 +824,41 @@ pub struct Recommendation {
     pub blocked: Vec<Attention> = []
     pub alternatives: Vec<AlternativeSet> = []
     pub doc_overlaps: Vec<DocOverlap> = []
+    pub held_bottlenecks: Vec<HeldBottleneck> = []
 }
 
 priv fn is_markdown_scope(label: str) -> bool {
     label.ends_with(".md") && !label.starts_with("contract:")
 }
 
-priv fn doc_overlap(task: Task, pick: Task, disjoint_scopes: Vec<str>) -> Option<DocOverlap> {
-    let shared_docs: Vec<str> = []
-    for pair in scope_overlaps(task, pick) {
-        // A slash overlap may reserve a directory or descendants, even when one label ends in .md.
-        if pair.scope != pair.other_scope || !is_markdown_scope(pair.scope) { return .None }
-        shared_docs.push(pair.scope.clone())
+// A later pick or a different holder can invalidate advice for the whole task.
+priv fn collect_doc_overlaps(board: Board, task: Task, move conflicts: Vec<ScopeConflict>,
+    chosen: Vec<u64>, mut advice: Vec<DocOverlap>) {
+    let disjoint: Vec<str> = []
+    for i in 0..std.num.max(1, task.scopes.len()) {
+        let label = planning_label(task, i)
+        if !is_markdown_scope(label) { disjoint.push(label.to_owned()) }
     }
-    if shared_docs.is_empty() { return .None }
-    .Some(DocOverlap {
-        id: task.id.clone(), blocking_pick: pick.id.clone(), shared_docs,
-        disjoint_scopes: disjoint_scopes.clone(),
-        next: "Keep each shared Markdown reservation with one owner and pass proposed prose in the handoff. On an upgraded board, rescope to reflect that assignment, then replan before claiming.",
-    })
+    if disjoint.is_empty() { return }
+    for index in chosen {
+        let pairs = scope_overlaps(task, board.tasks[index])
+        if !pairs.is_empty() { conflicts.push(ScopeConflict { index, pairs }) }
+    }
+    for conflict in conflicts {
+        for pair in conflict.pairs {
+            if pair.scope != pair.other_scope || !is_markdown_scope(pair.scope) { return }
+        }
+    }
+    for conflict in conflicts {
+        let other = board.tasks[conflict.index]
+        advice.push(DocOverlap {
+            id: task.id.clone(), blocking_pick: other.id.clone(),
+            blocking_lane: if holds_scope(other) { other.lane.clone() } else { "recommended" },
+            shared_docs: [pair.scope.clone() for pair in conflict.pairs],
+            disjoint_scopes: disjoint.clone(),
+            next: "Keep each shared Markdown reservation with one owner and pass proposed prose in the handoff. Preserve intentional holds. Check actual paths with scope-check before any rescope on an upgraded board, then replan before claiming.",
+        })
+    }
 }
 
 priv struct RankedCandidate {
@@ -791,21 +867,14 @@ priv struct RankedCandidate {
     still_blocked: u64
 }
 
-// Count only direct ready dependents whose remaining prerequisites are already done
-// and whose scopes are not currently held under guarded-plan overlap rules.
-priv fn freed_dependents(board: Board, id: str) -> (Vec<str>, u64) {
+// Only the bottleneck forecast discounts a holder. Its other prerequisites
+// and all other active reservations still apply to each direct dependent.
+priv fn freed_dependents(board: Board, id: str, ignored_holder: str) -> (Vec<str>, u64) {
     let frees: Vec<str> = []
     let still_blocked: u64 = 0
     for dep in board.tasks {
         if dep.lane != "ready" || !dep.prerequisites.contains(id) { continue }
-        let others_done = for pre in dep.prerequisites {
-            if pre == id { continue }
-            let pi = task_index(board, pre)
-            if pi == board.tasks.len() || board.tasks[pi].lane != "done" {
-                break false
-            }
-        } else { true }
-        if others_done && held_conflict(board, dep).is_empty() &&
+        if prerequisite_wait(board, dep, id).is_empty() && held_conflict_except(board, dep, ignored_holder).is_empty() &&
             dep.assignment < std.u64.MAX && board.revision < std.u64.MAX {
             frees.push(dep.id.clone())
         } else {
@@ -832,10 +901,10 @@ priv fn pick_reason(frees: Vec<str>, still_blocked: u64) -> str {
     "$base ($suffix)"
 }
 
-priv fn rank_claimable(board: Board, indices: Vec<u64>) -> Vec<RankedCandidate> {
+priv fn rank_claimable(board: Board, indices: Vec<u64>, ignored_holder: str = "") -> Vec<RankedCandidate> {
     let candidates: Vec<RankedCandidate> = []
     for i in indices {
-        let (frees, still_blocked) = freed_dependents(board, board.tasks[i].id)
+        let (frees, still_blocked) = freed_dependents(board, board.tasks[i].id, ignored_holder)
         candidates.push(RankedCandidate { index: i, frees, still_blocked })
     }
     candidates.sort_by { a, b =>
@@ -850,6 +919,7 @@ priv fn rank_claimable(board: Board, indices: Vec<u64>) -> Vec<RankedCandidate> 
 
 pub fn recommend_candidates(board: Board, limit: u64, only: Vec<str>) -> Recommendation {
     let result = Recommendation { revision: board.revision }
+    let held: Vec<Vec<ScopeConflict>> = Vec.filled(board.tasks.len(), [])
     let blocked_reasons = Vec.filled(board.tasks.len(), "")
     let claimable_indices: Vec<u64> = []
     for i in 0..board.tasks.len() {
@@ -859,8 +929,7 @@ pub fn recommend_candidates(board: Board, limit: u64, only: Vec<str>) -> Recomme
             if !only.is_empty() { blocked_reasons[i] = "lane ${task.lane}" }
             continue
         }
-        let reason = wait_reason(board, task)
-        if reason.is_empty() { reason = held_conflict(board, task) }
+        let reason = planning_wait(board, task, mut held[i])
         if !reason.is_empty() {
             blocked_reasons[i] = move reason
         } else {
@@ -901,21 +970,15 @@ pub fn recommend_candidates(board: Board, limit: u64, only: Vec<str>) -> Recomme
             result.blocked.push(Attention { id: board.tasks[i].id.clone(), reason: blocked_reasons[i].clone() })
         }
     }
-    // Check the final batch. Later picks can share docs with a candidate already skipped.
+    result.held_bottlenecks = held_bottlenecks(board, held, chosen, limit)
     for pos in 0..candidates.len() {
-        let slot = first_slot[pos]
-        if slot >= chosen.len() { continue }
-        let task = board.tasks[candidates[pos].index]
-        let disjoint_scopes: Vec<str> = []
-        for i in 0..std.num.max(1, task.scopes.len()) {
-            let label = planning_label(task, i)
-            if !is_markdown_scope(label) { disjoint_scopes.push(label.to_owned()) }
+        if first_slot[pos] < chosen.len() {
+            collect_doc_overlaps(board, board.tasks[candidates[pos].index], [], chosen, mut result.doc_overlaps)
         }
-        if disjoint_scopes.is_empty() { continue }
-        for pick_index in slot..chosen.len() {
-            if doc_overlap(task, board.tasks[chosen[pick_index]], disjoint_scopes) is .Some(advice) {
-                result.doc_overlaps.push(advice)
-            }
+    }
+    for i in 0..held.len() {
+        if !held[i].is_empty() {
+            collect_doc_overlaps(board, board.tasks[i], std.mem.take(mut held[i]), chosen, mut result.doc_overlaps)
         }
     }
     result.alternatives = crowd_out_alternatives(board, candidates, chosen, chosen_pos, first_slot, blocked_count, limit)
@@ -931,6 +994,48 @@ priv fn has_planning_conflict(board: Board, index: u64, against: Vec<u64>) -> bo
         }
     }
     false
+}
+
+// Consider one holder at a time. Never displace a real pick or combine
+// hypothetical sets from different holders.
+priv fn held_bottlenecks(board: Board, held: Vec<Vec<ScopeConflict>>, chosen: Vec<u64>, limit: u64) -> Vec<HeldBottleneck> {
+    let groups: Vec<Vec<u64>> = Vec.filled(board.tasks.len(), [])
+    for i in 0..held.len() {
+        if held[i].len() == 1 { groups[held[i][0].index].push(i) }
+    }
+    let result: Vec<HeldBottleneck> = []
+    for index in 0..groups.len() {
+        if groups[index].is_empty() { continue }
+        let holder = board.tasks[index]
+        let row = HeldBottleneck {
+            holder: holder.id.clone(), lane: holder.lane.clone(),
+            next: if holder.lane == "blocked" {
+                "Preserve the hold until its reopen condition clears. Check the blocker privately, then replan."
+            } else {
+                "Check actual paths with scope-check before any rescope on an upgraded board. Keep all required reservations and replan before claiming."
+            },
+        }
+        for i in groups[index] {
+            for pair in held[i][0].pairs {
+                if !row.colliding_held_scopes.contains(pair.other_scope) {
+                    row.colliding_held_scopes.push(pair.other_scope.clone())
+                }
+            }
+        }
+        if chosen.len() < limit {
+            let added: Vec<u64> = []
+            for candidate in rank_claimable(board, groups[index], holder.id) {
+                if added.len() == limit - chosen.len() { break }
+                if has_planning_conflict(board, candidate.index, chosen) ||
+                    has_planning_conflict(board, candidate.index, added) { continue }
+                added.push(candidate.index)
+                row.unblocks_compatible.push(board.tasks[candidate.index].id.clone())
+                row.frees_count += candidate.frees.len()
+            }
+        }
+        result.push(row)
+    }
+    result
 }
 
 // Group conflicted candidates by their unique blocker in chosen. Any candidate
@@ -1418,6 +1523,7 @@ pub struct Health {
     pub conflicting_choices: Vec<Attention>
     pub blocked_prerequisites: Vec<Attention>
     pub blocked_scopes: Vec<Attention>
+    pub held_bottlenecks: Vec<HeldBottleneck> = []
     pub pending_proposals: Vec<str>
     pub outstanding_review: Vec<str>
     pub missing_handoffs: Vec<str>
@@ -1448,6 +1554,7 @@ pub fn board_health(board: Board, writers: u64 = 0) -> Health {
     let integration_candidates: Vec<IntegrationCandidate> = []
     let blocked_prereqs: Vec<Attention> = []
     let blocked_scopes: Vec<Attention> = []
+    let held: Vec<Vec<ScopeConflict>> = Vec.filled(board.tasks.len(), [])
     let pending_proposals: Vec<str> = []
     let outstanding_review: Vec<str> = []
     let missing_handoffs: Vec<str> = []
@@ -1473,8 +1580,7 @@ pub fn board_health(board: Board, writers: u64 = 0) -> Health {
         let task = board.tasks[i]
         match task.lane {
             "ready" => {
-                let reason = wait_reason(board, task)
-                if reason.is_empty() { reason = held_conflict(board, task) }
+                let reason = planning_wait(board, task, mut held[i])
                 if reason.is_empty() {
                     unclaimed.push(task.id.clone())
                     unclaimed_indices.push(i)
@@ -1540,11 +1646,11 @@ pub fn board_health(board: Board, writers: u64 = 0) -> Health {
     }
     rebuild_handoff_items(mut handoff_check, board)
     let independent: Vec<str> = []
+    let chosen: Vec<u64> = []
     let conflicting: Vec<Attention> = []
     let wider: u64 = 0
     if !unclaimed_indices.is_empty() {
         let candidates = rank_claimable(board, unclaimed_indices)
-        let chosen: Vec<u64> = []
         let first_slot = Vec.filled(candidates.len(), std.u64.MAX)
         let blocked_reasons = Vec.filled(board.tasks.len(), "")
         let blocked_count: u64 = 0
@@ -1623,6 +1729,7 @@ pub fn board_health(board: Board, writers: u64 = 0) -> Health {
         unclaimed_choices: unclaimed, independent_choices: independent,
         conflicting_choices: conflicting, blocked_prerequisites: blocked_prereqs,
         blocked_scopes, pending_proposals, outstanding_review, missing_handoffs,
+        held_bottlenecks: held_bottlenecks(board, held, chosen, board.tasks.len()),
         sessions, handoff_check, resume,
         claims_needing_attention: claims_attention,
         observability: Observability {

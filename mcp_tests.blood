@@ -346,6 +346,9 @@ test "MCP stale ownership revision and overlap refusals preserve private state" 
         let health = std.json.Cursor.new(replies[2]).field("result")?.field("structuredContent")?
         assert health.field("claims_needing_attention")?.index(0)?.field("lane")?.as_str()? == "blocked"
         assert health.field("counts")?.field("blocked_scopes")?.as_u64()? == 1
+        let hold = health.field("held_bottlenecks")?.index(0)?.decode<HeldBottleneck>()?
+        assert hold.holder == "ink" && hold.lane == "blocked" && hold.next.contains("reopen condition")
+        assert hold.colliding_held_scopes == ["paint"] && hold.unblocks_compatible == ["red"]
         assert health.field("refill")?.field("shortfall")?.as_u64()? == 4
         assert replies[3].contains("overlaps")
         assert replies[4].contains("replace") && replies[4].contains("block")
@@ -725,6 +728,7 @@ test "CLI and MCP expose Markdown overlap advice across reopen with guarded clai
         let cli_json = provide { std.sys.Stdio.Capture } {
             assert run_cli(["--help"])? == 0
             assert std.sys.Stdio.Capture.stdout_text()?.contains("Advisory doc_overlaps")
+            assert std.sys.Stdio.Capture.stdout_text()?.contains("held_bottlenecks")
             assert run_cli([root.clone(), "add", "kiln", "Shape kiln", "craft/kiln.blood", "--scope", "craft/docs/guide.md", "--scope", "craft/main.blood"])? == 0
             assert run_cli([root.clone(), "add", "loom", "Shape loom", "craft/loom.blood", "--scope", "craft/docs/guide.md"])? == 0
             assert run_cli([root.clone(), "add", "glaze", "Mix glaze", "craft/glaze.blood", "--scope", "craft/docs/guide.md", "--scope", "craft/main.blood"])? == 0
@@ -737,6 +741,7 @@ test "CLI and MCP expose Markdown overlap advice across reopen with guarded clai
         input.push(call_frame("recommend", r#"{"limit":2}"#))
         let replies = exchange(root, input)?
         assert replies[0].contains("Advisory doc_overlaps")
+        assert replies[0].contains("held_bottlenecks")
         let mcp_rec = std.json.Cursor.new(replies[1]).field("result")?.field("structuredContent")?.decode<Recommendation>()?
         let cli_rec = std.json.decode<Recommendation>(cli_json)?
         assert std.json.encode(mcp_rec) == std.json.encode(cli_rec)
@@ -747,6 +752,11 @@ test "CLI and MCP expose Markdown overlap advice across reopen with guarded clai
         provide { std.sys.Stdio.Capture } {
             assert run_cli([root.clone(), "claim", "kiln", "jay", "--if-revision", "${before.revision}"])? == 0
             let held = load_board(root)?
+            let after = exchange(root, call_frame("recommend", "{}"))?[0]
+            let report = std.json.Cursor.new(after).field("result")?.field("structuredContent")?.decode<Recommendation>()?
+            assert report.blocked[0].reason == "scope craft/docs/guide.md overlaps craft/docs/guide.md on working task kiln"
+            assert report.doc_overlaps.len() == 1 && report.doc_overlaps[0].blocking_lane == "working"
+            assert report.doc_overlaps[0].blocking_pick == "kiln" && report.held_bottlenecks[0].unblocks_compatible == ["loom"]
             assert run_cli([root.clone(), "claim", "loom", "owl", "--if-revision", "${held.revision}"])? == 1
             assert std.sys.Stdio.Capture.stderr_text()?.contains("working task kiln")
             assert load_board(root)? == held

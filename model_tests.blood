@@ -618,15 +618,53 @@ test "recommend gives Markdown handoff guidance only for eligible overlaps" {
     b = accepted(b, planned("wheel", ["craft/wheel.blood", "craft/docs/guide.md", "craft/docs/wheel.md"], []))
     b = accepted(b, add_task("press", "craft/docs/wheel.md"))
     b = accepted(b, request("claim", "press", "jay", 0, ""))
+    b = accepted(b, planned("mixed", ["craft/main.blood", "craft/docs/wheel.md"], []))
+    b = accepted(b, planned("waiting", ["craft/stand", "craft/docs/wheel.md"], ["kiln"]))
 
     let recommendation = recommend_candidates(b, 2, [])
     assert recommendation.selected == ["kiln"]
     assert recommendation.blocked[0].reason == "scope craft/docs/guide.md overlaps craft/docs/guide.md on recommended task kiln"
-    assert recommendation.doc_overlaps.len() == 1
+    assert recommendation.doc_overlaps.len() == 3
     let advice = recommendation.doc_overlaps[0]
-    assert advice.id == "loom" && advice.blocking_pick == "kiln"
+    assert advice.id == "loom" && advice.blocking_pick == "kiln" && advice.blocking_lane == "recommended"
     assert advice.shared_docs == ["craft/docs/guide.md"]
     assert advice.disjoint_scopes == ["craft/loom.blood", "craft/loom_tests.blood"]
+    let wheel = recommendation.doc_overlaps[1]
+    assert wheel.id == "wheel" && wheel.blocking_pick == "press" && wheel.blocking_lane == "working"
+    assert wheel.shared_docs == ["craft/docs/wheel.md"]
+    assert recommendation.doc_overlaps[2].id == "wheel" && recommendation.doc_overlaps[2].blocking_pick == "kiln"
+}
+
+test "held bottlenecks keep picks and count only compatible work behind one holder" {
+    let b = Board { revision: 0, tasks: [] }
+    b = accepted(b, add_task("hound", "hound"))
+    b = accepted(b, request("claim", "hound", "finch", 0, ""))
+    b = accepted(b, planned("kiln", ["craft/kiln.blood", "craft/docs/guide.md"], []))
+    b = accepted(b, request("claim", "kiln", "jay", 0, ""))
+    b = accepted(b, planned("loom", ["craft/loom.blood", "craft/docs/guide.md"], []))
+    b = accepted(b, add_task("tags", "hound/tags.blood"))
+    b = accepted(b, add_task("share", "hound/share.blood"))
+    b = accepted(b, planned("share_follow", ["hound/check.blood"], ["share"]))
+    b = accepted(b, planned("cross", ["hound/cross", "craft/kiln.blood"], []))
+    b = accepted(b, add_task("duplicate", "hound/tags.blood"))
+    let rec = recommend_candidates(b, 3, [])
+    assert rec.selected.is_empty() && rec.held_bottlenecks.len() == 2
+    let hound = rec.held_bottlenecks[0]
+    assert hound.holder == "hound" && hound.lane == "working" && hound.colliding_held_scopes == ["hound"]
+    assert hound.unblocks_compatible == ["share", "tags"] && hound.frees_count == 1
+    assert hound.next.contains("scope-check") && rec.held_bottlenecks[1].colliding_held_scopes == ["craft/docs/guide.md"]
+    assert std.json.encode(board_health(b).held_bottlenecks) == std.json.encode(rec.held_bottlenecks)
+    for id in ["share", "tags", "loom"] {
+        assert decide_live(b, request("claim", id, "swift", 0, ""), .Some(b.revision)) is .Refused(_)
+    }
+
+    b = accepted(b, add_task("paint", "ink"))
+    b = accepted(b, planned("brush", ["ink/brush", "hound/brush"], []))
+    let limited = recommend_candidates(b, 2, [])
+    assert limited.selected == ["paint"] && limited.held_bottlenecks[0].unblocks_compatible == ["share"]
+    assert board_health(b).held_bottlenecks[0].unblocks_compatible == ["share", "tags"]
+    let filtered = recommend_candidates(b, 3, ["tags", "cross"])
+    assert filtered.held_bottlenecks.len() == 1 && filtered.held_bottlenecks[0].unblocks_compatible == ["tags"]
 }
 
 test "recommend and health surface strictly wider crowd-out alternatives while keeping other picks" {

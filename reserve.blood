@@ -168,8 +168,8 @@ priv fn joint_candidates(b: Board, lead: Lead, mut blockers: Vec<Attention>) -> 
     for i in 0..b.tasks.len() {
         let task = b.tasks[i]
         if !lead.candidates.contains(task.id) { continue }
-        let reason = if task.lane != "ready" { "lane ${task.lane}" } else { wait_reason(b, task) }
-        if reason.is_empty() { reason = held_conflict(b, task) }
+        let holders: Vec<ScopeConflict> = []
+        let reason = if task.lane != "ready" { "lane ${task.lane}" } else { planning_wait(b, task, mut holders) }
         if reason.is_empty() { pool.push(i) }
         else { blockers.push(Attention { id: task.id.clone(), reason }) }
     }

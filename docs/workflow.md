@@ -109,9 +109,12 @@ grant no claim. Done and declined tasks are closed. The equivalent
   ones—and saves nothing. Claim each task before launching work.
 * `plan --limit N [--only ID]...` adds an advisory slash-overlap check against
   working, blocked, review and already-selected tasks. JSON includes `revision`,
-  `selected` IDs in creation order and `skipped` IDs with the first refusal
-  reason. A scope refusal lists all distinct overlapping label pairs with the
-  first blocking task. A literal `paint` conflicts with `paint/red`, while `paint/red`,
+  `selected` IDs in creation order and `skipped` IDs with reasons. An unfinished
+  prerequisite comes first. Otherwise `plan`, `recommend`, `health` and both
+  [reserve plans](reserve.md) list every overlapping label pair for every
+  active holder, with its lane and ID. If only the proposed batch conflicts,
+  the reason names the first conflicting pick.
+  A literal `paint` conflicts with `paint/red`, while `paint/red`,
   `paint/redder` and `paint/blue` can run together. Paths are never normalized.
   Labels starting with `contract:` match exactly, even with slashes (use one
   shared `contract:ink` label for shared interfaces). It takes no lock and saves
@@ -134,15 +137,37 @@ grant no claim. Done and declined tasks are closed. The equivalent
   `--limit`). Default `selected` ordering never changes automatically; claim
   from an alternative `selected` set one task at a time with `--if-revision`
   and rerun `recommend` before each next claim.
-  * `doc_overlaps` flags ready candidates with no held conflicts and at least
-    one non-Markdown scope. Each entry gives `id`, `blocking_pick`,
-    `shared_docs`, `disjoint_scopes` and `next`. For that pick, every overlap
-    must be an exact shared `.md` label outside the `contract:` namespace.
-    Check `blocked` and the rest of the batch before rescoping. For example,
-    if kiln and loom share only `craft/docs/guide.md`, give one writer that
-    reservation and pass the other writer's proposed prose in the handoff.
-    On an upgraded board, use `rescope` to record the agreed assignment,
-    then replan before claiming. Shared Markdown reservations still block claims.
+  * `doc_overlaps` flags ready tasks with completed prerequisites and at least
+    one non-Markdown scope. Every collision across all holders and selected
+    picks must be an exact shared `.md` label outside `contract:`. Each entry
+    gives the candidate `id`, the blocking task ID in `blocking_pick`, its
+    `blocking_lane` (`recommended`, `working`, `blocked` or `review`),
+    `shared_docs`, `disjoint_scopes` and `next`. If kiln and loom share only
+    `craft/docs/guide.md`, keep one owner for that file and pass the other
+    writer's proposed prose in the handoff. The advice remains after kiln
+    claims the guide. The reservation still blocks loom.
+
+### Check what a holder blocks
+
+`recommend` and `health` report `held_bottlenecks` even when no picks fit.
+Each row gives a `holder`, its `lane` and the `colliding_held_scopes` for
+ready tasks whose prerequisites are done and whose only active blocker is
+that holder. For example, a working task holding `hound` can block both
+`hound/share.blood` and `hound/tags.blood`.
+
+`unblocks_compatible` shows which additional tasks could fit together if
+that holder's scopes cleared. It keeps existing picks and uses the usual
+ranking within the remaining `--limit` slots. A full batch leaves this list
+empty. `--only` filters candidates, while all active holders still count.
+`health` uses the full batch. `frees_count` counts direct dependents that
+finishing those additional tasks individually could free under the same
+assumption. Each row is a separate forecast. Do not combine rows or count
+them as available work.
+
+Follow `next` before dispatch. Keep intentional holds until their reopen
+condition clears. For working or review tasks, compare actual paths with
+`scope-check` before any `rescope` on an upgraded board. Preserve every
+required reservation and replan before claiming. Reports release nothing.
 
 ## Claim, hand off and finish
 
