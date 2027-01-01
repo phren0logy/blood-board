@@ -150,12 +150,14 @@ priv fn scope_check(b: Board, id: str, paths: Vec<str>) -> Option<ScopeCheck> {
     }
     let held: Vec<str> = []
     let ready: Vec<str> = []
-    let candidate = Task { scopes: paths.clone(), ..task.clone() }
-    for other in b.tasks {
-        if other.id == id || (!holds_scope(other) && other.lane != "ready") { continue }
-        if planning_conflict(candidate, other, other.lane).is_empty() { continue }
-        if holds_scope(other) { held.push(other.id.clone()) }
-        else { ready.push(other.id.clone()) }
+    if !paths.is_empty() {
+        let candidate = Task { scopes: paths.clone(), ..task.clone() }
+        for other in b.tasks {
+            if other.id == id || (!holds_scope(other) && other.lane != "ready") { continue }
+            if planning_conflict(candidate, other, other.lane).is_empty() { continue }
+            if holds_scope(other) { held.push(other.id.clone()) }
+            else { ready.push(other.id.clone()) }
+        }
     }
     let next = if !held.is_empty() {
         "Leave occupied scopes with their owners. Coordinate or wait, then check again."
@@ -175,6 +177,447 @@ priv fn scope_check(b: Board, id: str, paths: Vec<str>) -> Option<ScopeCheck> {
         has_handoff: !task.handoff.is_empty(), within_scope: uncovered.is_empty(),
         covered, uncovered, held_conflicts: held, ready_overlaps: ready, recommended_scopes: recommended, next
     })
+}
+
+priv const SCOPE_STDIN_LIMIT: u64 = 1048576
+
+@derive(Copy)
+priv enum ScopeStreamMode {
+    None
+    Stdin
+    StdinNul
+    Patch
+}
+
+priv struct ScopeInputError {
+    pub reason: str
+    pub next: str
+}
+
+priv enum ScopeParse {
+    Ok { labels: Vec<str> }
+    Err { reason: str, next: str }
+}
+
+@derive(Copy)
+priv struct HunkCounts {
+    pub old_rem: u64
+    pub new_rem: u64
+}
+
+priv fn has_control_or_backslash(s: str) -> bool {
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b < 32 || b == 127 || b == 92 { return true }
+    }
+    false
+}
+
+priv fn has_line_control(s: str) -> bool {
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b == 0 || b == 10 || b == 13 { return true }
+    }
+    false
+}
+
+priv fn has_nul_byte(bytes: [u8]) -> bool {
+    for i in 0..bytes.len() {
+        if bytes[i] == 0 { return true }
+    }
+    false
+}
+
+priv fn invalid_path_segments(path: str) -> bool {
+    if path.is_empty() || path.starts_with("/") || path.ends_with("/") { return true }
+    for seg in path.split("/") {
+        if seg.is_empty() || seg == "." || seg == ".." { return true }
+    }
+    false
+}
+
+priv fn normalize_scope_prefix(raw: str) -> Option<str> {
+    if raw.is_empty() || raw.trim_view() != raw || has_control_or_backslash(raw) { return .None }
+    if raw.starts_with("/") || raw.starts_with("contract:") { return .None }
+    let trimmed = if raw.ends_with("/") { raw[0..raw.len() - 1].clone() } else { raw.clone() }
+    if invalid_path_segments(trimmed) { return .None }
+    .Some(trimmed)
+}
+
+priv fn validate_stdin_path(path: str) -> str {
+    if path.trim_view().is_empty() || has_line_control(path) {
+        return "Invalid blank or multiline path in stdin"
+    }
+    if path.starts_with("contract:") {
+        if path == "contract:" { return "Invalid empty contract: label in stdin" }
+        return ""
+    }
+    if invalid_path_segments(path) {
+        return "Invalid path in stdin: leading /, trailing /, empty, ., and .. segments are rejected"
+    }
+    ""
+}
+
+priv fn is_ascii_digits(s: str) -> bool {
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b < 48 || b > 57 { return false }
+    }
+    true
+}
+
+// Returns 1 for single-path git diff status, 2 for rename/copy status, 0 otherwise.
+priv fn git_status_arity(token: str) -> u64 {
+    if token.is_empty() { return 0 }
+    if token == "A" || token == "M" || token == "D" || token == "T" || token == "U" || token == "X" {
+        return 1
+    }
+    if token.starts_with("B") && token.len() <= 4 && is_ascii_digits(token[1..token.len()]) {
+        return 1
+    }
+    if (token.starts_with("R") || token.starts_with("C")) && token.len() <= 4 && is_ascii_digits(token[1..token.len()]) {
+        return 2
+    }
+    0
+}
+
+priv fn push_stdin_path(p: str, reject_cquote: bool, mut out: Vec<str>) -> Option<ScopeInputError> {
+    if reject_cquote && p.starts_with("\"") {
+        return .Some(ScopeInputError {
+            reason: "C-quoted path is not supported in this mode",
+            next: "Rerun git diff with -z and pipe to scope-check --stdin-nul."
+        })
+    }
+    let err = validate_stdin_path(p)
+    if !err.is_empty() {
+        return .Some(ScopeInputError {
+            reason: err,
+            next: "Provide repo-relative forward-slash paths without leading /, ., or .. segments."
+        })
+    }
+    out.push(p.clone())
+    .None
+}
+
+priv fn parse_tab_status_record(record: str, reject_cquote: bool, mut out: Vec<str>) -> Option<ScopeInputError> {
+    let parts = record.split("\t")
+    let arity = git_status_arity(parts[0])
+    if arity == 0 {
+        return .Some(ScopeInputError {
+            reason: "Unsupported or ambiguous tab-delimited line in scope-check input",
+            next: "Pipe git diff --name-only or --name-status (or use -z with --stdin-nul)."
+        })
+    }
+    if parts.len() != arity + 1 {
+        return .Some(ScopeInputError {
+            reason: "Malformed --name-status record (unexpected column count)",
+            next: "Pipe git diff --name-status (or git diff -z --name-status with --stdin-nul)."
+        })
+    }
+    for j in 1..parts.len() {
+        if push_stdin_path(parts[j], reject_cquote, mut out) is .Some(e) { return .Some(e) }
+    }
+    .None
+}
+
+priv fn parse_scope_stdin(bytes: [u8]) -> ScopeParse {
+    if has_nul_byte(bytes) {
+        return .Err {
+            reason: "NUL byte found in --stdin input",
+            next: "Use --stdin-nul for NUL-delimited git diff -z streams."
+        }
+    }
+    let .Ok(text) = try std.text.from_utf8_slice(bytes) else {
+        return .Err { reason: "Invalid UTF-8 in --stdin input", next: "Provide UTF-8 paths or pass labels directly." }
+    }
+    let out: Vec<str> = []
+    for raw_line in text.split("\n") {
+        let line = if raw_line.ends_with("\r") { raw_line[0..raw_line.len() - 1].clone() } else { raw_line.clone() }
+        if line.contains("\r") {
+            return .Err {
+                reason: "Unexpected carriage return in --stdin input",
+                next: "Use LF/CRLF line endings or pipe git diff -z to --stdin-nul."
+            }
+        }
+        if line.trim_view().is_empty() { continue }
+        if line.contains("\t") {
+            if parse_tab_status_record(line, true, mut out) is .Some(e) {
+                return .Err { reason: e.reason, next: e.next }
+            }
+        } else {
+            if push_stdin_path(line, true, mut out) is .Some(e) {
+                return .Err { reason: e.reason, next: e.next }
+            }
+        }
+    }
+    .Ok { labels: out }
+}
+
+priv fn parse_scope_stdin_nul(bytes: [u8]) -> ScopeParse {
+    if bytes.len() == 0 { return .Ok { labels: [] } }
+    if bytes[bytes.len() - 1] != 0 {
+        return .Err {
+            reason: "--stdin-nul input must be NUL-terminated",
+            next: "Pipe git diff -z output to --stdin-nul, or use --stdin for line-delimited output."
+        }
+    }
+    let .Ok(text) = try std.text.from_utf8_slice(bytes) else {
+        return .Err { reason: "Invalid UTF-8 in --stdin-nul input", next: "Ensure git diff -z paths are valid UTF-8." }
+    }
+    let body = text[0..text.len() - 1].clone()
+    let tokens = body.split("\0")
+    let out: Vec<str> = []
+    let i: u64 = 0
+    while i < tokens.len() {
+        let tok = tokens[i]
+        if tok.is_empty() {
+            return .Err {
+                reason: "Empty NUL record in --stdin-nul input",
+                next: "Pipe git diff -z --name-only or --name-status output."
+            }
+        }
+        if tok.contains("\t") {
+            if parse_tab_status_record(tok, false, mut out) is .Some(e) {
+                return .Err { reason: e.reason, next: e.next }
+            }
+            i += 1
+            continue
+        }
+        let arity = git_status_arity(tok)
+        if arity > 0 {
+            if i + arity >= tokens.len() {
+                return .Err {
+                    reason: "Truncated --name-status record in --stdin-nul input",
+                    next: "Pipe complete git diff -z --name-status output."
+                }
+            }
+            for k in 1..=arity {
+                if push_stdin_path(tokens[i + k], false, mut out) is .Some(e) {
+                    return .Err { reason: e.reason, next: e.next }
+                }
+            }
+            i += arity + 1
+        } else {
+            if push_stdin_path(tok, false, mut out) is .Some(e) {
+                return .Err { reason: e.reason, next: e.next }
+            }
+            i += 1
+        }
+    }
+    .Ok { labels: out }
+}
+
+priv fn parse_hunk_range(token: str, prefix: str) -> Option<u64> {
+    if !token.starts_with(prefix) || token.len() < 2 { return .None }
+    let body = token[1..token.len()].clone()
+    let .Ok(comma) = try body.find(",") else {
+        if body.starts_with("+") { return .None }
+        let n: Option<u64> = try std.num.parse_u64(body)
+        if n.is_none() { return .None }
+        return .Some(1)
+    }
+    let start_s = body[0..comma].clone()
+    let count_s = body[comma + 1..body.len()].clone()
+    if start_s.is_empty() || count_s.is_empty() || start_s.starts_with("+") || count_s.starts_with("+") {
+        return .None
+    }
+    let start_n: Option<u64> = try std.num.parse_u64(start_s)
+    if start_n.is_none() { return .None }
+    let count_n: Option<u64> = try std.num.parse_u64(count_s)
+    count_n
+}
+
+priv fn parse_hunk_header(line: str) -> Option<HunkCounts> {
+    if !line.starts_with("@@ ") { return .None }
+    let .Ok(end) = try line.find_from(" @@", 3) else { return .None }
+    let header = line[3..end].clone()
+    let parts = header.split(" ")
+    if parts.len() != 2 { return .None }
+    let .Some(old_rem) = parse_hunk_range(parts[0], "-") else { return .None }
+    let .Some(new_rem) = parse_hunk_range(parts[1], "+") else { return .None }
+    .Some(HunkCounts { old_rem, new_rem })
+}
+
+priv fn parse_diff_git_header(line: str, mut out: Vec<str>) -> Option<ScopeInputError> {
+    let rest = line[11..line.len()]
+    if rest.starts_with("\"") || rest.contains("\" \"b/") {
+        return .Some(ScopeInputError {
+            reason: "C-quoted path is not supported in --patch",
+            next: "Rerun git diff with -z and pipe to scope-check --stdin-nul."
+        })
+    }
+    if !rest.starts_with("a/") {
+        return .Some(ScopeInputError {
+            reason: "Unsupported diff --git header (expected a/ and b/ prefixes)",
+            next: "Generate the patch with default git diff a/ and b/ prefixes, or use --stdin-nul."
+        })
+    }
+    let .Ok(sep) = try rest.find_from(" b/", 2) else {
+        return .Some(ScopeInputError {
+            reason: "Malformed diff --git header (missing b/ path)",
+            next: "Generate the patch with default git diff a/ and b/ prefixes, or use --stdin-nul."
+        })
+    }
+    let .Err(_) = try rest.find_from(" b/", sep + 3) else {
+        return .Some(ScopeInputError {
+            reason: "Ambiguous diff --git header containing multiple ' b/' separators",
+            next: "Use git diff -z --name-status with --stdin-nul for ambiguous filenames."
+        })
+    }
+    if push_stdin_path(rest[2..sep].clone(), true, mut out) is .Some(e) { return .Some(e) }
+    push_stdin_path(rest[sep + 3..rest.len()].clone(), true, mut out)
+}
+
+priv fn parse_patch_path_header(path: str, expected_prefix: str, mut out: Vec<str>) -> Option<ScopeInputError> {
+    if path == "/dev/null" { return .None }
+    if path.starts_with("\"") {
+        return .Some(ScopeInputError {
+            reason: "C-quoted path is not supported in --patch",
+            next: "Rerun git diff with -z and pipe to scope-check --stdin-nul."
+        })
+    }
+    if !path.starts_with(expected_prefix) {
+        return .Some(ScopeInputError {
+            reason: "Unsupported patch header path (expected $expected_prefix or /dev/null)",
+            next: "Generate the patch with default git diff a/ and b/ prefixes, or use --stdin-nul."
+        })
+    }
+    push_stdin_path(path[expected_prefix.len()..path.len()].clone(), true, mut out)
+}
+
+priv fn parse_scope_patch(bytes: [u8]) -> ScopeParse {
+    if has_nul_byte(bytes) {
+        return .Err {
+            reason: "NUL byte found in --patch input",
+            next: "Pipe a unified UTF-8 git diff to --patch, or use --stdin-nul for -z output."
+        }
+    }
+    let .Ok(text) = try std.text.from_utf8_slice(bytes) else {
+        return .Err { reason: "Invalid UTF-8 in --patch input", next: "Pipe a unified UTF-8 git diff to --patch." }
+    }
+    let out: Vec<str> = []
+    let saw_nonblank = false
+    let saw_header = false
+    let old_rem: u64 = 0
+    let new_rem: u64 = 0
+    for raw_line in text.split("\n") {
+        let line = if raw_line.ends_with("\r") { raw_line[0..raw_line.len() - 1].clone() } else { raw_line.clone() }
+        if line.contains("\r") {
+            return .Err {
+                reason: "Unexpected carriage return in --patch input",
+                next: "Use LF/CRLF line endings or pipe git diff -z to --stdin-nul."
+            }
+        }
+        if old_rem > 0 || new_rem > 0 {
+            if line.starts_with(" ") {
+                if old_rem == 0 || new_rem == 0 {
+                    return .Err { reason: "Malformed patch hunk (unexpected context line)", next: "Pipe a complete unified git diff to --patch." }
+                }
+                old_rem -= 1
+                new_rem -= 1
+            } else if line.starts_with("-") {
+                if old_rem == 0 {
+                    return .Err { reason: "Malformed patch hunk (too many removed lines)", next: "Pipe a complete unified git diff to --patch." }
+                }
+                old_rem -= 1
+            } else if line.starts_with("+") {
+                if new_rem == 0 {
+                    return .Err { reason: "Malformed patch hunk (too many added lines)", next: "Pipe a complete unified git diff to --patch." }
+                }
+                new_rem -= 1
+            } else if !line.starts_with("\\") {
+                return .Err { reason: "Malformed or truncated patch hunk body", next: "Pipe a complete unified git diff to --patch." }
+            }
+            continue
+        }
+        if !line.trim_view().is_empty() { saw_nonblank = true }
+        if line.starts_with("diff --cc ") || line.starts_with("diff --combined ") || line.starts_with("@@@ ") {
+            return .Err {
+                reason: "Combined merge diffs are not supported in --patch",
+                next: "Use git diff -z --name-status with --stdin-nul instead."
+            }
+        } else if line.starts_with("diff --git ") {
+            saw_header = true
+            if parse_diff_git_header(line, mut out) is .Some(e) {
+                return .Err { reason: e.reason, next: e.next }
+            }
+        } else if line.starts_with("rename from ") {
+            saw_header = true
+            if push_stdin_path(line[12..line.len()].clone(), true, mut out) is .Some(e) {
+                return .Err { reason: e.reason, next: e.next }
+            }
+        } else if line.starts_with("rename to ") {
+            saw_header = true
+            if push_stdin_path(line[10..line.len()].clone(), true, mut out) is .Some(e) {
+                return .Err { reason: e.reason, next: e.next }
+            }
+        } else if line.starts_with("copy from ") {
+            saw_header = true
+            if push_stdin_path(line[10..line.len()].clone(), true, mut out) is .Some(e) {
+                return .Err { reason: e.reason, next: e.next }
+            }
+        } else if line.starts_with("copy to ") {
+            saw_header = true
+            if push_stdin_path(line[8..line.len()].clone(), true, mut out) is .Some(e) {
+                return .Err { reason: e.reason, next: e.next }
+            }
+        } else if line.starts_with("--- ") {
+            saw_header = true
+            if parse_patch_path_header(line[4..line.len()].clone(), "a/", mut out) is .Some(e) {
+                return .Err { reason: e.reason, next: e.next }
+            }
+        } else if line.starts_with("+++ ") {
+            saw_header = true
+            if parse_patch_path_header(line[4..line.len()].clone(), "b/", mut out) is .Some(e) {
+                return .Err { reason: e.reason, next: e.next }
+            }
+        } else if line.starts_with("@@ ") {
+            if !saw_header {
+                return .Err {
+                    reason: "Patch hunk appeared before any file header",
+                    next: "Pipe a complete unified git diff to --patch."
+                }
+            }
+            let .Some(counts) = parse_hunk_header(line) else {
+                return .Err {
+                    reason: "Malformed unified diff hunk header",
+                    next: "Pipe a complete unified git diff to --patch."
+                }
+            }
+            old_rem = counts.old_rem
+            new_rem = counts.new_rem
+        }
+    }
+    if old_rem > 0 || new_rem > 0 {
+        return .Err {
+            reason: "Truncated patch hunk at end of stdin",
+            next: "Pipe a complete unified git diff to --patch."
+        }
+    }
+    if saw_nonblank && !saw_header {
+        return .Err {
+            reason: "No unified git diff headers found in --patch input",
+            next: "Pipe a unified git diff to --patch, or use --stdin / --stdin-nul for path lists."
+        }
+    }
+    .Ok { labels: out }
+}
+
+priv fn merge_scope_labels(stream_paths: Vec<str>, prefix: str, positional: Vec<str>) -> Vec<str> {
+    let seen: Set<str> = Set.new()
+    let merged: Vec<str> = []
+    for raw in stream_paths {
+        let label = if prefix.is_empty() || raw.starts_with("contract:") {
+            raw.clone()
+        } else {
+            "$prefix/$raw"
+        }
+        if seen.insert(label.clone()) { merged.push(label) }
+    }
+    for label in positional {
+        if seen.insert(label.clone()) { merged.push(label.clone()) }
+    }
+    merged
 }
 
 priv fn planning_conflict(task: Task, other: Task, source: str) -> str {

@@ -30,12 +30,39 @@ overlapping paths or shared interfaces a common label, even across checkouts.
 ## Check and correct scopes
 
 Compare the actual changed paths and shared labels with the brief before
-review. Pass distinct nonblank labels to `scope-check ID LABEL [LABEL]...`.
-It reads the journal, never the submitted files. For example, suppose task
-`kite` holds `paint` and also needs `paper`.
+review. Pass distinct nonblank labels to
+`scope-check ID [--prefix PREFIX] [--stdin | --stdin-nul | --patch] [LABEL]...`.
+It reads the journal (and stdin when a stream flag is passed), never invokes
+`git` and never inspects working-tree files. For example, suppose task `kite`
+holds `paint` and also needs `paper`.
 
 ```sh
 bboard DIR scope-check kite paint/red paper
+```
+
+To compose directly from `git diff` or a unified patch without shell munging,
+choose one stream flag (`<= 1 MiB` on stdin) and optional `--prefix PREFIX`:
+
+* `--stdin` parses LF/CRLF `git diff --name-only` and `--name-status` lines
+  (capturing both sides of `R*`/`C*` renames and copies, skipping blank lines,
+  and failing closed on C-quoted paths with a hint to use `--stdin-nul`).
+* `--stdin-nul` parses NUL-delimited `git diff -z --name-only` and
+  `--name-status` streams (capturing both rename/copy paths and preserving
+  spaces in filenames).
+* `--patch` parses unified Git patches (`diff --git`, `rename from/to`,
+  `copy from/to`, and `--- a/...` / `+++ b/...` headers outside `@@` hunk
+  bodies, ignoring `/dev/null`).
+* `--prefix PREFIX` validates a relative forward-slash prefix (normalizing a
+  single trailing `/` and rejecting leading `/`, `.`, `..`, or `contract:`) and
+  prepends `PREFIX/` to repo-relative stdin paths while leaving `contract:`
+  labels and positional `[LABEL]...` operands unchanged.
+* Stream modes deduplicate stdin and positional labels in first-seen order and
+  treat an empty diff as `within_scope=true` with no conflicts. Without a
+  stream flag, duplicate or missing labels are still refused.
+
+```sh
+git diff -z --name-status origin/main...HEAD \
+  | bboard DIR scope-check kite --prefix workshop --stdin-nul contract:ink
 ```
 
 The JSON gives `revision`, `id`, `lane`, `declared_scopes`, `has_handoff` and

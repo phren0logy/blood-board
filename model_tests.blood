@@ -701,3 +701,155 @@ test "recommend and health surface strictly wider crowd-out alternatives while k
     assert h1.availability == "single_choice" && h1.independent_choices == ["both"]
     assert h1.refill is .Some(r1) && r1.shortfall == 3 && r1.next.contains("2 compatible via recommend alternatives")
 }
+
+test "scope check empty input returns within_scope with no conflicts" {
+    let b = Board { revision: 0, tasks: [] }
+    b = accepted(b, planned("kite", ["workshop/cut.blood", "workshop/cut_tests.blood"], []))
+    b = accepted(b, request("claim", "kite", "fox", 0, ""))
+    b = accepted(b, add_task("loom", "workshop/cut.blood"))
+    b = accepted(b, add_task("press", "workshop"))
+    // Legacy task with empty scopes vec also must not fall back to task.scope on empty paths.
+    let legacy = Board { revision: 1, tasks: [
+        Task { scope: "workshop/cut.blood", scopes: [], ..b.tasks[0].clone() },
+        Task { lane: "working", session: "jay", assignment: 1, ..b.tasks[1].clone() },
+        b.tasks[2].clone()
+    ] }
+    for board in [b, legacy] {
+        let .Some(r) = scope_check(board, "kite", []) else { assert false; return }
+        assert r.within_scope && r.covered.is_empty() && r.uncovered.is_empty()
+        assert r.held_conflicts.is_empty() && r.ready_overlaps.is_empty()
+        assert r.recommended_scopes == r.declared_scopes
+    }
+}
+
+test "scope check parsers handle stdin, stdin-nul, patch, prefix and fail closed" {
+    assert normalize_scope_prefix("workshop") is .Some("workshop")
+    assert normalize_scope_prefix("workshop/") is .Some("workshop")
+    assert normalize_scope_prefix("a/b/") is .Some("a/b")
+    for bad in ["", " ", " a", "/a", ".", "./a", "..", "a/../b", "a//b", "a//", "contract:ink", "a\\b"] {
+        assert normalize_scope_prefix(bad).is_none()
+    }
+
+    // --stdin: LF/CRLF name-only and name-status including renames/copies and blank lines.
+    let stdin_ok = parse_scope_stdin(std.bytes.of_str("\ncut.blood\r\nM\tcut.blood\nR100\tweave.blood\tREADME.md\r\nC090\tsrc.blood\tdst.blood\ncontract:ink\n\n").view_of())
+    assert stdin_ok is .Ok { labels } && labels == ["cut.blood", "cut.blood", "weave.blood", "README.md", "src.blood", "dst.blood", "contract:ink"]
+    assert parse_scope_stdin(std.bytes.of_str("\"a b.blood\"\n").view_of()) is .Err { next, .. } && next.contains("--stdin-nul")
+    assert parse_scope_stdin(std.bytes.of_str("M\t\"a b.blood\"\n").view_of()) is .Err { next, .. } && next.contains("--stdin-nul")
+    for bad_stdin in ["/abs.blood\n", "./rel.blood\n", "../up.blood\n", "a/../b.blood\n", "Z\tbad.blood\n", "R100\tonly_one.blood\n", "a.blood\0"] {
+        assert parse_scope_stdin(std.bytes.of_str(bad_stdin).view_of()) is .Err { .. }
+    }
+
+    // --stdin-nul: -z name-only (with spaces), -z name-status (NUL-separated and tab-separated), empty.
+    assert parse_scope_stdin_nul(std.bytes.of_str("").view_of()) is .Ok { labels } && labels.is_empty()
+    assert parse_scope_stdin_nul(std.bytes.of_str("docs/my file.md\0cut.blood\0").view_of()) is .Ok { labels } && labels == ["docs/my file.md", "cut.blood"]
+    assert parse_scope_stdin_nul(std.bytes.of_str("M\0cut.blood\0R100\0old file.blood\0new file.blood\0").view_of()) is .Ok { labels } && labels == ["cut.blood", "old file.blood", "new file.blood"]
+    assert parse_scope_stdin_nul(std.bytes.of_str("M\tcut.blood\0R100\tweave.blood\tREADME.md\0").view_of()) is .Ok { labels } && labels == ["cut.blood", "weave.blood", "README.md"]
+    for bad_nul in ["cut.blood", "\0", "R100\0only.blood\0", "M\0", "/abs.blood\0", "a/../b.blood\0"] {
+        assert parse_scope_stdin_nul(std.bytes.of_str(bad_nul).view_of()) is .Err { .. }
+    }
+
+    // --patch: unified patch with rename, add/delete /dev/null, and fake headers inside @@ hunk bodies.
+    let patch = """
+diff --git a/cut.blood b/cut.blood
+--- a/cut.blood
++++ b/cut.blood
+@@ -1,2 +1,2 @@
+--- a/fake.blood
+-old
++++ b/fake2.blood
++new
+diff --git a/weave.blood b/README.md
+similarity index 100%
+rename from weave.blood
+rename to README.md
+diff --git a/added.blood b/added.blood
+new file mode 100644
+--- /dev/null
++++ b/added.blood
+@@ -0,0 +1,1 @@
++hello
+"""
+    let patch_ok = parse_scope_patch(std.bytes.of_str(patch).view_of())
+    assert patch_ok is .Ok { labels } && labels == ["cut.blood", "cut.blood", "cut.blood", "cut.blood", "weave.blood", "README.md", "weave.blood", "README.md", "added.blood", "added.blood", "added.blood"]
+    assert parse_scope_patch(std.bytes.of_str("  \n\n").view_of()) is .Ok { labels } && labels.is_empty()
+    for bad_patch in [
+        "cut.blood\n",
+        "diff --cc cut.blood\n",
+        "diff --git \"a/my file\" \"b/my file\"\n",
+        "diff --git a/x b/y b/z\n",
+        "--- c/cut.blood\n+++ b/cut.blood\n",
+        "diff --git a/cut.blood b/cut.blood\n@@ -1,2 +1,1 @@\n-only_one\n"
+    ] {
+        assert parse_scope_patch(std.bytes.of_str(bad_patch).view_of()) is .Err { .. }
+    }
+
+    // merge_scope_labels: prefix applies to repo-relative stdin paths only, dedupes in first-seen order.
+    let merged = merge_scope_labels(
+        ["cut.blood", "contract:ink", "cut.blood", "weave.blood"],
+        "workshop",
+        ["workshop/cut.blood", "other/file.blood", "other/file.blood"]
+    )
+    assert merged == ["workshop/cut.blood", "contract:ink", "workshop/weave.blood", "other/file.blood"]
+}
+
+test "scope-check CLI streams, prefix, deduplication, empty diff and rejections" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("bboard-scope-check-")?
+        defer { let _ = try dir.close() }
+        let root = dir.path().clone()
+        provide { std.sys.Stdio.Capture } {
+            assert run_cli([root.clone(), "add", "kite", "Cut cloth", "workshop/cut.blood", "--scope", "workshop/cut_tests.blood"])? == 0
+            assert run_cli([root.clone(), "claim", "kite", "fox"])? == 0
+            assert run_cli([root.clone(), "add", "loom", "Weave cloth", "workshop/weave.blood"])? == 0
+            assert run_cli([root.clone(), "claim", "loom", "jay"])? == 0
+            assert run_cli([root.clone(), "add", "press", "Press cloth", "workshop/README.md"])? == 0
+
+            // Acceptance example via --stdin-nul with trailing-slash --prefix normalization.
+            std.sys.Stdio.Capture.clear_stdout()
+            std.sys.Stdio.Capture.feed(std.bytes.of_str("M\tcut.blood\0R100\tweave.blood\tREADME.md\0").view_of())
+            assert run_cli([root.clone(), "scope-check", "kite", "--prefix", "workshop/", "--stdin-nul"])? == 0
+            let nul_rep = std.json.decode<ScopeCheck>(std.sys.Stdio.Capture.stdout_text()?)?
+            assert !nul_rep.within_scope && nul_rep.covered == ["workshop/cut.blood"]
+            assert nul_rep.uncovered == ["workshop/weave.blood", "workshop/README.md"]
+            assert nul_rep.held_conflicts == ["loom"] && nul_rep.ready_overlaps == ["press"]
+
+            // Equivalent rename patch via --patch.
+            let rename_patch = "diff --git a/cut.blood b/cut.blood\n--- a/cut.blood\n+++ b/cut.blood\n@@ -1,1 +1,1 @@\n-old\n+new\ndiff --git a/weave.blood b/README.md\nsimilarity index 100%\nrename from weave.blood\nrename to README.md\n"
+            std.sys.Stdio.Capture.clear_stdout()
+            std.sys.Stdio.Capture.feed_text(rename_patch)
+            assert run_cli([root.clone(), "scope-check", "kite", "--prefix", "workshop", "--patch"])? == 0
+            let patch_rep = std.json.decode<ScopeCheck>(std.sys.Stdio.Capture.stdout_text()?)?
+            assert !patch_rep.within_scope && patch_rep.covered == ["workshop/cut.blood"]
+            assert patch_rep.uncovered == ["workshop/weave.blood", "workshop/README.md"]
+            assert patch_rep.held_conflicts == ["loom"] && patch_rep.ready_overlaps == ["press"]
+
+            // --stdin with duplicate paths, contract: label, and positional operand (unprefixed).
+            std.sys.Stdio.Capture.clear_stdout()
+            std.sys.Stdio.Capture.feed_text("cut.blood\nM\tcut.blood\ncontract:ink\n")
+            assert run_cli([root.clone(), "scope-check", "kite", "--prefix", "workshop", "--stdin", "extra/note.md", "workshop/cut.blood"])? == 0
+            let stdin_rep = std.json.decode<ScopeCheck>(std.sys.Stdio.Capture.stdout_text()?)?
+            assert !stdin_rep.within_scope && stdin_rep.covered == ["workshop/cut.blood"]
+            assert stdin_rep.uncovered == ["contract:ink", "extra/note.md"]
+
+            // Empty stdin diff returns within_scope=true with no conflicts.
+            std.sys.Stdio.Capture.clear_stdout()
+            std.sys.Stdio.Capture.feed_text("")
+            assert run_cli([root.clone(), "scope-check", "kite", "--prefix", "workshop", "--stdin"])? == 0
+            let empty_rep = std.json.decode<ScopeCheck>(std.sys.Stdio.Capture.stdout_text()?)?
+            assert empty_rep.within_scope && empty_rep.covered.is_empty() && empty_rep.uncovered.is_empty()
+            assert empty_rep.held_conflicts.is_empty() && empty_rep.ready_overlaps.is_empty()
+            assert empty_rep.recommended_scopes == ["workshop/cut.blood", "workshop/cut_tests.blood"]
+
+            // Rejections: duplicate without stream flag, --prefix without stream flag, multiple stream flags, oversized stdin.
+            assert run_cli([root.clone(), "scope-check", "kite", "workshop/cut.blood", "workshop/cut.blood"])? == 1
+            assert run_cli([root.clone(), "scope-check", "kite", "--prefix", "workshop", "cut.blood"])? == 1
+            assert run_cli([root.clone(), "scope-check", "kite", "--stdin", "--patch"])? == 1
+            let big = std.bytes.Bytes.with_capacity(SCOPE_STDIN_LIMIT + 1)
+            for _ in 0..(SCOPE_STDIN_LIMIT + 1) { big.push_byte(97) }
+            std.sys.Stdio.Capture.clear_stderr()
+            std.sys.Stdio.Capture.feed(big.view_of())
+            assert run_cli([root.clone(), "scope-check", "kite", "--stdin"])? == 1
+            assert std.sys.Stdio.Capture.stderr_text()?.contains("1 MiB")
+        }
+    }
+}
