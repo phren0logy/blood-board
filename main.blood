@@ -1,6 +1,7 @@
 namespace board
 
-priv const HELP: str = """
+priv fn help_text() -> str {
+    """
 Usage: bboard DIRECTORY ACTION [ARGUMENTS]
 
 Quick workflow (prefer bounded plan/recommend and changes --since N for routine reads):
@@ -13,6 +14,8 @@ Quick workflow (prefer bounded plan/recommend and changes --since N for routine 
   Lost a reply? Inspect changes --since N or show ID before retrying.
 
   mcp [--write]             Serve one existing board on stdio (read-only by default)
+                            DIRECTORY must already hold a saved CLI decision.
+                            Start with bboard DIR add ID TITLE SCOPE. See MCP.md.
   ready                     JSON tasks available to claim (excludes held slash overlaps)
   next --limit N            Up to N disjoint ready tasks with slash overlap checks, oldest first (N > 0)
   plan --limit N [--only ID]...
@@ -72,12 +75,32 @@ Quick workflow (prefer bounded plan/recommend and changes --since N for routine 
   trial-report [--since UTC] [--until UTC]
                             Launch groups and assignment windows from dispatch to first stop
                             Only closed windows count. Time assigned does not measure coding.
-                            Use unknown for missing labels. Record UTC at dispatch.
+                            Run enable-activity before dispatch to capture stop timestamps.
+                            Closing a window needs a stop timestamp even when trial-end was saved.
+                            A terminal failure can use measured elapsed_s if no earlier stop exists.
                             Both reports include since and exclude until.
-  Trials record labels only. For model and actual use exact IDs such as
-  claude-sonnet-5-6 or claude-opus-5-6. Use other for unlisted models.
-  List up to 8 confirmed attempts in order, e.g.
-  actual=claude-sonnet-5-6/medium+claude-opus-5-6/high
+  Accepted trial-start values (give each field once; optional fields default to unknown).
+    utc           YYYY-MM-DDTHH:MM:SSZ (whole UTC seconds from 1970 onward)
+    component     $COMPONENTS
+    kind          $TRIAL_KINDS
+    pred          $TRIAL_GRADES
+    size          $TRIAL_SIZES
+    arm           $TRIAL_ARMS
+    model         $TRIAL_MODELS
+                  Use other for unlisted models.
+    effort        $TRIAL_EFFORTS
+    risk          $TRIAL_RISKS
+    why           $TRIAL_REASONS
+  After claiming kite as lark with assignment 1, record the launch at dispatch.
+    bboard DIR trial-start kite lark 1 utc=2030-01-01T00:00:00Z component=board kind=test pred=1 size=S arm=light model=sol effort=low risk=ordinary why=known-pattern
+  Accepted trial-end values (give each field once; optional fields default to unknown).
+    observed      $TRIAL_GRADES
+    actual_size   $TRIAL_SIZES
+    actual        unknown or up to 8 confirmed model/effort pairs in order, joined by +
+                  Use model and effort values above, e.g. actual=sol/low+astra/high.
+    escalated, failed       $TRIAL_INDICATORS
+    fixes, elapsed_s, tokens  unknown or a whole decimal count from 0 to 1000000000000 without leading zeroes
+    cause, surprise         Same values as why above.
 
   add ID TITLE SCOPE [--scope LABEL]... [--after ID]...
                             Every --after task must be done before a claim.
@@ -102,6 +125,7 @@ Quick workflow (prefer bounded plan/recommend and changes --since N for routine 
 For assigned actions use the assignment number N from the latest claim or replacement.
 Changes print the saved task as JSON. Errors go to stderr as JSON.
 """
+}
 
 @derive(std.Json)
 priv struct CliError {
@@ -209,7 +233,7 @@ priv fn utc_seconds(value: str) -> Option<u64> {
 
 priv fn run_cli(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { std.sys.IoError, std.Malformed } {
     if args.len() == 1 && (args[0] == "--help" || args[0] == "-h" || args[0] == "help") {
-        return output(HELP)?
+        return output(help_text())?
     }
     if args.len() >= 2 && !args[0].is_empty() {
         if args[1] == "mcp" { return mcp_cli(args) }

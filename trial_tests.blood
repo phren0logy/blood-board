@@ -261,6 +261,56 @@ priv fn finish_args(root: str, session: str, n: str) -> Vec<str> {
         "actual=sol/low+astra/high", "escalated=yes", "failed=no", "tokens=240", "elapsed_s=111"]
 }
 
+test "trial field refusals identify allowed inputs without echoing caller text" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let root = dir.path()
+        let path = std.path.join(root, TRIAL_FILE)
+        provide { std.sys.Stdio.Capture } {
+            assert run_cli([root.clone(), "add", "paper", "Fold a petal", "petals"])? == 0
+            assert run_cli([root.clone(), "claim", "paper", "lark"])? == 0
+            let start = launch_args(root, "lark", "1")
+            let repeated = start.clone()
+            repeated.push("risk=ordinary")
+            repeated.push("why=known-pattern")
+            repeated.push("arm=light")
+            let unknown = start.clone()
+            unknown.push("petal-note=extra")
+            let malformed = start.clone()
+            malformed.push(root.clone())
+            let missing: Vec<str> = [root.clone(), "trial-start", "paper", "lark", "1"]
+            let cases = [
+                (missing, "Missing", "utc", "YYYY-MM-DDTHH:MM:SSZ"),
+                (repeated, "Repeated", "arm", "protected"),
+                (unknown, "Unknown or malformed", "trial field", "utc, component, kind"),
+                (malformed, "Unknown or malformed", "trial field", "risk, why"),
+            ]
+            std.sys.Stdio.Capture.clear_stdout()
+            for (args, problem, key, accepted) in cases {
+                std.sys.Stdio.Capture.clear_stderr()
+                assert run_cli(args)? == 1
+                let stderr = std.sys.Stdio.Capture.stderr_text()?
+                let err = std.json.decode<CliError>(stderr)?
+                assert err.error.contains(problem) && err.error.contains(key) && err.next.contains(accepted)
+                assert !stderr.contains("petal-note") && !stderr.contains(root)
+            }
+            assert std.sys.Stdio.Capture.stdout_text()?.is_empty() && !std.sys.Fs.exists(path)?
+            assert run_cli(start)? == 0
+            let saved = std.sys.Fs.read_text(path)?
+            let finish = finish_args(root, "lark", "1")
+            finish[7] = "actual=petal-note"
+            std.sys.Stdio.Capture.clear_stderr()
+            assert run_cli(finish)? == 1
+            let stderr = std.sys.Stdio.Capture.stderr_text()?
+            let err = std.json.decode<CliError>(stderr)?
+            assert err.error.contains("Invalid") && err.error.contains("actual") && err.next.contains("model/effort")
+            assert !stderr.contains("petal-note") && !stderr.contains(root)
+            assert std.sys.Fs.read_text(path)? == saved
+        }
+    }
+}
+
 test "trial report reopens optional dispatch evidence without changing the board" {
     provide { std.sys.Host } {
         let dir = std.r#test.TempDir.new()?

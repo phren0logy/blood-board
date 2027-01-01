@@ -3,6 +3,13 @@ namespace board
 priv const TRIAL_FILE: str = ".board-trials-v1.json"
 priv const TRIAL_BYTES: u64 = 1048576
 priv const TRIAL_ROWS: u64 = 2048
+priv const COMPONENTS: str = "board, server, client, web, desktop, worker, reader, cli, api, core, data, infra, tools, docs, evals, other, unknown"
+priv const TRIAL_KINDS: str = "feature, fix, test, docs, review, research, refactor, ops, other, unknown"
+priv const TRIAL_ARMS: str = "light, usual, sol, astra, strong, protected, unknown"
+priv const TRIAL_MODELS: str = "sol, astra, gpt-6.2-sol, gpt-6.3-sol, gpt-6.3-astra, gpt-5.5, gpt-5.4, gpt-5.4-mini, gpt-5.3-codex, gemini-4-neon, gemini-4-carbon, claude-sonnet-5-6, claude-opus-5-6, other, unknown"
+priv const TRIAL_EFFORTS: str = "none, minimal, low, medium, high, xhigh, max, unknown"
+priv const TRIAL_RISKS: str = "ordinary, high, unknown"
+priv const TRIAL_REASONS: str = "known-pattern, rule-interaction, ambiguity, new-invariant, shared-default, scope, dependency, review, defect, tooling, interruption, capacity, other, none, unknown"
 
 // Only these closed categories can become report keys. No command, task,
 // session, handoff or other board text belongs in an aggregate.
@@ -42,16 +49,14 @@ priv struct Trial {
     pub finish: Option<Outcome> = .None
 }
 
-priv fn allowed(options: Vec<str>, s: str) -> bool { options.contains(s) }
+priv fn allowed(options: str, s: str) -> bool { options.split(", ").contains(s) }
 
 priv fn model_code(s: str) -> bool {
-    allowed(["sol", "astra", "gpt-6.2-sol", "gpt-6.3-sol", "gpt-6.3-astra", "gpt-5.5", "gpt-5.4",
-        "gpt-5.4-mini", "gpt-5.3-codex", "gemini-4-neon", "gemini-4-carbon",
-        "claude-sonnet-5-6", "claude-opus-5-6", "other", "unknown"], s)
+    allowed(TRIAL_MODELS, s)
 }
 
 priv fn effort_code(s: str) -> bool {
-    allowed(["none", "minimal", "low", "medium", "high", "xhigh", "max", "unknown"], s)
+    allowed(TRIAL_EFFORTS, s)
 }
 
 priv fn actual_codes(s: str) -> bool {
@@ -67,14 +72,16 @@ priv fn actual_codes(s: str) -> bool {
     true
 }
 
-priv fn grade(s: str) -> bool { allowed(["1", "2", "3", "unknown"], s) }
-priv fn size_code(s: str) -> bool { allowed(["S", "M", "L", "unknown"], s) }
-priv fn indicator(s: str) -> bool { allowed(["yes", "no", "unknown"], s) }
+priv const TRIAL_GRADES: str = "1, 2, 3, unknown"
+priv const TRIAL_SIZES: str = "S, M, L, unknown"
+priv const TRIAL_INDICATORS: str = "yes, no, unknown"
+
+priv fn grade(s: str) -> bool { allowed(TRIAL_GRADES, s) }
+priv fn size_code(s: str) -> bool { allowed(TRIAL_SIZES, s) }
+priv fn indicator(s: str) -> bool { allowed(TRIAL_INDICATORS, s) }
 
 priv fn reason_code(s: str) -> bool {
-    allowed(["known-pattern", "rule-interaction", "ambiguity", "new-invariant", "shared-default",
-        "scope", "dependency", "review", "defect", "tooling", "interruption", "capacity",
-        "other", "none", "unknown"], s)
+    allowed(TRIAL_REASONS, s)
 }
 
 // Even a full file of maximum observations fits in each u64 total.
@@ -87,12 +94,8 @@ priv fn measurement(s: str) -> bool {
 priv fn valid_trial(t: Trial) -> bool {
     let c = t.cohort
     if !valid_token(t.id) || t.assignment == 0 || utc_seconds(t.utc).is_none() ||
-        !allowed(["board", "server", "client", "web", "desktop", "worker", "reader", "cli", "api",
-            "core", "data", "infra", "tools", "docs", "evals", "other", "unknown"], c.component) ||
-        !allowed(["feature", "fix", "test", "docs", "review", "research", "refactor", "ops",
-            "other", "unknown"], c.kind) ||
-        !allowed(["ordinary", "high", "unknown"], c.risk) ||
-        !allowed(["light", "usual", "sol", "astra", "strong", "protected", "unknown"], c.arm) ||
+        !allowed(COMPONENTS, c.component) || !allowed(TRIAL_KINDS, c.kind) ||
+        !allowed(TRIAL_RISKS, c.risk) || !allowed(TRIAL_ARMS, c.arm) ||
         !grade(c.pred) || !size_code(c.size) || !model_code(c.model) ||
         !effort_code(c.effort) || !reason_code(t.why) { return false }
     if t.finish is .Some(o) { return valid_outcome(o) }
@@ -174,15 +177,59 @@ priv fn collect_evidence(mut facts: Map<str, Evidence>, mut times: Map<str, Stop
     facts.insert(key, e)
 }
 
-priv fn trial_fields(args: Vec<str>) -> Option<Map<str, str>> {
+priv fn trial_field_format(key: str) -> str {
+    match key {
+        "component" => COMPONENTS
+        "kind" => TRIAL_KINDS
+        "arm" => TRIAL_ARMS
+        "model" => TRIAL_MODELS
+        "effort" => TRIAL_EFFORTS
+        "risk" => TRIAL_RISKS
+        "why" | "cause" | "surprise" => TRIAL_REASONS
+        "pred" | "observed" => TRIAL_GRADES
+        "size" | "actual_size" => TRIAL_SIZES
+        "escalated" | "failed" => TRIAL_INDICATORS
+        "utc" => "YYYY-MM-DDTHH:MM:SSZ (whole UTC seconds from 1970 onward)"
+        "actual" => "unknown or up to 8 model/effort pairs joined by +. See bboard --help for model and effort values"
+        "fixes" | "elapsed_s" | "tokens" => "unknown or a whole decimal count from 0 to 1000000000000 without leading zeroes"
+        _ => ""
+    }
+}
+
+priv fn trial_field_error(problem: str, key: str) -> CliError {
+    CliError {
+        error: "$problem trial field $key",
+        next: "Nothing saved. Give $key once as $key=VALUE. Accepted values are ${trial_field_format(key)}.",
+    }
+}
+
+priv fn trial_fields(args: Vec<str>, required: Vec<str>, optional: Vec<str>) -> Result<Map<str, str>, CliError> {
     let fields: Map<str, str> = Map.new()
     for i in 5..args.len() {
-        if args[i].len() > 200 { return .None }
-        let .Ok(pair) = try std.text.split_once(args[i], "=") else { return .None }
-        if fields.contains(pair.before) { return .None }
-        fields.insert(pair.before.clone(), pair.after.clone())
+        let at = args[i].find("=") ?? 0
+        let key = args[i][0..at]
+        // Only recognized keys can appear in a field diagnostic.
+        if !required.contains(key) && !optional.contains(key) {
+            return .Err(CliError {
+                error: "Unknown or malformed trial field",
+                next: "Nothing saved. Use key=value. Required keys are ${std.text.join(required, ", ")}. Optional keys are ${std.text.join(optional, ", ")}.",
+            })
+        }
+        if fields.contains(key) { return .Err(trial_field_error("Repeated", key)) }
+        let value = args[i][at + 1..args[i].len()]
+        let valid = args[i].len() <= 200 && match key {
+            "utc" => utc_seconds(value).is_some()
+            "actual" => actual_codes(value)
+            "fixes" | "elapsed_s" | "tokens" => measurement(value)
+            _ => allowed(trial_field_format(key), value)
+        }
+        if !valid { return .Err(trial_field_error("Invalid", key)) }
+        fields.insert(key.clone(), value.clone())
     }
-    .Some(fields)
+    for key in required {
+        if !fields.contains(key) { return .Err(trial_field_error("Missing", key)) }
+    }
+    .Ok(fields)
 }
 
 priv fn trial_error(error: str, next: str) -> Option<CliError> {
@@ -215,7 +262,7 @@ priv fn trial_outcome_mismatch(lane: str) -> Option<CliError> {
 // All trial decisions are local to the sidecar. They never authorize a
 // transition, modify a revision or change which model a writer must use.
 priv fn change_trial(mut rows: Vec<Trial>, args: Vec<str>, b: Board, facts: Map<str, Evidence>) -> Option<CliError> {
-    if args.len() < 6 || args.len() > 15 {
+    if args.len() < 5 || (args[1] == "trial-fixes" && (args.len() < 6 || args.len() > 15)) {
         return trial_error("Invalid trial arguments", "Nothing saved. Run bboard --help for trial command usage.")
     }
     let n = std.num.parse_u64(args[4]) ?? 0
@@ -226,8 +273,6 @@ priv fn change_trial(mut rows: Vec<Trial>, args: Vec<str>, b: Board, facts: Map<
     }
     let task = b.tasks[i]
     let e = facts.get("${task.id}:$n") ?? Evidence {}
-    let invalid = "Invalid, missing or repeated trial field"
-    let invalid_next = "Nothing saved. Give each field once with an accepted value or unknown. See bboard --help."
     if args[1] == "trial-start" {
         if task.lane != "working" || e.submissions != 0 || !e.granted {
             return trial_error("Launch no longer eligible", "Nothing saved. Run trial-start while working, before the first submit.")
@@ -237,7 +282,10 @@ priv fn change_trial(mut rows: Vec<Trial>, args: Vec<str>, b: Board, facts: Map<
                 return trial_error("Forecast already recorded", "Nothing saved. Run trial-end after done, or before replace if the assignment failed.")
             }
         }
-        let .Some(f) = trial_fields(args) else { return trial_error(invalid, invalid_next) }
+        let f = match move trial_fields(args, ["utc", "component", "kind", "pred", "size", "arm", "model", "effort"], ["risk", "why"]) {
+            .Ok(fields) => fields
+            .Err(e) => return .Some(e)
+        }
         let c = Cohort {
             component: f.remove("component") ?? "", kind: f.remove("kind") ?? "",
             pred: f.remove("pred") ?? "", size: f.remove("size") ?? "",
@@ -246,7 +294,6 @@ priv fn change_trial(mut rows: Vec<Trial>, args: Vec<str>, b: Board, facts: Map<
         }
         let t = Trial { id: task.id.clone(), assignment: n, cohort: c,
             utc: f.remove("utc") ?? "", why: f.remove("why") ?? "unknown" }
-        if f.len() != 0 || !valid_trial(t) { return trial_error(invalid, invalid_next) }
         rows.push(t)
         return .None
     }
@@ -267,7 +314,11 @@ priv fn change_trial(mut rows: Vec<Trial>, args: Vec<str>, b: Board, facts: Map<
         if t.finish.is_some() {
             return trial_error("Finish already recorded", "Nothing saved. Use trial-fixes after done to update cumulative fixes.")
         }
-        let .Some(f) = trial_fields(args) else { return trial_error(invalid, invalid_next) }
+        let f = match move trial_fields(args, ["observed", "actual_size", "actual", "escalated", "failed"],
+            ["fixes", "elapsed_s", "tokens", "cause", "surprise"]) {
+            .Ok(fields) => fields
+            .Err(e) => return .Some(e)
+        }
         let o = Outcome {
             observed: f.remove("observed") ?? "", actual_size: f.remove("actual_size") ?? "",
             actual: f.remove("actual") ?? "", escalated: f.remove("escalated") ?? "",
@@ -275,7 +326,6 @@ priv fn change_trial(mut rows: Vec<Trial>, args: Vec<str>, b: Board, facts: Map<
             elapsed_s: f.remove("elapsed_s") ?? "unknown", tokens: f.remove("tokens") ?? "unknown",
             cause: f.remove("cause") ?? "unknown", surprise: f.remove("surprise") ?? "unknown"
         }
-        if f.len() != 0 || !valid_outcome(o) { return trial_error(invalid, invalid_next) }
         if (task.lane == "done") == (o.failed == "yes") {
             return trial_outcome_mismatch(task.lane)
         }

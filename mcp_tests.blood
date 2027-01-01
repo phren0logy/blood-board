@@ -40,6 +40,10 @@ test "MCP defaults to read only and supports handshake and stateless tools" {
         let replies = exchange(root, "$LIST\n$HELLO\r\n$call\n$READY\n$LIST\n$call\n$claim")?
         assert replies.len() == 6
         assert replies[0].contains("-32602") && replies[2].contains("-32602")
+        let startup = std.json.Cursor.new(replies[0]).field("error")?.field("message")?.as_str()?
+        for step in ["initialize", "notifications/initialized", LEGACY, MODERN, "params._meta", VERSION_KEY, CAPS_KEY, "{}", "MCP.md"] {
+            assert startup.contains(step)
+        }
         let hello = std.json.Cursor.new(replies[1])
         assert hello.field("id")?.as_str()? == "first"
         assert hello.field("result")?.field("protocolVersion")?.as_str()? == LEGACY
@@ -92,7 +96,10 @@ test "MCP refuses missing empty or damaged boards and fails closed on oversized 
         provide { std.sys.Stdio.Capture } {
             assert run_cli([missing.clone(), "mcp", "--write"])? == 1
             assert !std.sys.Fs.exists(missing)?
+            std.sys.Stdio.Capture.clear_stderr()
             assert run_cli([root.clone(), "mcp"])? == 1
+            let refusal = std.json.decode<CliError>(std.sys.Stdio.Capture.stderr_text()?)?
+            assert refusal.next.contains("saved CLI decision") && refusal.next.contains("bboard DIR add") && refusal.next.contains("MCP.md")
             assert std.sys.Fs.list(root)?.is_empty()
             assert run_cli([root.clone(), "add", "ice", "Chill", "blue"])? == 0
             std.sys.Stdio.Capture.clear_stdout()

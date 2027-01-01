@@ -153,7 +153,8 @@ priv fn rpc_dispatch(server: BoardServer, mut state: StreamState, request: std.j
         state.phase = .Waiting
         return rpc_result(id, false, "\"protocolVersion\":\"$LEGACY\",\"capabilities\":{\"tools\":{}},\"serverInfo\":$INFO")
     } else if method != "ping" && (!(state.phase is .Ready) || method == "server/discover") {
-        return rpc_error(id, -32602, "Supply protocol metadata or complete initialization")
+        return rpc_error(id, -32602,
+            "For $LEGACY tools, send initialize followed by notifications/initialized. For $MODERN requests, include params._meta with $VERSION_KEY set to \"$MODERN\" and $CAPS_KEY set to {}. See MCP.md.")
     }
     if method == "tools/call" {
         let second = std.sys.Clock.now() / 1000000000
@@ -219,7 +220,10 @@ priv fn mcp_cli(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys
     let .Some(identity) = stat.file_id() else { return reject("Missing board identity", invalid) }
     let loaded: Option<Board> = try load_board(root)
     let .Some(b) = loaded else { return reject("Invalid board", invalid) }
-    if b.revision == 0 { return reject("Existing journal required", invalid) }
+    if b.revision == 0 {
+        return reject("Saved CLI decision required",
+            "DIRECTORY must already hold at least one saved CLI decision. Start a board with bboard DIR add ID TITLE SCOPE. See MCP.md.")
+    }
     mcp_serve(BoardServer { root, identity, tools: board_tools(write) }) catch {
         std.sys.IoError { .. } => reject("MCP stream failed", "Inspect the board before repeating a change.")
     }
