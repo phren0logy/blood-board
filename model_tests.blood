@@ -544,12 +544,29 @@ test "health resume distinguishes pending proposals, interrupted handoffs, block
     assert done_h.resume.options.len() == 1 && done_h.resume.options[0].kind == "add_work"
 }
 
-test "recommend surfaces concrete safe alternatives when a broad pick crowds out compatible narrower tasks" {
+test "recommend and health surface strictly wider crowd-out alternatives while keeping other picks" {
+    // Creation order: broad(lib), reader(lib/reader), index(lib/index), format(lib/format), unrelated(other).
     let b = Board { revision: 0, tasks: [] }
     b = accepted(b, add_task("broad_lib", "library"))
-    b = accepted(b, add_task("usage", "manual/usage"))
     b = accepted(b, add_task("reader", "library/reader"))
     b = accepted(b, add_task("index", "library/index"))
+    b = accepted(b, add_task("format", "library/format"))
+    b = accepted(b, add_task("usage", "manual/usage"))
+
+    // Equal-frees creation-order case: limit=2 already fills [broad_lib, usage]; never drop usage.
+    let full_two = recommend_candidates(b, 2, [])
+    assert full_two.selected == ["broad_lib", "usage"]
+    assert full_two.alternatives.is_empty()
+
+    // With limit=3, [broad_lib, usage] has room for 1 wider slot: keep usage and take 2 narrower picks (not 3).
+    let widen_three = recommend_candidates(b, 3, [])
+    assert widen_three.selected == ["broad_lib", "usage"]
+    assert widen_three.alternatives.len() == 1
+    assert widen_three.alternatives[0].replaces == "broad_lib"
+    assert widen_three.alternatives[0].narrower == ["reader", "index"]
+    assert widen_three.alternatives[0].selected == ["reader", "index", "usage"]
+
+    // Add held scope, joint dependent, and higher-frees dependents on broad_lib.
     b = accepted(b, add_task("held_press", "press"))
     b = accepted(b, request("claim", "held_press", "owl", 0, ""))
     b = accepted(b, add_task("held_plate", "press/plate"))
@@ -557,22 +574,40 @@ test "recommend surfaces concrete safe alternatives when a broad pick crowds out
     b = accepted(b, planned("lib_dep1", ["bench/one"], ["broad_lib"]))
     b = accepted(b, planned("lib_dep2", ["bench/two"], ["broad_lib"]))
     b = accepted(b, planned("reader_dep", ["docs/reader"], ["reader"]))
+    // A blocked task overlapping both broad_lib and usage must never enter alternatives or drop usage.
+    b = accepted(b, planned("cross_clash", ["library/clash", "manual"], []))
 
     let full = recommend_candidates(b, b.tasks.len(), [])
-    // Default greedy ordering is preserved: broad_lib (frees 2) and usage (frees 0).
     assert full.selected == ["broad_lib", "usage"]
     assert full.picks[0].id == "broad_lib" && full.picks[0].frees_count == 2
     assert full.alternatives.len() == 1
     let alt = full.alternatives[0].clone()
     assert alt.replaces == "broad_lib"
-    assert alt.narrower == ["reader", "index"]
-    assert alt.selected == ["reader", "usage", "index"]
+    assert alt.narrower == ["reader", "index", "format"]
+    assert alt.selected == ["reader", "index", "format", "usage"]
     assert alt.frees_count == 1
-    assert alt.reason.contains("broad_lib") && alt.reason.contains("reader, index")
+    assert alt.reason.contains("broad_lib") && alt.reason.contains("reader, index, format")
     assert alt.next.contains("--if-revision ${b.revision}")
 
-    // Every task in alt.selected is sequentially claimable live across revisions,
-    // and claiming the first narrower task naturally blocks broad_lib on replan.
+    // Full batches (limit=1, limit=2) and --only filters leaving <2 narrower tasks produce no alternatives.
+    assert recommend_candidates(b, 1, []).alternatives.is_empty()
+    assert recommend_candidates(b, 2, []).alternatives.is_empty()
+    assert recommend_candidates(b, 4, ["broad_lib", "reader", "cross_clash", "usage"]).alternatives.is_empty()
+    let scoped = recommend_candidates(b, 2, ["broad_lib", "reader", "index"])
+    assert scoped.selected == ["broad_lib"] && scoped.alternatives.len() == 1
+    assert scoped.alternatives[0].selected == ["reader", "index"]
+
+    // Health on the same board and on a single-choice subset preserves greedy counts and bounds scans.
+    let hb = board_health(b, 2)
+    assert hb.availability == "available" && hb.independent_choices == ["broad_lib", "usage"]
+    assert hb.summary.contains("more compatible tasks")
+    assert hb.next.contains("recommend") && hb.next.contains("wider compatible alternatives")
+    assert hb.refill is .Some(rb) && rb.target == 4 && rb.shortfall == 2 && rb.next.contains("fit 4 compatible tasks")
+    let scan = open_observations_at("$ACTIVITY_HEADER\n", 1893457200, 600)
+    attach_open_observations(mut hb, b, "2030-01-01T00:20:00Z", 600, move scan)
+    assert hb.next.contains("wider compatible alternatives")
+
+    // Every task in alt.selected is sequentially claimable live across revisions.
     let sim = b.clone()
     for i in 0..alt.selected.len() {
         let id = alt.selected[i].clone()
@@ -583,83 +618,35 @@ test "recommend surfaces concrete safe alternatives when a broad pick crowds out
         sim = after
         if i == 0 {
             let after_first = recommend_candidates(sim, sim.tasks.len(), [])
-            assert after_first.selected == ["usage", "index"]
+            assert after_first.selected == ["index", "format", "usage"]
             assert after_first.alternatives.is_empty()
         }
     }
     assert decide_live(sim, request("claim", "broad_lib", "jay", 0, ""), .Some(sim.revision)) is .Refused(_)
 
-    // Bounds: limit 1 cannot hold multiple narrower tasks; --only excluding one narrower task yields none.
-    assert recommend_candidates(b, 1, []).alternatives.is_empty()
-    assert recommend_candidates(b, 3, ["broad_lib", "reader", "usage"]).alternatives.is_empty()
-    let scoped = recommend_candidates(b, 2, ["broad_lib", "reader", "index"])
-    assert scoped.selected == ["broad_lib"]
-    assert scoped.alternatives.len() == 1
-    assert scoped.alternatives[0].selected == ["reader", "index"]
+    // Reject overlapping child chains, indirect ripples, and single-contract ties; allow multi-contract split.
+    let edge = Board { revision: 0, tasks: [] }
+    edge = accepted(edge, add_task("coat", "coat"))
+    edge = accepted(edge, add_task("primer", "coat/primer"))
+    edge = accepted(edge, add_task("seal", "coat/primer/seal"))
+    edge = accepted(edge, add_task("first", "alpha"))
+    edge = accepted(edge, planned("bridge", ["alpha", "delta"], []))
+    edge = accepted(edge, planned("hub", ["delta", "gamma"], []))
+    edge = accepted(edge, add_task("leaf1", "gamma/one"))
+    edge = accepted(edge, add_task("leaf2", "gamma/two"))
+    edge = accepted(edge, add_task("c1", "contract:wire"))
+    edge = accepted(edge, add_task("c2", "contract:wire"))
+    let erec = recommend_candidates(edge, edge.tasks.len(), [])
+    assert erec.selected == ["coat", "first", "hub", "c1"]
+    assert erec.alternatives.len() == 1 && erec.alternatives[0].replaces == "hub"
+    assert erec.alternatives[0].selected == ["coat", "first", "leaf1", "leaf2", "c1"]
 
-    // False positive 1: two blocked child tasks that overlap each other (only 1 compatible replacement).
-    let nested = Board { revision: 0, tasks: [] }
-    nested = accepted(nested, add_task("coat", "coat"))
-    nested = accepted(nested, add_task("primer", "coat/primer"))
-    nested = accepted(nested, add_task("seal", "coat/primer/seal"))
-    assert recommend_candidates(nested, nested.tasks.len(), []).alternatives.is_empty()
-
-    // False positive 2: second blocked task conflicts with another kept pick.
-    let clash = Board { revision: 0, tasks: [] }
-    clash = accepted(clash, add_task("wide", "library"))
-    clash = accepted(clash, add_task("guide", "manual/usage"))
-    clash = accepted(clash, add_task("part_a", "library/a"))
-    clash = accepted(clash, planned("part_b", ["library/b", "manual"], []))
-    assert recommend_candidates(clash, clash.tasks.len(), []).alternatives.is_empty()
-
-    // False positive 3: indirect ripple attributes crowd-out only to the actual broad pick.
-    let ripple = Board { revision: 0, tasks: [] }
-    ripple = accepted(ripple, add_task("first", "alpha"))
-    ripple = accepted(ripple, planned("bridge", ["alpha", "delta"], []))
-    ripple = accepted(ripple, planned("hub", ["delta", "gamma"], []))
-    ripple = accepted(ripple, add_task("leaf1", "gamma/one"))
-    ripple = accepted(ripple, add_task("leaf2", "gamma/two"))
-    let ripple_rec = recommend_candidates(ripple, ripple.tasks.len(), [])
-    assert ripple_rec.selected == ["first", "hub"]
-    assert ripple_rec.alternatives.len() == 1
-    assert ripple_rec.alternatives[0].replaces == "hub"
-    assert ripple_rec.alternatives[0].narrower == ["leaf1", "leaf2"]
-    assert ripple_rec.alternatives[0].selected == ["first", "leaf1", "leaf2"]
-
-    // Multi-contract broad task crowds out disjoint contracts; single contract does not.
-    let contracts = Board { revision: 0, tasks: [] }
-    contracts = accepted(contracts, planned("both", ["contract:wire", "contract:frame"], []))
-    contracts = accepted(contracts, add_task("wire", "contract:wire"))
-    contracts = accepted(contracts, add_task("frame", "contract:frame"))
-    let crec = recommend_candidates(contracts, contracts.tasks.len(), [])
-    assert crec.selected == ["both"] && crec.alternatives.len() == 1
-    assert crec.alternatives[0].selected == ["wire", "frame"]
-
-    let same_contract = Board { revision: 0, tasks: [] }
-    same_contract = accepted(same_contract, add_task("c1", "contract:wire"))
-    same_contract = accepted(same_contract, add_task("c2", "contract:wire"))
-    same_contract = accepted(same_contract, add_task("c3", "contract:wire"))
-    assert recommend_candidates(same_contract, 3, []).alternatives.is_empty()
-}
-
-test "health preserves greedy counts and points to recommend when narrower alternatives fit more writers" {
-    let b = Board { revision: 0, tasks: [] }
-    b = accepted(b, add_task("wide", "paint"))
-    b = accepted(b, add_task("red", "paint/red"))
-    b = accepted(b, add_task("blue", "paint/blue"))
-
-    let h1 = board_health(b, 1)
-    assert h1.availability == "single_choice"
-    assert h1.independent_choices == ["wide"]
-    assert h1.counts.independent_choices == 1
-    assert h1.summary.contains("up to 2 compatible")
-    assert h1.next.contains("recommend") && h1.next.contains("up to 2 tasks")
-    assert h1.refill is .Some(r1) && r1.target == 2 && r1.shortfall == 1 && r1.next.contains("recommend alternatives fit 2")
-
-    let h2 = board_health(b, 2)
-    assert h2.refill is .Some(r2) && r2.target == 4 && r2.shortfall == 3 && r2.next.contains("2 compatible via recommend alternatives") && r2.next.contains("2 more")
-
-    let scan = open_observations_at("$ACTIVITY_HEADER\n", 1893457200, 600)
-    attach_open_observations(mut h2, b, "2030-01-01T00:20:00Z", 600, move scan)
-    assert h2.next.contains("up to 2 tasks")
+    let multi_contract = Board { revision: 0, tasks: [] }
+    multi_contract = accepted(multi_contract, planned("both", ["contract:wire", "contract:frame"], []))
+    multi_contract = accepted(multi_contract, add_task("wire", "contract:wire"))
+    multi_contract = accepted(multi_contract, add_task("frame", "contract:frame"))
+    assert recommend_candidates(multi_contract, 3, []).alternatives[0].selected == ["wire", "frame"]
+    let h1 = board_health(multi_contract, 2)
+    assert h1.availability == "single_choice" && h1.independent_choices == ["both"]
+    assert h1.refill is .Some(r1) && r1.shortfall == 3 && r1.next.contains("2 compatible via recommend alternatives")
 }

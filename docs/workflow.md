@@ -55,11 +55,12 @@ overlapping paths or shared interfaces a common label, even across checkouts.
   claimable right now. Creation order breaks ties. JSON includes `revision`,
   `selected`, `picks` (with `frees_count`, `frees` and `reason`), `blocked`
   tasks and `alternatives` (`replaces`, `narrower`, `selected`, `frees_count`,
-  `reason` and `next`) whenever a selected broad pick crowds out two or more
-  mutually compatible narrower tasks that fit alongside the remaining picks.
-  Default `selected` ordering never changes automatically; claim from an
-  alternative `selected` set one task at a time with `--if-revision` and rerun
-  `recommend` before each next claim.
+  `reason` and `next`) whenever `selected` is below `--limit` and deferring one
+  broad pick unlocks two or more mutually compatible narrower tasks while
+  keeping every other selected pick (producing a strictly wider batch within
+  `--limit`). Default `selected` ordering never changes automatically; claim
+  from an alternative `selected` set one task at a time with `--if-revision`
+  and rerun `recommend` before each next claim.
 
 ## Claim, hand off and finish
 

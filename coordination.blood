@@ -275,10 +275,26 @@ priv fn pick_reason(frees: Vec<str>, still_blocked: u64) -> str {
     "$base ($suffix)"
 }
 
+priv fn rank_claimable(board: Board, indices: Vec<u64>) -> Vec<RankedCandidate> {
+    let candidates: Vec<RankedCandidate> = []
+    for i in indices {
+        let (frees, still_blocked) = freed_dependents(board, board.tasks[i].id)
+        candidates.push(RankedCandidate { index: i, frees, still_blocked })
+    }
+    candidates.sort_by { a, b =>
+        if a.frees.len() > b.frees.len() { .Less }
+        else if a.frees.len() < b.frees.len() { .Greater }
+        else if a.index < b.index { .Less }
+        else if a.index > b.index { .Greater }
+        else { .Equal }
+    }
+    candidates
+}
+
 pub fn recommend_candidates(board: Board, limit: u64, only: Vec<str>) -> Recommendation {
     let result = Recommendation { revision: board.revision }
     let blocked_reasons = Vec.filled(board.tasks.len(), "")
-    let candidates: Vec<RankedCandidate> = []
+    let claimable_indices: Vec<u64> = []
     for i in 0..board.tasks.len() {
         let task = board.tasks[i]
         if !only.is_empty() && !only.contains(task.id) { continue }
@@ -291,29 +307,31 @@ pub fn recommend_candidates(board: Board, limit: u64, only: Vec<str>) -> Recomme
         if !reason.is_empty() {
             blocked_reasons[i] = move reason
         } else {
-            let (frees, still_blocked) = freed_dependents(board, task.id)
-            candidates.push(RankedCandidate { index: i, frees, still_blocked })
+            claimable_indices.push(i)
         }
     }
-    candidates.sort_by { a, b =>
-        if a.frees.len() > b.frees.len() { .Less }
-        else if a.frees.len() < b.frees.len() { .Greater }
-        else if a.index < b.index { .Less }
-        else if a.index > b.index { .Greater }
-        else { .Equal }
-    }
+    let candidates = rank_claimable(board, claimable_indices)
     let chosen: Vec<u64> = []
-    for cand in candidates {
+    let chosen_pos: Vec<u64> = []
+    let first_slot = Vec.filled(candidates.len(), std.u64.MAX)
+    let blocked_count: u64 = 0
+    for pos in 0..candidates.len() {
+        let cand = candidates[pos]
         let task = board.tasks[cand.index]
         let conflict = ""
-        for prev in chosen {
-            conflict = planning_conflict(task, board.tasks[prev], "recommended")
-            if !conflict.is_empty() { break }
+        for slot in 0..chosen.len() {
+            conflict = planning_conflict(task, board.tasks[chosen[slot]], "recommended")
+            if !conflict.is_empty() {
+                first_slot[pos] = slot
+                break
+            }
         }
         if !conflict.is_empty() {
             blocked_reasons[cand.index] = move conflict
+            blocked_count += 1
         } else if result.picks.len() < limit {
             chosen.push(cand.index)
+            chosen_pos.push(pos)
             result.selected.push(task.id.clone())
             result.picks.push(Pick {
                 id: task.id.clone(), frees_count: cand.frees.len(),
@@ -326,7 +344,7 @@ pub fn recommend_candidates(board: Board, limit: u64, only: Vec<str>) -> Recomme
             result.blocked.push(Attention { id: board.tasks[i].id.clone(), reason: blocked_reasons[i].clone() })
         }
     }
-    result.alternatives = crowd_out_alternatives(board, candidates, chosen, limit)
+    result.alternatives = crowd_out_alternatives(board, candidates, chosen, chosen_pos, first_slot, blocked_count, limit)
     result
 }
 
@@ -341,58 +359,144 @@ priv fn has_planning_conflict(board: Board, index: u64, against: Vec<u64>) -> bo
     false
 }
 
-// Keep default greedy ordering unchanged. When one selected pick directly
-// blocks two or more mutually compatible ready tasks that also fit alongside
-// the remaining picks within limit, surface the verified alternative batch.
+// Group conflicted candidates by their unique blocker in chosen. Any candidate
+// overlapping two or more chosen picks cannot join a single-pick deferral
+// without dropping another kept pick.
+priv fn sole_blocker_buckets(
+    board: Board,
+    candidates: Vec<RankedCandidate>,
+    chosen: Vec<u64>,
+    first_slot: Vec<u64>,
+) -> (Vec<Vec<u64>>, bool) {
+    let buckets: Vec<Vec<u64>> = Vec.filled(chosen.len(), [])
+    let has_active = false
+    for pos in 0..candidates.len() {
+        let slot = first_slot[pos]
+        if slot >= chosen.len() { continue }
+        let task = board.tasks[candidates[pos].index]
+        let second = false
+        for other_slot in (slot + 1)..chosen.len() {
+            if !planning_conflict(task, board.tasks[chosen[other_slot]], "recommended").is_empty() {
+                second = true
+                break
+            }
+        }
+        if !second {
+            buckets[slot].push(pos)
+            if buckets[slot].len() == 2 { has_active = true }
+        }
+    }
+    (buckets, has_active)
+}
+
+// Keep default greedy ordering unchanged and skip full batches. When one
+// selected pick is the sole blocker of two or more mutually compatible ready
+// tasks, build a strictly wider alternative within limit that retains every
+// other chosen pick.
 priv fn crowd_out_alternatives(
     board: Board,
     candidates: Vec<RankedCandidate>,
     chosen: Vec<u64>,
+    chosen_pos: Vec<u64>,
+    first_slot: Vec<u64>,
+    blocked_count: u64,
     limit: u64,
 ) -> Vec<AlternativeSet> {
     let alternatives: Vec<AlternativeSet> = []
-    if limit < 2 || candidates.len() < chosen.len() + 2 { return alternatives }
-    for broad_index in chosen {
-        let broad_task = board.tasks[broad_index]
-        let kept = [idx for idx in chosen if idx != broad_index]
-        let alt_chosen: Vec<u64> = []
+    if limit < 2 || chosen.is_empty() || chosen.len() >= limit || blocked_count < 2 {
+        return alternatives
+    }
+    let (buckets, has_active) = sole_blocker_buckets(board, candidates, chosen, first_slot)
+    if !has_active { return alternatives }
+    let max_new = limit - (chosen.len() - 1)
+    for slot in 0..chosen.len() {
+        if buckets[slot].len() < 2 { continue }
+        let added_pos: Vec<u64> = []
+        let added_tasks: Vec<u64> = []
+        for pos in buckets[slot] {
+            if added_tasks.len() == max_new { break }
+            let task_idx = candidates[pos].index
+            if has_planning_conflict(board, task_idx, added_tasks) { continue }
+            added_pos.push(pos)
+            added_tasks.push(task_idx)
+        }
+        if added_pos.len() < 2 { continue }
+        let narrower = [board.tasks[candidates[pos].index].id.clone() for pos in added_pos]
         let alt_selected: Vec<str> = []
-        let narrower: Vec<str> = []
         let frees_count: u64 = 0
-        for cand in candidates {
-            if cand.index == broad_index || alt_chosen.len() == limit { continue }
-            if has_planning_conflict(board, cand.index, kept) { continue }
-            if has_planning_conflict(board, cand.index, alt_chosen) { continue }
-            let task = board.tasks[cand.index]
-            alt_chosen.push(cand.index)
-            alt_selected.push(task.id.clone())
-            frees_count += cand.frees.len()
-            if !planning_conflict(task, broad_task, "recommended").is_empty() {
-                narrower.push(task.id.clone())
+        let c_i: u64 = 0
+        let a_i: u64 = 0
+        while c_i < chosen_pos.len() || a_i < added_pos.len() {
+            if c_i == slot {
+                c_i += 1
+                continue
             }
+            let take_kept = if a_i >= added_pos.len() {
+                true
+            } else if c_i < chosen_pos.len() {
+                chosen_pos[c_i] < added_pos[a_i]
+            } else {
+                false
+            }
+            let pos = if take_kept {
+                let p = chosen_pos[c_i]
+                c_i += 1
+                p
+            } else {
+                let p = added_pos[a_i]
+                a_i += 1
+                p
+            }
+            alt_selected.push(board.tasks[candidates[pos].index].id.clone())
+            frees_count += candidates[pos].frees.len()
         }
-        if narrower.len() >= 2 {
-            let reason = "broad pick ${broad_task.id} crowds out ${narrower.len()} mutually compatible narrower tasks: ${std.text.join(narrower, ", ")}"
-            let next = "Claim from selected with --if-revision ${board.revision}, rerunning recommend before each next claim."
-            alternatives.push(AlternativeSet {
-                replaces: broad_task.id.clone(),
-                narrower,
-                selected: alt_selected,
-                frees_count,
-                reason,
-                next,
-            })
-        }
+        let broad_id = board.tasks[chosen[slot]].id.clone()
+        let reason = "broad pick $broad_id crowds out ${narrower.len()} mutually compatible narrower tasks: ${std.text.join(narrower, ", ")}"
+        let next = "Claim from selected with --if-revision ${board.revision}, rerunning recommend before each next claim."
+        alternatives.push(AlternativeSet {
+            replaces: broad_id,
+            narrower,
+            selected: alt_selected,
+            frees_count,
+            reason,
+            next,
+        })
     }
     alternatives
 }
 
-priv fn max_alternative_count(rec: Recommendation) -> u64 {
-    let best: u64 = 0
-    for alt in rec.alternatives {
-        if alt.selected.len() > best { best = alt.selected.len() }
+// Probe only as far as health needs: existence (2 narrower tasks) when writers
+// is omitted or two batches already fit, or up to the two-batch target otherwise.
+priv fn health_wider_count(
+    board: Board,
+    candidates: Vec<RankedCandidate>,
+    chosen: Vec<u64>,
+    first_slot: Vec<u64>,
+    blocked_count: u64,
+    writers: u64,
+) -> u64 {
+    if chosen.is_empty() || blocked_count < 2 { return 0 }
+    let (buckets, has_active) = sole_blocker_buckets(board, candidates, chosen, first_slot)
+    if !has_active { return 0 }
+    let max_new = if writers == 0 || writers > std.u64.MAX / 2 || chosen.len() >= 2 * writers {
+        2
+    } else {
+        std.num.min(candidates.len(), 2 * writers - (chosen.len() - 1))
     }
-    best
+    let best_new: u64 = 0
+    for slot in 0..chosen.len() {
+        if buckets[slot].len() < 2 { continue }
+        let added_tasks: Vec<u64> = []
+        for pos in buckets[slot] {
+            if added_tasks.len() == max_new { break }
+            let task_idx = candidates[pos].index
+            if has_planning_conflict(board, task_idx, added_tasks) { continue }
+            added_tasks.push(task_idx)
+        }
+        if added_tasks.len() > best_new { best_new = added_tasks.len() }
+        if best_new >= max_new { break }
+    }
+    if best_new < 2 { 0 } else { chosen.len() - 1 + best_new }
 }
 
 @derive(std.Json)
@@ -465,7 +569,7 @@ priv fn two_batches(writers: u64, compatible: u64, wider: u64 = 0) -> Option<Ref
     let next = if shortfall == 0 {
         "Two batches fit. Recheck before each claim."
     } else if wider >= target {
-        "Greedy selection picks $compatible; recommend alternatives fit $wider compatible tasks without unblocking waiting work. Recheck before each claim."
+        "Greedy selection picks $compatible; recommend alternatives fit $target compatible tasks without unblocking waiting work. Recheck before each claim."
     } else if wider > compatible {
         let remaining = target - wider
         let more = if remaining == 1 { "one more independent choice" } else { "$remaining more independent choices" }
@@ -698,9 +802,9 @@ priv fn health_next(revision: u64, availability: str, has_claims_attention: bool
     if availability != "none_available" {
         if wider > 0 {
             if has_claims_attention {
-                return "Run recommend to compare wider compatible alternatives (up to $wider tasks), and inspect claims_needing_attention with show or active."
+                return "Run recommend to compare wider compatible alternatives, and inspect claims_needing_attention with show or active."
             }
-            return "Run recommend to compare wider compatible alternatives (up to $wider tasks), then claim with --if-revision $revision."
+            return "Run recommend to compare wider compatible alternatives, then claim with --if-revision $revision."
         }
         if has_claims_attention {
             return "Run recommend to claim available work, and inspect claims_needing_attention with show or active."
@@ -757,6 +861,7 @@ priv fn attach_open_observations(mut h: Health, board: Board, as_of: str, stale_
 
 pub fn board_health(board: Board, writers: u64 = 0) -> Health {
     let unclaimed: Vec<str> = []
+    let unclaimed_indices: Vec<u64> = []
     let integration_candidates: Vec<IntegrationCandidate> = []
     let blocked_prereqs: Vec<Attention> = []
     let blocked_scopes: Vec<Attention> = []
@@ -781,13 +886,15 @@ pub fn board_health(board: Board, writers: u64 = 0) -> Health {
     session_counts.for_each { _, count =>
         if count >= 2 { multi_card_sessions += 1 }
     }
-    for task in board.tasks {
+    for i in 0..board.tasks.len() {
+        let task = board.tasks[i]
         match task.lane {
             "ready" => {
                 let reason = wait_reason(board, task)
                 if reason.is_empty() { reason = held_conflict(board, task) }
                 if reason.is_empty() {
                     unclaimed.push(task.id.clone())
+                    unclaimed_indices.push(i)
                 } else if reason.starts_with("waiting for prerequisite ") {
                     let awaiting_review = pending_reviews(board, task)
                     if !awaiting_review.is_empty() {
@@ -849,16 +956,41 @@ pub fn board_health(board: Board, writers: u64 = 0) -> Health {
         returned_without_resubmission,
     }
     rebuild_handoff_items(mut handoff_check, board)
-    let rec = recommend_candidates(board, board.tasks.len(), [])
-    let alt_best = max_alternative_count(rec)
+    let independent: Vec<str> = []
     let conflicting: Vec<Attention> = []
-    for item in rec.blocked {
-        if unclaimed.contains(item.id) {
-            conflicting.push(Attention { id: item.id.clone(), reason: item.reason.clone() })
+    let wider: u64 = 0
+    if !unclaimed_indices.is_empty() {
+        let candidates = rank_claimable(board, unclaimed_indices)
+        let chosen: Vec<u64> = []
+        let first_slot = Vec.filled(candidates.len(), std.u64.MAX)
+        let blocked_reasons = Vec.filled(board.tasks.len(), "")
+        let blocked_count: u64 = 0
+        for pos in 0..candidates.len() {
+            let cand = candidates[pos]
+            let task = board.tasks[cand.index]
+            let conflict = ""
+            for slot in 0..chosen.len() {
+                conflict = planning_conflict(task, board.tasks[chosen[slot]], "recommended")
+                if !conflict.is_empty() {
+                    first_slot[pos] = slot
+                    break
+                }
+            }
+            if !conflict.is_empty() {
+                blocked_reasons[cand.index] = move conflict
+                blocked_count += 1
+            } else {
+                chosen.push(cand.index)
+                independent.push(task.id.clone())
+            }
         }
+        for i in unclaimed_indices {
+            if !blocked_reasons[i].is_empty() {
+                conflicting.push(Attention { id: board.tasks[i].id.clone(), reason: blocked_reasons[i].clone() })
+            }
+        }
+        wider = health_wider_count(board, candidates, chosen, first_slot, blocked_count, writers)
     }
-    let independent = rec.selected
-    let wider = if alt_best > independent.len() { alt_best } else { 0 }
     let availability = if board.tasks.is_empty() {
         "empty"
     } else if !independent.is_empty() {
@@ -885,7 +1017,7 @@ pub fn board_health(board: Board, writers: u64 = 0) -> Health {
     } else {
         let base = "${independent.len()} independent claimable of ${unclaimed.len()} unclaimed choices (${conflicting.len()} conflicting, ${blocked_prereqs.len()} waiting on prerequisites, ${blocked_scopes.len()} blocked by held scopes, ${outstanding_review.len()} awaiting review)."
         if wider > 0 {
-            "$base Deferring a broad choice in recommend allows up to $wider compatible tasks."
+            "$base Deferring a broad choice in recommend allows more compatible tasks."
         } else {
             base
         }
