@@ -68,7 +68,7 @@ priv fn cli_commands() -> Vec<CliCommand> {
         CliCommand { action: "observe", section: "Views, activity & trials", usage: "observe ALIAS ID PHASE", summary: "Append an activity observation without changing the board." },
         CliCommand { action: "activity", section: "Views, activity & trials", usage: "activity [--since UTC] [--until UTC]", summary: "Handoffs and open counts by observed agent and job phase (UTC seconds)." },
         CliCommand { action: "trial-start", section: "Views, activity & trials", usage: "trial-start ID SESSION N utc=UTC component=C kind=K pred=P size=S arm=A model=M effort=E [risk=R] [why=W]", summary: "Record launch once while working, before first submit (sidecar only; see bboard guide trials).\n    Example: bboard DIR trial-start kite lark 1 utc=2030-01-01T00:00:00Z component=board kind=test pred=1 size=S arm=light model=sol effort=low" },
-        CliCommand { action: "trial-end", section: "Views, activity & trials", usage: "trial-end ID SESSION N observed=D actual_size=S actual=M/E[+...] escalated=yes|no|unknown failed=yes|no|unknown [...]", summary: "Record outcome (after done: failed=no|unknown; before replace: failed=yes)." },
+        CliCommand { action: "trial-end", section: "Views, activity & trials", usage: "trial-end ID SESSION N observed=D actual_size=S actual=M/E[+...] escalated=yes|no|unknown failed=yes|no|unknown [...]", summary: "Record outcome (after done: failed=no|unknown; before replace: failed=yes; see bboard guide trials).\n    model: $TRIAL_MODELS\n    effort: $TRIAL_EFFORTS" },
         CliCommand { action: "trial-fixes", section: "Views, activity & trials", usage: "trial-fixes ID SESSION N COUNT", summary: "Update cumulative fixes after done and trial-end." },
         CliCommand { action: "trial-report", section: "Views, activity & trials", usage: "trial-report [--since UTC] [--until UTC]", summary: "Closed assignment windows from dispatch to first stop (see bboard guide trials)." },
     ]
@@ -303,7 +303,7 @@ priv fn guide_cli(args: Vec<str>) -> u8 needs { std.sys.Stdio } fails { std.sys.
         if guide_topic_text(args[1]) is .Some(text) {
             return output(text)?
         }
-        return reject("Unknown guide topic: ${args[1]}", guide_unknown_next())
+        return reject("Unknown guide topic", guide_unknown_next())
     }
     reject("Unexpected guide arguments", guide_unknown_next())
 }

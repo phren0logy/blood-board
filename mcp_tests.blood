@@ -911,7 +911,7 @@ test "offline guide runs with Stdio only, fails closed on unknown or extra args,
         let bad_cases: Vec<Vec<str>> = [
             ["guide", "summary"],
             ["guide", "add", "kite", "Fold", "craft"],
-            ["--guide", "unknown"],
+            ["--guide", "private-caller-token"],
             ["guide", "workflow", "extra"],
         ]
         for bad in bad_cases {
@@ -919,7 +919,10 @@ test "offline guide runs with Stdio only, fails closed on unknown or extra args,
             std.sys.Stdio.Capture.clear_stderr()
             assert guide_cli(bad)? == 1
             assert std.sys.Stdio.Capture.stdout_text()?.is_empty()
-            let err = std.json.decode<CliError>(std.sys.Stdio.Capture.stderr_text()?)?
+            let stderr = std.sys.Stdio.Capture.stderr_text()?
+            assert !stderr.contains("private-caller-token")
+            let err = std.json.decode<CliError>(stderr)?
+            if bad.len() == 2 { assert err.error == "Unknown guide topic" }
             assert err.next.contains("./guide")
             for topic in guide_topics() { assert err.next.contains(topic.name) }
         }
@@ -980,6 +983,7 @@ test "shared CLI, guide, and MCP metadata stay concise and free of drift" {
     assert help_lines >= 75 && help_lines <= 95
     assert !help.contains("See MCP.md") && help.contains("bboard guide mcp")
     assert help.contains("./guide") && help.contains("bboard guide list") && help.contains("bboard guide <topic>")
+    assert help.contains(TRIAL_MODELS) && help.contains(TRIAL_EFFORTS)
     for cmd in cmds {
         assert seen_actions.insert(cmd.action.clone())
         assert expected_actions.contains(cmd.action)
