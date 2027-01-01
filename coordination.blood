@@ -620,6 +620,8 @@ pub struct HandoffCheck {
     pub note: str = "Advisory handoff checks only; never auto-dispatch, auto-retry, or release claims. Informational shared_session items and named holds require coordinator judgment."
 }
 
+priv const BLOCKED_CLAIM_NEXT: str = "Inspect the blocker privately with show or active. Preserve intentional holds until their reopen condition clears."
+
 priv fn handoff_action_next(reasons: Vec<str>) -> str {
     if reasons.contains("pending_review") {
         return "Verify the review submission and record done or return."
@@ -630,11 +632,11 @@ priv fn handoff_action_next(reasons: Vec<str>) -> str {
     if reasons.contains("returned_without_resubmission") {
         return "Inspect the returned card with show or active before resuming or replacing."
     }
-    if reasons.contains("blocked_claim") {
-        return "Inspect the blocked card with show or active, then resume or replace."
-    }
     if reasons.contains("missing_handoff") {
         return "Record a handoff reference or inspect the active assignment with show."
+    }
+    if reasons.contains("blocked_claim") {
+        return BLOCKED_CLAIM_NEXT
     }
     "Informational: session holds multiple active cards; do not auto-dispatch or auto-retry. Inspect with active only if unexpected."
 }
@@ -722,34 +724,43 @@ priv fn build_resume_guidance(
         })
     }
     let interrupted_ids: Vec<str> = []
+    let blocked_claim_ids: Vec<str> = []
+    let interrupted: Set<str> = Set.new()
     let has_missing = false
     let has_returned = false
-    let has_blocked = false
     let has_overdue = false
     for item in handoff_check.items {
         let item_missing = item.reasons.contains("missing_handoff")
         let item_returned = item.reasons.contains("returned_without_resubmission")
-        let item_blocked = item.reasons.contains("blocked_claim")
         let item_overdue = item.reasons.contains("overdue_observation")
-        if item_missing || item_returned || item_blocked || item_overdue {
+        if item_missing || item_returned || item_overdue {
             interrupted_ids.push(item.id.clone())
+            let _ = interrupted.insert(item.id.clone())
             if item_missing { has_missing = true }
             if item_returned { has_returned = true }
-            if item_blocked { has_blocked = true }
             if item_overdue { has_overdue = true }
+        } else if item.reasons.contains("blocked_claim") {
+            blocked_claim_ids.push(item.id.clone())
         }
     }
     if !interrupted_ids.is_empty() {
         let evidence: Vec<str> = []
         if has_missing { evidence.push("missing_handoff") }
         if has_returned { evidence.push("returned_without_resubmission") }
-        if has_blocked { evidence.push("blocked_claim") }
         if has_overdue { evidence.push("overdue_observation") }
         options.push(ResumeOption {
             kind: "interrupted_handoffs",
             ids: interrupted_ids,
             evidence,
             next: "Inspect these assignments privately with show or active before recording handoff, resuming, or replacing; never infer idle ownership or auto-reclaim.",
+        })
+    }
+    if !blocked_claim_ids.is_empty() {
+        options.push(ResumeOption {
+            kind: "blocked_claims",
+            ids: blocked_claim_ids,
+            evidence: ["blocked_with_handoff"],
+            next: BLOCKED_CLAIM_NEXT,
         })
     }
     if !pending_proposals.is_empty() {
@@ -778,13 +789,13 @@ priv fn build_resume_guidance(
             next: "Ready tasks wait on unfinished prerequisites; finish or review prerequisite tasks, then replan before claiming.",
         })
     }
-    if options.is_empty() {
-        let working_ids = [task.id.clone() for task in board.tasks if task.lane == "working"]
+    let working_ids = [task.id.clone() for task in board.tasks if task.lane == "working" && !interrupted.contains(task.id)]
+    if !working_ids.is_empty() {
         options.push(ResumeOption {
             kind: "active_work_in_progress",
             ids: working_ids,
             evidence: ["working_with_handoff"],
-            next: "Active claims have recorded handoffs and no recorded blockers; wait for submissions or add independent tasks without inferring idle ownership.",
+            next: "These working cards have recorded handoffs and no flagged interruptions. Wait for submissions or add independent tasks.",
         })
     }
     ResumeGuidance { status: "no_ready_work", options }

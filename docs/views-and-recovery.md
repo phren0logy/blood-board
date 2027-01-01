@@ -15,10 +15,12 @@ untouched.
   individually but overlap a selected card. Cards that overlap held scopes
   appear in Waiting. Run `./bboard "$root" plan --limit 1` before claiming.
 * When `0 compatible` work is available, the view shows the same read-only
-  **Resume guidance** as `health` (distinguishing outstanding reviews,
-  interrupted handoffs, pending proposals, blocked scopes, blocked
-  prerequisites, active work, or empty/complete boards) without inferring idle
-  ownership or auto-reclaiming held scopes.
+  **Resume guidance** as `health` with its default options. Blocked claims
+  with recorded handoffs have their own entry. Inspect blockers privately and
+  preserve intentional holds until their reopen condition clears. Working
+  cards with recorded handoffs and no flagged interruptions can appear
+  alongside holds, reviews, proposals and waiting tasks. Use
+  `health --as-of UTC --stale-after SECONDS` to check for overdue open observations.
 * When work is waiting on an unfinished prerequisite, the overview links
   the first such pair. Follow any card’s Prerequisites or Origin links to
   inspect related work. An origin records where an idea came from and does

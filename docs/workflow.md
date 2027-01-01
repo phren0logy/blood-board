@@ -114,12 +114,16 @@ overlapping paths or shared interfaces a common label, even across checkouts.
   and named `held` leads in `reserve` never authorize automatic dispatch, retry,
   or claim release. `resume` (`status`: `ready_work_available`, `no_ready_work`,
   `empty`, or `complete`, plus ordered `options` with `kind`, `ids`, `evidence`,
-  and `next`) explains how to resume when no ready work is claimable,
-  distinguishing `outstanding_review`, `interrupted_handoffs` (missing handoff,
-  returned without resubmission, blocked claim, or overdue open observation—never
-  informational `shared_session` alone), `pending_proposals`, `blocked_scopes`,
-  `blocked_prerequisites`, and `active_work_in_progress` without inferring idle
-  ownership or auto-reclaiming held scopes. `observability` marks
+  and `next`) explains how to resume when no ready work is claimable.
+  `interrupted_handoffs` lists active cards with a missing handoff, a return
+  without resubmission, or an overdue open observation. `blocked_claims` lists
+  blocked cards with a recorded handoff and no overdue observation, with
+  `blocked_with_handoff` evidence. Inspect the blocker privately and preserve
+  intentional holds until their reopen condition clears.
+  `active_work_in_progress` lists working cards with recorded handoffs and no
+  flagged interruptions, even alongside `outstanding_review`,
+  `pending_proposals`, `blocked_scopes`, or `blocked_prerequisites`.
+  The guidance is read-only. `observability` marks
   `worker_capacity` and `agent_liveness` as `unknown` without inventing live
   telemetry.
   * `health --writers 3` asks whether two batches of three fit. The

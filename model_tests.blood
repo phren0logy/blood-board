@@ -448,7 +448,7 @@ test "health counts distinct sessions and flags multi-card, missing-handoff, ret
     assert h.handoff_check.items[2].id == "gamma" && h.handoff_check.items[2].severity == "check_needed" && h.handoff_check.items[2].reasons == ["returned_without_resubmission", "overdue_observation"]
 }
 
-test "health resume distinguishes pending proposals, interrupted handoffs, blocked scopes, and clean shared sessions" {
+test "health resume distinguishes blocked claims, interrupted handoffs, and clean working cards" {
     let empty = board_health(Board { revision: 0, tasks: [] })
     assert empty.resume.status == "empty"
     assert empty.resume.options.len() == 1 && empty.resume.options[0].kind == "add_work"
@@ -485,10 +485,12 @@ test "health resume distinguishes pending proposals, interrupted handoffs, block
     assert hc.availability == "none_available"
     assert hc.handoff_check.items.len() == 2 && hc.handoff_check.items[0].severity == "info"
     assert hc.resume.status == "no_ready_work"
-    assert hc.resume.options.len() == 1
+    assert hc.resume.options.len() == 2
     assert hc.resume.options[0].kind == "blocked_scopes"
     assert hc.resume.options[0].ids == ["hull_trim"]
     assert hc.resume.options[0].evidence == ["held_scope_overlap"]
+    assert hc.resume.options[1].kind == "active_work_in_progress"
+    assert hc.resume.options[1].ids == ["hull", "deck"]
     assert hc.resume.note.contains("never infer idle ownership or auto-reclaim")
     assert hc.next.contains("Never auto-reclaim held scopes")
 
@@ -496,11 +498,13 @@ test "health resume distinguishes pending proposals, interrupted handoffs, block
     let log = "$ACTIVITY_HEADER\n2030-01-01T00:00:00Z\tagent1\thull\tcoding\n"
     let scan = open_observations_at(log, 1893457200, 600)
     attach_open_observations(mut hc, clean, "2030-01-01T00:20:00Z", 600, move scan)
-    assert hc.resume.options.len() == 2
+    assert hc.resume.options.len() == 3
     assert hc.resume.options[0].kind == "interrupted_handoffs"
     assert hc.resume.options[0].ids == ["hull"]
     assert hc.resume.options[0].evidence == ["overdue_observation"]
     assert hc.resume.options[1].kind == "blocked_scopes"
+    assert hc.resume.options[2].kind == "active_work_in_progress"
+    assert hc.resume.options[2].ids == ["deck"]
     assert hc.next.contains("interrupted_handoffs") && hc.next.contains("blocked_scopes")
 
     // Mixed board with interrupted handoffs, pending proposals, blocked scopes and prerequisites.
@@ -516,6 +520,9 @@ test "health resume distinguishes pending proposals, interrupted handoffs, block
     mixed = accepted(mixed, request("claim", "keel", "jay", 0, ""))
     mixed = accepted(mixed, request("handoff", "keel", "jay", 1, "brief-keel"))
     mixed = accepted(mixed, request("block", "keel", "jay", 1, "waiting fixture"))
+    mixed = accepted(mixed, add_task("rudder", "rudder"))
+    mixed = accepted(mixed, request("claim", "rudder", "tern", 0, ""))
+    mixed = accepted(mixed, request("block", "rudder", "tern", 1, "waiting template"))
     mixed = accepted(mixed, Command { action: "propose", ..add_task("lantern", "lamp") })
     mixed = accepted(mixed, add_task("mast_top", "mast/top"))
     mixed = accepted(mixed, planned("rig", ["rig"], ["mast"]))
@@ -523,13 +530,18 @@ test "health resume distinguishes pending proposals, interrupted handoffs, block
     let hm = board_health(mixed)
     assert hm.availability == "none_available"
     assert hm.resume.status == "no_ready_work"
-    assert hm.resume.options.len() == 4
+    assert hm.resume.options.len() == 5
     assert hm.resume.options[0].kind == "interrupted_handoffs"
-    assert hm.resume.options[0].ids == ["mast", "spar", "keel"]
-    assert hm.resume.options[0].evidence == ["missing_handoff", "returned_without_resubmission", "blocked_claim"]
-    assert hm.resume.options[1].kind == "pending_proposals" && hm.resume.options[1].ids == ["lantern"]
-    assert hm.resume.options[2].kind == "blocked_scopes" && hm.resume.options[2].ids == ["mast_top"]
-    assert hm.resume.options[3].kind == "blocked_prerequisites" && hm.resume.options[3].ids == ["rig"]
+    assert hm.resume.options[0].ids == ["mast", "spar", "rudder"]
+    assert hm.resume.options[0].evidence == ["missing_handoff", "returned_without_resubmission"]
+    assert hm.resume.options[1].kind == "blocked_claims" && hm.resume.options[1].ids == ["keel"]
+    assert hm.resume.options[1].evidence == ["blocked_with_handoff"]
+    assert hm.resume.options[1].next.contains("reopen")
+    assert hm.handoff_check.items[2].next == hm.resume.options[1].next
+    assert hm.handoff_check.items[3].next.contains("Record a handoff")
+    assert hm.resume.options[2].kind == "pending_proposals" && hm.resume.options[2].ids == ["lantern"]
+    assert hm.resume.options[3].kind == "blocked_scopes" && hm.resume.options[3].ids == ["mast_top"]
+    assert hm.resume.options[4].kind == "blocked_prerequisites" && hm.resume.options[4].ids == ["rig"]
 
     // Once ready work appears, resume switches to ready_work_available.
     mixed = accepted(mixed, add_task("oar", "oar"))

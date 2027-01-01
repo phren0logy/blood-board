@@ -179,6 +179,7 @@ priv fn resume_kind_label(kind: str) -> str {
         "add_work" => "Add work"
         "outstanding_review" => "Outstanding review"
         "interrupted_handoffs" => "Interrupted handoffs"
+        "blocked_claims" => "Blocked claims"
         "pending_proposals" => "Pending proposals"
         "blocked_scopes" => "Blocked scopes"
         "blocked_prerequisites" => "Blocked prerequisites"

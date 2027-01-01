@@ -611,33 +611,38 @@ test "MCP and CLI health expose no-ready-work resume guidance without leaking pr
             assert run_cli([root.clone(), "add", "hull_trim", "Trim hull", "hull/trim"])? == 0
             assert run_cli([root.clone(), "add", "mast", "Shape mast", "mast"])? == 0
             assert run_cli([root.clone(), "claim", "mast", "owl"])? == 0
+            assert run_cli([root.clone(), "add", "keel", "Seal keel", "keel"])? == 0
+            assert run_cli([root.clone(), "claim", "keel", "tern"])? == 0
+            assert run_cli([root.clone(), "handoff", "keel", "tern", "1", "hidden-brief-keel"])? == 0
+            assert run_cli([root.clone(), "block", "keel", "tern", "1", "hidden-keel-note"])? == 0
             assert run_cli([root.clone(), "propose", "idea", "Add lantern", "lamp"])? == 0
         }
         std.sys.write_text(std.path.join(root, ACTIVITY_FILE),
-            "$ACTIVITY_HEADER\n2030-01-01T00:00:00Z\thidden_alias\thull\tcoding\n")?
+            "$ACTIVITY_HEADER\n2030-01-01T00:00:00Z\thidden_alias\thull\tcoding\n2030-01-01T00:00:00Z\thidden_other\tkeel\tcoding\n")?
 
+        let before = load_board(root)?
         let input = call_frame("health", "{}")
         input.push(call_frame("health", r#"{"as_of":"2030-01-01T00:20:00Z","stale_after_seconds":600}"#))
         let replies = exchange(root, input)?
         assert replies.len() == 2
 
-        let plain = std.json.Cursor.new(replies[0]).field("result")?.field("structuredContent")?.field("resume")?
-        assert plain.field("status")?.as_str()? == "no_ready_work"
-        assert plain.field("options")?.index(0)?.field("kind")?.as_str()? == "interrupted_handoffs"
-        assert plain.field("options")?.index(0)?.field("ids")?.decode<Vec<str>>()? == ["mast"]
-        assert plain.field("options")?.index(0)?.field("evidence")?.decode<Vec<str>>()? == ["missing_handoff"]
-        assert plain.field("options")?.index(1)?.field("kind")?.as_str()? == "pending_proposals"
-        assert plain.field("options")?.index(1)?.field("ids")?.decode<Vec<str>>()? == ["idea"]
-        assert plain.field("options")?.index(2)?.field("kind")?.as_str()? == "blocked_scopes"
-        assert plain.field("options")?.index(2)?.field("ids")?.decode<Vec<str>>()? == ["hull_trim"]
+        let plain = std.json.Cursor.new(replies[0]).field("result")?.field("structuredContent")?.field("resume")?.decode<ResumeGuidance>()?
+        assert plain.status == "no_ready_work" && plain.options.len() == 5
+        assert plain.options[0].kind == "interrupted_handoffs" && plain.options[0].ids == ["mast"]
+        assert plain.options[0].evidence == ["missing_handoff"]
+        assert plain.options[1].kind == "blocked_claims" && plain.options[1].ids == ["keel"]
+        assert plain.options[1].evidence == ["blocked_with_handoff"]
+        assert plain.options[2].kind == "pending_proposals" && plain.options[2].ids == ["idea"]
+        assert plain.options[3].kind == "blocked_scopes" && plain.options[3].ids == ["hull_trim"]
+        assert plain.options[4].kind == "active_work_in_progress" && plain.options[4].ids == ["hull"]
 
-        let dated = std.json.Cursor.new(replies[1]).field("result")?.field("structuredContent")?.field("resume")?
-        assert dated.field("status")?.as_str()? == "no_ready_work"
-        assert dated.field("options")?.index(0)?.field("kind")?.as_str()? == "interrupted_handoffs"
-        assert dated.field("options")?.index(0)?.field("ids")?.decode<Vec<str>>()? == ["hull", "mast"]
-        assert dated.field("options")?.index(0)?.field("evidence")?.decode<Vec<str>>()? == ["missing_handoff", "overdue_observation"]
+        let dated = std.json.Cursor.new(replies[1]).field("result")?.field("structuredContent")?.field("resume")?.decode<ResumeGuidance>()?
+        assert dated.status == "no_ready_work" && dated.options.len() == 3
+        assert dated.options[0].kind == "interrupted_handoffs" && dated.options[0].ids == ["hull", "mast", "keel"]
+        assert dated.options[0].evidence == ["missing_handoff", "overdue_observation"]
+        assert dated.options[1].kind == "pending_proposals" && dated.options[2].kind == "blocked_scopes"
 
-        for secret in ["fox", "owl", "hidden-", "hidden_alias", root.clone()] {
+        for secret in ["fox", "owl", "tern", "hidden-", "hidden_alias", "hidden_other", root.clone()] {
             assert !replies[0].contains(secret) && !replies[1].contains(secret)
         }
 
@@ -645,18 +650,14 @@ test "MCP and CLI health expose no-ready-work resume guidance without leaking pr
             std.sys.Stdio.Capture.clear_stdout()
             assert run_cli([root.clone(), "health"])? == 0
             let cli_plain = std.json.decode<Health>(std.sys.Stdio.Capture.stdout_text()?)?
-            assert cli_plain.resume.status == "no_ready_work"
-            assert cli_plain.resume.options.len() == 3
-            assert cli_plain.resume.options[0].kind == "interrupted_handoffs" && cli_plain.resume.options[0].ids == ["mast"]
-            assert cli_plain.resume.options[1].kind == "pending_proposals" && cli_plain.resume.options[1].ids == ["idea"]
-            assert cli_plain.resume.options[2].kind == "blocked_scopes" && cli_plain.resume.options[2].ids == ["hull_trim"]
+            assert cli_plain.resume == plain
 
             std.sys.Stdio.Capture.clear_stdout()
             assert run_cli([root.clone(), "health", "--as-of", "2030-01-01T00:20:00Z", "--stale-after", "600"])? == 0
             let cli_dated = std.json.decode<Health>(std.sys.Stdio.Capture.stdout_text()?)?
-            assert cli_dated.resume.options[0].ids == ["hull", "mast"]
-            assert cli_dated.resume.options[0].evidence == ["missing_handoff", "overdue_observation"]
+            assert cli_dated.resume == dated
         }
+        assert load_board(root)? == before
     }
 }
 
