@@ -170,6 +170,15 @@ priv fn creation_intake(action: str) -> str {
 }
 
 pub fn record_change(before: Board, command: Command, after: Board, intake: str = "") -> Change {
+    if question_action(command.action) {
+        let i = question_index(before, command.id)
+        return Change {
+            revision: after.revision, id: command.id.clone(), action: command.action.clone(),
+            from_lane: if i < before.questions.len() { before.questions[i].status.clone() } else { "" },
+            lane: after.questions[question_index(after, command.id)].status.clone(),
+            intake: "question", session: "", assignment: 0,
+        }
+    }
     let old = task_index(before, command.id)
     let from_lane = if old < before.tasks.len() { before.tasks[old].lane.clone() } else { "" }
     let task = after.tasks[task_index(after, command.id)]
@@ -375,7 +384,10 @@ priv fn load_changes(root: str, since: u64, query: AssignmentQuery = AssignmentQ
     let checks: Vec<AssignmentCheck> = []
     for id in query.only.items_view() {
         let i = task_index(board, id)
-        if i == board.tasks.len() { fail std.NotFound {} }
+        if i == board.tasks.len() {
+            if query.assignment.is_none() && question_index(board, id) < board.questions.len() { continue }
+            fail std.NotFound {}
+        }
         if query.assignment is .Some(n) {
             checks.push(assignment_check(board.tasks[i], histories.remove(id) ?? [], n, query.expect))
         }

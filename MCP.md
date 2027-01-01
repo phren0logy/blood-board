@@ -38,6 +38,7 @@ full `structuredContent`. Writes and errors always retain their text.
 | --- | --- | --- |
 | `board_capabilities` | Optional `offset` from zero and `limit` from 1 to 25 (default 10) | Capability names, lane counts and evidence counts only |
 | `board_summary` | None | CLI summary with blocked reasons blanked |
+| `board_decisions`, `board_decision_history` | Optional `tag`, `search`, positive `page` | Pending or closed [questions](docs/decisions.md), including all fields. Returns `revision`, `page`, `total` and up to 25 `decisions`. |
 | `board_scope_check` | `id`, nonempty array `paths` of distinct nonblank label strings | `revision`, `id`, `lane`, `declared_scopes`, `has_handoff`, `within_scope`, `covered`, `uncovered`, `held_conflicts`, `ready_overlaps`, `waiting_overlaps`, `recommended_scopes`, `next`, optional `possible_compound_scopes` |
 | `board_plan` | Positive integer `limit`, optional nonempty array `only` of IDs and optional `avoid_scopes` | CLI plan with selected IDs, titles, scopes and skip reasons |
 | `board_recommend` | Optional positive integer `limit`, optional nonempty arrays `only` and `inspect` of existing task IDs, and optional `avoid_scopes` | Compatible picks ranked by direct dependents freed, with `picks` reasons, `blocked` conflicts, `unblock_requirements`, advisory `doc_overlaps` and strictly wider safe `alternatives` (`replaces`, `narrower`, `selected`, `frees_count`, `reason`, `next`) keeping every other pick when a broad choice crowds out multiple compatible tasks below `limit` |
@@ -175,7 +176,7 @@ Start `board_changes` with `{"since":0}` for the full history. Pass the returned
 `revision` as the next `since`. The current revision returns an empty `changes`
 array and a future revision fails. Each transition includes `revision`, `id`,
 `action`, `from_lane`, `lane`, `assignment`, replay-derived creation `intake`
-(`add`, `propose`, or `discover`), and any `origin`, without sessions or notes.
+(`add`, `propose`, `discover` or `question`), and any `origin`, without sessions or notes.
 Restrict the rows with `only`. Invalid or unknown IDs fail the whole request.
 Only a replacement includes `replaced_assignment`. Filtering by either the
 outgoing number or the incoming `assignment` keeps that transition.
@@ -211,6 +212,11 @@ actions. Integers must be unsigned 64-bit decimal; extra arguments fail.
 
 | Name | Additional arguments |
 | --- | --- |
+| `board_question` | `owner`, `question`, `recommendation`, optional nonempty arrays `tasks`, `tags`, `options` |
+| `board_asked` | `presenter` |
+| `board_answer` | `owner`, `answer` from the named owner |
+| `board_withdraw` | `reason` |
+| `board_supersede` | `replacement` (newer question ID) |
 | `board_propose` | `title`, nonempty array `scopes`, optional nonempty arrays `prerequisites` and `tags` |
 | `board_discover` | Same as `board_propose` plus `origin`, an existing task ID |
 | `board_promote`, `board_decline` | `reason` |
@@ -255,7 +261,13 @@ ownership, lane and evidence. Closed tasks cannot change. Use the
 [CLI](docs/workflow.md#check-and-correct-scopes) to replace a private handoff
 in the same decision. MCP keeps the existing reference and rejects `handoff`.
 
-A successful write returns the saved `revision`, `id`, `lane`, `assignment` and
+Upgrade all readers before using [shared decisions](docs/decisions.md).
+All question fields, including answers, are visible to read-only clients.
+Question writes return `revision`, `id`, `status` and `warning`. They do not
+send messages or authorize work. Use `board_changes` with `only` and the
+question ID to recover status transitions. Omit assignment filters.
+
+A successful task write returns the saved `revision`, `id`, `lane`, `assignment` and
 any refresh `warning`. Every `board_claim` enforces held slash-overlap checks,
 prerequisites and exact scopes; replan before another claim. A decline is final.
 Verify landing separately before `board_done`.

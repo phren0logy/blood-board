@@ -72,7 +72,10 @@ For assigned work, follow the [ownership checks](workflow.md#check-and-correct-s
 
 ## Journal compatibility
 
-Existing boards need no migration. Untagged decisions retain their original
+Existing boards need no migration. Before recording a [shared question](decisions.md),
+upgrade every reader and writer. Earlier versions cannot replay question actions.
+
+Untagged decisions retain their original
 encoding. Upgrade every reader and writer before adding [tags](workflow.md#filter-by-tag).
 Older versions cannot replay a tagged plan.
 

@@ -1,0 +1,211 @@
+namespace board
+
+// One question can concern several tasks or precede them all. Task lanes,
+// reservations and prerequisites never depend on this record.
+@derive(Eq, std.Json)
+pub struct Question {
+    pub id: str
+    pub owner: str
+    pub question: str
+    pub recommendation: str
+    pub options: Vec<str> = []
+    pub tasks: Vec<str> = []
+    pub tags: Vec<str> = []
+    pub status: str = "open"
+    pub asked_by: str = ""
+    pub answer: str = ""
+    pub withdrawal: str = ""
+    pub superseded_by: str = ""
+}
+
+priv fn question_action(action: str) -> bool {
+    action == "question" || action == "asked" || action == "answer" || action == "withdraw" || action == "supersede"
+}
+
+priv fn pending_question(q: Question) -> bool {
+    q.status == "open" || q.status == "asked"
+}
+
+priv fn question_index(b: Board, id: str) -> u64 {
+    for i in 0..b.questions.len() {
+        if b.questions[i].id == id { return i }
+    }
+    b.questions.len()
+}
+
+priv fn question_command(q: Question) -> Command {
+    Command { action: "question", id: q.id.clone(), session: "", assignment: 0, value: std.json.encode(q), scope: "" }
+}
+
+priv fn decision_text(s: str) -> bool {
+    !s.trim_view().is_empty() && !s.contains("\n") && !s.contains("\r") && !s.contains("\0") && s.len() <= 2048
+}
+
+priv fn validate_question(b: Board, q: Question) -> str {
+    if !valid_token(q.owner) || !decision_text(q.question) || !decision_text(q.recommendation) {
+        return "Use an owner ID, a question and a recommendation. Text must be nonblank single lines of up to 2048 bytes."
+    }
+    let seen: Set<str> = Set.new()
+    for option in q.options {
+        if !decision_text(option) || !seen.insert(option.clone()) { return "Supply distinct nonblank single-line options of up to 2048 bytes." }
+    }
+    let tasks: Set<str> = Set.new()
+    for id in q.tasks {
+        if task_index(b, id) == b.tasks.len() || !tasks.insert(id.clone()) { return "Link each existing task ID at most once." }
+    }
+    let tags: Set<str> = Set.new()
+    for tag in q.tags {
+        if !valid_tag(tag) || !tags.insert(tag.clone()) { return TAG_HELP }
+    }
+    ""
+}
+
+priv fn decide_question(b: Board, cmd: Command) -> Decision {
+    if cmd.assignment != 0 || !cmd.scope.is_empty() || (cmd.action != "answer" && !cmd.session.is_empty()) {
+        return .Refused("Unexpected decision fields")
+    }
+    let i = question_index(b, cmd.id)
+    let next = b.clone()
+    next.revision += 1
+    if cmd.action == "question" {
+        if i != b.questions.len() || task_index(b, cmd.id) != b.tasks.len() { return .Refused("ID already in use") }
+        let q = std.json.decode<Question>(cmd.value) ?? return .Refused("Invalid question")
+        if q.id != cmd.id || question_command(q) != cmd || q.status != "open" || !q.asked_by.is_empty()
+            || !q.answer.is_empty() || !q.withdrawal.is_empty() || !q.superseded_by.is_empty() {
+            return .Refused("Start with an unanswered question")
+        }
+        let error = validate_question(b, q)
+        if !error.is_empty() { return .Refused(error) }
+        next.questions.push(q)
+        return .Applied(next)
+    }
+    if i == b.questions.len() { return .Refused("Unknown decision ID") }
+    let q = b.questions[i].clone()
+    if !pending_question(q) && !(cmd.action == "supersede" && q.status == "answered") {
+        return .Refused("Decision already closed")
+    }
+    match cmd.action {
+        "asked" => {
+            if q.status != "open" || !valid_token(cmd.value) { return .Refused("Only open questions can be marked asked by a presenter ID") }
+            q.status = "asked"
+            q.asked_by = cmd.value.clone()
+        },
+        "answer" => {
+            if cmd.session != q.owner || !decision_text(cmd.value) { return .Refused("Supply the named owner and their single-line answer of up to 2048 bytes") }
+            q.status = "answered"
+            q.answer = cmd.value.clone()
+        },
+        "withdraw" => {
+            if !decision_text(cmd.value) { return .Refused("Supply a single-line withdrawal reason of up to 2048 bytes") }
+            q.status = "withdrawn"
+            q.withdrawal = cmd.value.clone()
+        },
+        "supersede" => {
+            let j = question_index(b, cmd.value)
+            if j <= i || j == b.questions.len() || (!pending_question(b.questions[j]) && b.questions[j].status != "answered") {
+                return .Refused("Name a newer open, asked or answered decision")
+            }
+            q.status = "superseded"
+            q.superseded_by = cmd.value.clone()
+        },
+        _ => return .Refused("Unknown decision action")
+    }
+    next.questions[i] = q
+    .Applied(next)
+}
+
+@derive(std.Json)
+priv struct DecisionPage {
+    revision: u64
+    page: u64
+    total: u64
+    decisions: Vec<Question> = []
+}
+
+priv fn question_matches(q: Question, term: str) -> bool {
+    if term.is_empty() { return true }
+    for text in [q.id.clone(), q.owner.clone(), q.question.clone(), q.recommendation.clone(), q.status.clone(), q.asked_by.clone(), q.answer.clone(), q.withdrawal.clone(), q.superseded_by.clone()] {
+        if std.text.ascii_lower_str(text).contains(term) { return true }
+    }
+    for group in [q.options.clone(), q.tasks.clone(), q.tags.clone()] {
+        for text in group {
+            if std.text.ascii_lower_str(text).contains(term) { return true }
+        }
+    }
+    false
+}
+
+priv fn decision_page(b: Board, history: bool, query: HistoryQuery) -> DecisionPage {
+    let result = DecisionPage { revision: b.revision, page: query.page, total: 0 }
+    for i in 0..b.questions.len() {
+        let q = b.questions[if history { b.questions.len() - 1 - i } else { i }]
+        if pending_question(q) == history || (!query.tag.is_empty() && !q.tags.contains(query.tag)) { continue }
+        if !question_matches(q, query.search) { continue }
+        if result.total / HISTORY_SIZE + 1 == query.page { result.decisions.push(q.clone()) }
+        result.total += 1
+    }
+    result
+}
+
+priv fn parse_question(args: Vec<str>, mut expected: Option<u64>) -> Option<Command> {
+    if args.len() < 6 || args[0].is_empty() { return .None }
+    let end = args.len() - 2
+    if args[end] != "--if-revision" || args[end + 1].starts_with("+") { return .None }
+    expected = try std.num.parse_u64(args[end + 1])
+    if expected.is_none() { return .None }
+    if args[1] == "question" {
+        if end < 6 { return .None }
+        let q = Question { id: args[2].clone(), owner: args[3].clone(), question: args[4].clone(), recommendation: args[5].clone() }
+        let i: u64 = 6
+        while i < end {
+            if i + 1 == end { return .None }
+            let value = args[i + 1].clone()
+            match args[i] {
+                "--option" => q.options.push(value),
+                "--task" => q.tasks.push(value),
+                "--tag" => q.tags.push(value),
+                _ => return .None
+            }
+            i += 2
+        }
+        return .Some(question_command(q))
+    }
+    let answering = args[1] == "answer"
+    if end != (if answering { 5 } else { 4 }) { return .None }
+    .Some(Command { action: args[1].clone(), id: args[2].clone(), session: if answering { args[3].clone() } else { "" },
+        value: args[end - 1].clone(), scope: "", assignment: 0 })
+}
+
+priv fn decision_view(b: Board, links: ViewIndex, html: bool) -> str {
+    let out = ""
+    let pending = b.questions.filter { q => pending_question(q) }
+    if pending.is_empty() { return out }
+    if html {
+        out.push("<aside class='attention decisions' aria-labelledby='decisions'><h2 id='decisions'>Decisions needed (${pending.len()})</h2>")
+    } else { out.push("\n## Decisions needed (${pending.len()})\n") }
+    for q in pending {
+        let title = view_text("${q.id} · ${q.owner} · ${q.status} · ${q.question}", html)
+        if html {
+            out.push("<details><summary><bdi>$title</bdi></summary>")
+            related(mut out, "Related tasks", q.tasks, links, 0)
+        } else {
+            out.push("\n**$title**\n")
+            view_field(mut out, "Related tasks", std.text.join(q.tasks, ", "), false)
+        }
+        view_field(mut out, "Tags", std.text.join(q.tags, ", "), html)
+        view_field(mut out, "Asked by", q.asked_by, html)
+        for option in q.options { view_field(mut out, "Option", option, html) }
+        view_field(mut out, "Recommendation", q.recommendation, html)
+        if html { out.push("</details>") }
+    }
+    if html { out.push("</aside>") }
+    out
+}
+
+@derive(std.Json)
+priv struct DecisionReceipt {
+    revision: u64
+    id: str
+    status: str
+    warning: str
+}

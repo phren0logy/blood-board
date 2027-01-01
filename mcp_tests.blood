@@ -50,13 +50,13 @@ test "MCP defaults to read only and supports handshake and stateless tools" {
         let list = std.json.Cursor.new(replies[3])
         assert list.field("id")?.as_i64()? == -1
         let tools = list.field("result")?.field("tools")?
-        assert tools.decode<std.json.Value>()?.len() == 10
+        assert tools.decode<std.json.Value>()?.len() == 12
         assert tools.index(1)?.field("name")?.as_str()? == "board_plan"
         assert tools.index(6)?.field("name")?.as_str()? == "board_reserve"
         assert tools.index(7)?.field("name")?.as_str()? == "board_capabilities"
         assert tools.index(8)?.field("name")?.as_str()? == "board_wake"
         assert tools.index(9)?.field("name")?.as_str()? == "board_scope_check"
-        for i in 0..10 { assert tools.index(i)?.field("annotations")?.field("readOnlyHint")?.as_bool()? }
+        for i in 0..12 { assert tools.index(i)?.field("annotations")?.field("readOnlyHint")?.as_bool()? }
         assert !replies[3].contains("board_claim") && !replies[3].contains("board_discover")
         let summary = std.json.Cursor.new(replies[4])
         assert summary.field("id")?.as_str()? == "a\"b"
@@ -284,8 +284,8 @@ test "MCP opt in writes replay with CLI proposal and assignment decisions" {
         let replies = exchange(root, input, true)?
         assert replies.len() == 13
         let tools = std.json.Cursor.new(replies[1]).field("result")?.field("tools")?
-        assert tools.decode<std.json.Value>()?.len() == 21
-        for i in 10..21 {
+        assert tools.decode<std.json.Value>()?.len() == 28
+        for i in 12..28 {
             let tool = tools.index(i)?
             assert !tool.field("annotations")?.field("readOnlyHint")?.as_bool()?
             assert tool.field("inputSchema")?.field("required")?.decode<Vec<str>>()?.contains("revision")
@@ -1382,6 +1382,7 @@ test "shared CLI, guide, and MCP metadata stay concise and free of drift" {
     let expected_actions: Vec<str> = [
         "mcp", "ready", "scope-check", "next", "plan", "recommend", "reserve",
         "summary", "health", "changes", "wake", "watch", "wake-ack", "proposals",
+        "question", "asked", "answer", "withdraw", "supersede", "decisions", "decision-history",
         "capabilities", "context", "history", "active", "list", "show", "json",
         "add", "propose", "discover", "promote", "decline", "claim", "rescope",
         "handoff", "block", "resume", "replace", "submit", "return", "done",

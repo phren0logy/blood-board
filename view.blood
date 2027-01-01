@@ -374,6 +374,7 @@ priv fn snapshot_with_extras(board: Board, html: bool, closed: Vec<u64>, activit
     if html {
         let links = std.text.join(counts, "")
         out.push("<p class='meta'>$summary</p></div>")
+        out.push(decision_view(board, index, true))
         out.push(attention_html(board))
         out.push("<div class='signal'>")
         out.push(contours())
@@ -389,6 +390,7 @@ priv fn snapshot_with_extras(board: Board, html: bool, closed: Vec<u64>, activit
         let totals = std.text.join(counts, " · ")
         out.push("$summary\n\n**$totals**\n\n$note\n")
     }
+    if !html { out.push(decision_view(board, index, false)) }
     out.push(body)
     if html { out.push("</main></body></html>") }
     out
@@ -424,6 +426,9 @@ p{margin:.4rem 0 0}
 .attention details{display:inline-block;max-width:100%}
 .attention summary{display:list-item}
 .attention details[open]{display:block}
+.attention.decisions,.attention.decisions details{display:block;overflow-wrap:anywhere}
+.decisions details p{margin:.35rem .8rem .6rem}
+.decisions p span{color:var(--mint);font-weight:600}
 a,small{color:var(--blue);text-underline-offset:.2em}
 .signal{position:relative;isolation:isolate;justify-content:space-between;gap:2rem;padding:2.4rem 4%;border:1px solid var(--blue);background-color:var(--panel);background-image:linear-gradient(#cdd6f422 1px,transparent 1px),linear-gradient(90deg,#cdd6f422 1px,transparent 1px);background-size:32px 32px}
 .contours{position:absolute;inset:0;width:100%;height:100%;z-index:-1;fill:none;stroke:#88aafc75;stroke-width:1}

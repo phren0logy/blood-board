@@ -56,6 +56,13 @@ priv fn cli_commands() -> Vec<CliCommand> {
         CliCommand { action: "show", section: "Planning & inspection", usage: SHOW_USAGE, summary: "JSON task with stored lane, claimable, waiting_on, private assignment history and capability context. $EXPECT_HELP" },
         CliCommand { action: "json", section: "Planning & inspection", usage: "json [--tag TAG]", summary: "Board with revision, stored lanes, claimable and waiting_on. All --tag filters match one exact, case-sensitive tag." },
 
+        CliCommand { action: "decisions", section: "Decisions", usage: "decisions [--tag TAG] [--search TEXT] [--page N]", summary: "Open and asked questions. Check before asking." },
+        CliCommand { action: "decision-history", section: "Decisions", usage: "decision-history [--tag TAG] [--search TEXT] [--page N]", summary: "Answered, withdrawn and superseded questions." },
+        CliCommand { action: "question", section: "Decisions", usage: "question ID OWNER QUESTION RECOMMENDATION [--option TEXT]... [--task ID]... [--tag TAG]... --if-revision N", summary: "Record a shared question. Upgrade all readers first. No task changes." },
+        CliCommand { action: "asked", section: "Decisions", usage: "asked ID PRESENTER --if-revision N", summary: "Mark a question presented once. Sends nothing." },
+        CliCommand { action: "answer", section: "Decisions", usage: "answer ID OWNER TEXT --if-revision N", summary: "Record an explicit answer. Never grants permission or resumes work." },
+        CliCommand { action: "withdraw", section: "Decisions", usage: "withdraw ID REASON --if-revision N", summary: "Close an unanswered question." },
+        CliCommand { action: "supersede", section: "Decisions", usage: "supersede ID NEWER_ID --if-revision N", summary: "Link a replacement and retain the original answer." },
         CliCommand { action: "add", section: "Lifecycle & mutations", usage: "add ID TITLE SCOPE [--scope LABEL]... [--after ID]... [--tag TAG]...", summary: "Add an unclaimed task. Every --after task must be done before claim. $SCOPE_INTAKE_HELP\n    For add, propose and discover, upgrade readers and writers before the first --tag. $TAG_HELP" },
         CliCommand { action: "propose", section: "Lifecycle & mutations", usage: "propose ID TITLE SCOPE [--scope LABEL]... [--after ID]... [--tag TAG]...", summary: "Record an idea without assigning work or holding scopes. $SCOPE_INTAKE_HELP" },
         CliCommand { action: "discover", section: "Lifecycle & mutations", usage: "discover ID TITLE SCOPE --from EXISTING_ID [--scope LABEL]... [--after ID]... [--tag TAG]...", summary: "Propose follow-up work with durable origin distinct from --after. $SCOPE_INTAKE_HELP" },
@@ -88,8 +95,7 @@ priv fn help_text() -> str {
     let out = """
 Usage: bboard DIRECTORY ACTION [ARGUMENTS]
        bboard guide [list | TOPIC]        (alias: bboard --guide [list | TOPIC])
-Note: bare "guide" and "--guide" are reserved for offline guides and never read disk.
-      Use ./guide (or any path with a directory separator) for a board directory named guide.
+Use ./guide for a directory named guide. Bare guide and --guide never read disk.
 
 Quick workflow (prefer bounded plan/recommend and changes --since N for routine reads):
   1. bboard DIR plan --limit 2                # or recommend --limit 2
@@ -112,7 +118,7 @@ Quick workflow (prefer bounded plan/recommend and changes --since N for routine 
         out.push("  ${topic.name} — ${topic.summary}\n")
     }
     out.push("\nFor assigned actions use the assignment number N from the latest claim or replacement.\n")
-    out.push("Changes print the saved task as JSON. Errors go to stderr as JSON. See bboard guide recovery for refusal codes.\n")
+    out.push("Changes print the saved task or question as JSON. Errors go to stderr as JSON. See bboard guide recovery for refusal codes.\n")
     out
 }
 
@@ -164,6 +170,7 @@ Write tools (--write on Linux only; every write requires id and current positive
 ${std.text.join(write_tools, "\n")}
 
 Privacy and recovery:
+  - All question fields including answers are shared. Use public role IDs and safe summaries.
   - Sessions, handoffs, blocker notes, submissions, landing refs and board paths never leave MCP.
   - Lost a reply? Call board_changes with {"since":0,"only":["kite"],"assignment":1,"expect":"patch-v2"}.
     Read assignment_checks even when changes is empty. A match confirms a recorded value, never permission to write.
@@ -184,6 +191,19 @@ BloodBoard offline guide: workflow
 
 One coordinator writes to a trusted local board directory outside repositories.
 Keep secrets and private conversations out of task IDs, titles, scopes and references.
+
+Shared decisions (upgrade every reader and writer before first use):
+  Check decisions and decision-history before asking. Use only shareable text.
+  On a new disposable board, one presenter records a question and the explicit reply:
+    bboard DIR question D1 artist "Which ink?" "Blue dries faster" --option Blue --option Red --tag kit/kite --if-revision 0
+    bboard DIR decisions
+    bboard DIR asked D1 jay --if-revision 1
+    bboard DIR answer D1 artist "Mix both" --if-revision 2
+    bboard DIR decision-history --search ink
+  On an existing board use the current revision and repeat --task ID for related tasks.
+  Check both lists after a lost reply or stale revision. Never infer an answer.
+  Withdraw unanswered questions with a reason. Supersede with a newer ID to keep the old answer.
+  Owner IDs are labels, not authentication. Check authority and task readiness separately.
 
 Invented multi-step workflow:
   1. Add or propose tasks:
@@ -866,6 +886,10 @@ priv fn run_cli(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys
         }
         return output(std.json.encode(next_tasks(board, limit)))?
     }
+    if args.len() >= 2 && (args[1] == "decisions" || args[1] == "decision-history") {
+        let .Some(query) = history_query(args) else { return reject("Invalid decision filter", "Use --tag TAG, --search TEXT or --page N.") }
+        return output(std.json.encode(decision_page(load_board(args[0])?, args[1] == "decision-history", query)))?
+    }
     if args.len() >= 2 && args[1] == "history" {
         let .Some(query) = history_query(args) else {
             return reject("Invalid history arguments", "Run bboard DIRECTORY $HISTORY_USAGE with a positive page number. $TAG_HELP")
@@ -876,7 +900,9 @@ priv fn run_cli(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys
     let expected: Option<u64> = .None
     let review = args.len() >= 2 && proposal_decision(args[1])
     let tag = ""
-    let parsed = if args.len() == 4 && args[2] == "--tag" &&
+    let parsed = if args.len() >= 2 && question_action(args[1]) {
+        parse_question(args, mut expected)
+    } else if args.len() == 4 && args[2] == "--tag" &&
         (args[1] == "active" || args[1] == "list" || args[1] == "ready" || args[1] == "json" || args[1] == "proposals") {
         if !valid_tag(args[3]) { return reject("Invalid tag", TAG_HELP) }
         tag = args[3].clone()
@@ -901,6 +927,9 @@ priv fn run_cli(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys
         parse_command(args)
     }
     let .Some(cmd) = parsed else {
+        if args.len() >= 2 && question_action(args[1]) {
+            return reject("Invalid decision arguments", "Nothing saved. Read decisions for the revision, then check bboard --help for operands and end with --if-revision N.")
+        }
         if args.len() >= 2 && args[1] == "rescope" {
             return reject("Invalid rescope arguments", "Supply ID, owner SESSION and N for active tasks, then all scopes. Unclaimed tasks require --if-revision REV. See bboard --help.")
         }
@@ -935,6 +964,10 @@ priv fn run_cli(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys
         _ => {
             match decide_live(b, cmd, expected) {
                 .Refused(reason) => {
+                    if question_action(cmd.action) {
+                        return reject_error(CliError { error: reason.clone(), code: if expected != .Some(b.revision) { "stale_revision" } else { "decision_refused" },
+                            next_action: "review_decision", next: "Nothing saved. Check decisions and decision-history before retrying." })
+                    }
                     if refusal_help(reason) is .Some(help) {
                         return reject_error(help)
                     }
@@ -962,6 +995,9 @@ priv fn run_cli(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys
                             warning: "Saved revision ${after.revision}. $VIEW_FILE may be stale.",
                             next: "Do not repeat the change. Check access and run bboard DIRECTORY enable-view.",
                         }))
+                    }
+                    if question_action(cmd.action) {
+                        return output(std.json.encode(after.questions[question_index(after, cmd.id)]))?
                     }
                     show_task(root, after, cmd.id)?
                 }

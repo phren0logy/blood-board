@@ -40,6 +40,8 @@ pub struct Plan {
 pub struct Board {
     pub revision: u64,
     pub tasks: Vec<Task>,
+    @std.Json(omit_empty)
+    pub questions: Vec<Question> = [],
 }
 
 @derive(Eq, std.Json)
@@ -268,6 +270,7 @@ priv fn request_error(board: Board, id: str) -> str {
 // journals with earlier overlapping claims stay readable.
 priv fn decide_live(board: Board, command: Command, expected: Option<u64>) -> Decision {
     let review = proposal_decision(command.action)
+    if question_action(command.action) && expected.is_none() { return .Refused("Decision updates require --if-revision") }
     if review && expected.is_none() { return .Refused("proposal decisions require --if-revision") }
     if expected is .Some(revision) {
         // MCP requires a revision on every change.
@@ -299,6 +302,7 @@ priv fn decide_live(board: Board, command: Command, expected: Option<u64>) -> De
 pub fn decide(board: Board, command: Command) -> Decision {
     let error = request_error(board, command.id)
     if !error.is_empty() { return .Refused(error) }
+    if question_action(command.action) { return decide_question(board, command) }
     let index = task_index(board, command.id)
     let next = board.clone()
     let discovering = command.action == "discover"
@@ -306,6 +310,7 @@ pub fn decide(board: Board, command: Command) -> Decision {
     if proposing || command.action == "add" || command.action == "add-plan" {
         let action = if discovering { "discover" } else if proposing { "propose" } else { "add" }
         if index != board.tasks.len() { return .Refused("task ID already exists") }
+        if question_index(board, command.id) != board.questions.len() { return .Refused("ID reserved by a question") }
         if !command.session.is_empty() || command.assignment != 0 {
             return .Refused("$action cannot assign a session or number")
         }

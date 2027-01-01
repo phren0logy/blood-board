@@ -1,0 +1,75 @@
+namespace board
+
+test "one decision survives reopening across CLI and MCP without changing either task" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let root = dir.path()
+        provide { std.sys.Stdio.Capture } {
+            assert run_cli([root.clone(), "add", "leaf", "Fold", "paper"])? == 0
+            assert run_cli([root.clone(), "add", "tail", "Tie", "ribbon"])? == 0
+            assert run_cli([root.clone(), "claim", "leaf", "finch"])? == 0
+            assert run_cli([root.clone(), "block", "leaf", "finch", "1", "Wait for dye"])? == 0
+        }
+        let before = load_board(root)?
+        let start = call_frame("question", r#"{"id":"D1","owner":"artist","question":"Use <ink>?","recommendation":"Indigo","options":["Blue","Red"],"tasks":["leaf","tail"],"tags":["repo/ink","repo/fold"],"revision":4}"#)
+        assert exchange(root, start)?[0].contains("-32602")
+        assert exchange(root, start, true)?[0].contains("open")
+        let pending = load_board(root)?
+        let html = render_html(pending)
+        assert html.contains("Decisions needed") && html.contains("Use &lt;ink&gt;") && !html.contains("Use <ink>")
+        assert html.contains("href='#task-0'") && html.contains("href='#task-1'")
+        assert render_markdown(pending).contains("Indigo")
+        let asked = call_frame("asked", r#"{"id":"D1","presenter":"jay","revision":5}"#)
+        assert exchange(root, asked, true)?[0].contains("asked")
+        assert exchange(root, asked, true)?[0].contains("stale_revision")
+        let query = call_frame("decisions", r#"{"tag":"repo/fold","search":"INDIGO"}"#)
+        assert exchange(root, query)?[0].contains("jay")
+        provide { std.sys.Stdio.Capture } {
+            assert run_cli([root.clone(), "asked", "D1", "wren", "--if-revision", "6"])? != 0
+            assert run_cli([root.clone(), "answer", "D1", "other", "Blue", "--if-revision", "6"])? != 0
+            assert run_cli([root.clone(), "answer", "D1", "artist", "Blue", "--if-revision", "5"])? != 0
+            assert run_cli([root.clone(), "answer", "D1", "artist", "Mix both", "--if-revision", "6"])? == 0
+            assert run_cli([root.clone(), "answer", "D1", "artist", "Red", "--if-revision", "7"])? != 0
+        }
+        let after = load_board(root)?
+        assert after.revision == 7 && after.tasks == before.tasks
+        assert after.questions[0].answer == "Mix both"
+        assert !render_html(after).contains("Decisions needed")
+        assert !exchange(root, query)?[0].contains("jay")
+        assert exchange(root, call_frame("decision_history", "{}"))?[0].contains("Mix both")
+        let .Some(delta) = load_changes(root, 4)? else { assert false; return }
+        assert delta.changes.len() == 3 && delta.changes[2].lane == "answered"
+        assert delta.changes[0].intake == "question"
+        let changes = exchange(root, call_frame("changes", r#"{"since":5,"only":["D1"]}"#))?
+        assert changes[0].contains("answered") && !changes[0].contains("Mix both")
+    }
+}
+
+test "withdrawals and replacements retain previous answers and reject invalid links" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let root = dir.path()
+        provide { std.sys.Stdio.Capture } {
+            assert run_cli([root.clone(), "question", "A", "owl", "Color?", "Blue", "--task", "absent", "--if-revision", "0"])? != 0
+            assert run_cli([root.clone(), "question", "A", "owl", "Color?", "Blue", "--tag", "repo/one", "--if-revision", "0"])? == 0
+            assert run_cli([root.clone(), "add", "A", "Fold", "paper"])? != 0
+            assert run_cli([root.clone(), "question", "B", "owl", "Color now?", "Grey", "--if-revision", "1"])? == 0
+            assert run_cli([root.clone(), "question", "C", "owl", "Shape?", "Square", "--if-revision", "2"])? == 0
+            assert run_cli([root.clone(), "supersede", "B", "A", "--if-revision", "3"])? != 0
+        }
+        let frames = call_frame("answer", r#"{"id":"A","owner":"owl","answer":"White","revision":3}"#)
+        frames.push(call_frame("supersede", r#"{"id":"A","replacement":"B","revision":4}"#))
+        frames.push(call_frame("withdraw", r#"{"id":"C","reason":"Cancelled","revision":5}"#))
+        let replies = exchange(root, frames, true)?
+        assert replies.len() == 3 && replies[2].contains("withdrawn")
+        let b = load_board(root)?
+        assert b.revision == 6 && b.tasks.is_empty()
+        assert b.questions[0].answer == "White" && b.questions[0].superseded_by == "B"
+        assert b.questions[2].withdrawal == "Cancelled"
+        assert decide_live(b, request("answer", "C", "owl", 0, "Square"), .Some(6)) is .Refused(_)
+        let history = decision_page(b, true, HistoryQuery { page: 1, search: "white", tag: "repo/one" })
+        assert history.total == 1 && history.decisions[0].status == "superseded"
+    }
+}

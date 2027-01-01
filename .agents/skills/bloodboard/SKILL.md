@@ -1,6 +1,6 @@
 ---
 name: bloodboard
-description: Use when changing BloodBoard task ownership, journal replay, activity reports or snapshots.
+description: Use when changing BloodBoard task ownership, shared decisions, journal replay, activity reports or snapshots.
 ---
 
 # BloodBoard development
@@ -42,3 +42,14 @@ Try the existing health, history or capability view on invented cards.
 If it answers the question, cite the command and stop. For a change to
 counts, check that a standing assignment can disappear from the reported
 workload while still preventing an overlapping claim.
+
+## Track a shared decision
+
+Check `decisions` and `decision-history` before asking. Use one question
+across related tasks and one presenter in the existing conversation.
+Summarize choices, tradeoffs and a recommendation. Keep every field safe
+for all board readers. Record an explicit answer only, including any
+conditions. A named owner is a label. Check authority separately.
+After a lost reply, check both lists before repeating anything. Reassess
+linked work separately. See `bboard guide workflow` and
+[shared decisions](../../../docs/decisions.md).

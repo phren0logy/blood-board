@@ -24,6 +24,10 @@ reports its task ID, session, assignment number and patch or revision to
 the coordinator. Keep the board in a trusted local folder outside your
 repositories. Leave secrets and private conversations out of it.
 
+When several tasks need one choice, [record a shared question](docs/decisions.md).
+The board shows outstanding decisions and keeps earlier answers searchable.
+Ask in whichever interface you already use.
+
 ## Try it
 
 With Blood 0.0.30 and Clang 16+ installed, run these commands from the
@@ -81,7 +85,7 @@ repository, run `bboard guide list` or `bboard guide <topic>` (`--guide` is an
 alias). Bare `guide` and `--guide` never read disk; to open a board directory
 named `guide`, pass a path with a directory separator such as `./guide`
 (`bboard ./guide add ...`, `bboard ./guide list`, `bboard ./guide mcp`).
-Check [reader compatibility](docs/proposals.md#journal-compatibility) before using `discover` or [tags](docs/workflow.md#filter-by-tag).
+Check [reader compatibility](docs/proposals.md#journal-compatibility) before recording questions, using `discover` or adding [tags](docs/workflow.md#filter-by-tag).
 
 ## Guides and references
 
