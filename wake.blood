@@ -244,8 +244,40 @@ priv fn pending_wakes(report: WakeReport, acked: Vec<str>) -> Vec<WakeSignal> {
     pending
 }
 
+// Both key formats put the complete, colon-free task ID in field two.
+priv fn key_in_scope(key: str, scope: Vec<str>) -> bool {
+    let parts = key.split(":")
+    parts.len() >= 3 && scope.contains(parts[1])
+}
+
+priv fn bind_scope(state: WakeAckState, only: Vec<str>, rebind: bool) -> Option<WakeAckState> {
+    let scope = sorted_scope(only)
+    if state.scope == scope { return .Some(state.clone()) }
+    if !state.scope.is_empty() && !rebind { return .None }
+    let acked = state.acked.filter { key => key_in_scope(key, scope) && key_in_scope(key, state.scope) }
+    .Some(WakeAckState { scope, acked })
+}
+
+priv fn prepare_ack_state(root: str, path: str, only: Vec<str>, rebind: bool) -> Option<WakeAckState>
+    needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    let state = bind_scope(read_ack_state(path)?, only, rebind)
+    if state.is_none() {
+        let _ = reject("Scope does not match state file", "Pass the exact same --only IDs, use --rebind to change them, or choose a separate --state file.")
+        return .None
+    }
+    let board = load_board(root)?
+    for id in only {
+        if task_index(board, id) == board.tasks.len() {
+            let _ = reject("Unknown task ID in --only", "Check task IDs with summary or json.")
+            return .None
+        }
+    }
+    state
+}
+
 priv fn watch_cli(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { std.sys.IoError, std.Malformed } {
-    let usage = "Use watch --state PATH --only ID [--only ID]... [--interval-ms 50..60000] [--max-polls N | --once]."
+    let usage = "Use watch --state PATH --only ID [--only ID]... [--rebind] [--interval-ms 50..60000] [--max-polls N | --once]."
+    let rebind = false
     let state_path = ""
     let only: Vec<str> = []
     let interval_ms: u64 = 500
@@ -255,6 +287,12 @@ priv fn watch_cli(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.s
     let i: u64 = 2
     while i < args.len() {
         let flag = args[i]
+        if flag == "--rebind" {
+            if rebind { return reject("Repeated --rebind", usage) }
+            rebind = true
+            i += 1
+            continue
+        }
         if flag == "--once" && !has_max {
             max_polls = 1
             has_max = true
@@ -291,21 +329,9 @@ priv fn watch_cli(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.s
     if state_path.is_empty() || only.is_empty() {
         return reject("Watch requires explicit --state and at least one --only ID", usage)
     }
-    let scope = sorted_scope(only)
-    let ack_state = read_ack_state(state_path)?
-    if !ack_state.scope.is_empty() && ack_state.scope != scope {
-        return reject(
-            "Watch scope does not match state file",
-            "Pass the exact same --only IDs as the state file or use a separate --state file."
-        )
-    }
     let root = args[0]
-    let b = load_board(root)?
-    for id in only {
-        if task_index(b, id) == b.tasks.len() {
-            return reject("Unknown task ID in --only", "Check task IDs with summary or json.")
-        }
-    }
+    let .Some(ack_state) = prepare_ack_state(root, state_path, only, rebind)? else { return 1 }
+    if rebind { write_ack_state(state_path, ack_state)? }
     let polls: u64 = 0
     let replays: u64 = 0
     let last_decisions: u64 = std.u64.MAX
@@ -343,14 +369,21 @@ priv fn watch_cli(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.s
 }
 
 priv fn wake_ack_cli(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
-    let usage = "Use wake-ack --state PATH --key DEDUPE_KEY --only ID [--only ID]... to durably acknowledge one wake."
+    let usage = "Use wake-ack --state PATH --key DEDUPE_KEY --only ID [--only ID]... [--rebind] to durably acknowledge one wake."
+    let rebind = false
     let state_path = ""
     let key = ""
     let only: Vec<str> = []
     let i: u64 = 2
     while i < args.len() {
-        if i + 1 >= args.len() { return reject("Invalid wake-ack arguments", usage) }
         let flag = args[i]
+        if flag == "--rebind" {
+            if rebind { return reject("Repeated --rebind", usage) }
+            rebind = true
+            i += 1
+            continue
+        }
+        if i + 1 >= args.len() { return reject("Invalid wake-ack arguments", usage) }
         let val = args[i + 1]
         if flag == "--state" && state_path.is_empty() {
             if val.trim_view().is_empty() { return reject("Invalid wake-ack state path", usage) }
@@ -369,15 +402,10 @@ priv fn wake_ack_cli(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } f
     if state_path.is_empty() || key.is_empty() || only.is_empty() {
         return reject("wake-ack requires --state, --key, and at least one --only ID", usage)
     }
-    let scope = sorted_scope(only)
-    let state = read_ack_state(state_path)?
-    if !state.scope.is_empty() && state.scope != scope {
-        return reject(
-            "wake-ack scope does not match state file",
-            "Pass the exact same --only IDs as the state file or use a separate --state file."
-        )
+    let .Some(state) = prepare_ack_state(args[0], state_path, only, rebind)? else { return 1 }
+    if !key_in_scope(key, state.scope) {
+        return reject("Wake key outside scope", "Use a delivered key for one of the --only IDs.")
     }
-    if state.scope.is_empty() { state.scope = scope }
     if !state.acked.contains(key) { state.acked.push(key.clone()) }
     write_ack_state(state_path, state)?
     output(std.json.encode(WakeAckResult { status: "acked", key, acked_count: state.acked.len() }))?

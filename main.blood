@@ -33,10 +33,12 @@ Quick workflow (prefer bounded plan/recommend and changes --since N for routine 
   changes --since REVISION  Ordered journal delta after REVISION with current revision cursor
   wake --since REVISION [--only ID]...
                             Dry-run wake check for newly eligible claims or unhandled submissions since REVISION
-  watch --state PATH --only ID... [--interval-ms N] [--max-polls N | --once]
-                            Opt-in local watch over existing journal with durable ack state (no busy loop)
-  wake-ack --state PATH --key DEDUPE_KEY --only ID...
-                            Durably acknowledge one wake key without discarding simultaneous pending wakes
+  watch --state PATH --only ID [--only ID]... [--rebind] [--interval-ms N] [--max-polls N | --once]
+                            Watch the journal with the exact bound --only set. Plain watch creates no state.
+                            --rebind creates or replaces the binding and keeps acks for retained IDs.
+  wake-ack --state PATH --key DEDUPE_KEY --only ID [--only ID]... [--rebind]
+                            Acknowledge one key. First wake-ack creates state bound to the exact --only set.
+                            Use --rebind to change that set and keep acks for retained IDs.
   proposals                 JSON revision and pending tasks in creation order
   capabilities [--capability NAME]
                             Group cards by optional capability with evidence levels and limitations

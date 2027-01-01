@@ -153,14 +153,23 @@ overlapping paths or shared interfaces a common label, even across checkouts.
   `status: "quiet"` when state is unchanged; passing `--since 0` on restart
   catches any open submission in `review`. Blocked claims, shared sessions, old
   observations, empty queues, and unknown authority never trigger reassignment.
-* `watch --state PATH --only ID... [--interval-ms N] [--max-polls N | --once]`
-  runs an opt-in local watch over the existing board journal using durable
-  per-key acknowledgement in `PATH` (no second work database). Scope is
-  explicit and fixed to the `--only` IDs recorded in `PATH` (broadening scope
-  is refused). Between polls (`50–60000 ms`, default `500 ms`), `watch` checks
-  the decision count and skips replaying unchanged boards. Pair with
-  `wake-ack --state PATH --key DEDUPE_KEY --only ID...` to acknowledge one
-  delivered wake durably while preserving simultaneous undelivered wakes.
+* `watch --state PATH --only ID [--only ID]... [--rebind] [--interval-ms N] [--max-polls N | --once]`
+  checks the journal for pending wakes. Between polls (50–60000 ms, default
+  500 ms), it skips replay when the decision count is unchanged. Plain
+  `watch` leaves a missing state file absent.
+* `wake-ack --state PATH --key DEDUPE_KEY --only ID [--only ID]... [--rebind]`
+  records one delivered key for an ID in scope. Other pending wakes remain
+  available. Until acknowledged, a wake can appear again after restart.
+
+  The first successful `wake-ack` or explicit `--rebind` creates the state
+  file and binds it to the exact set of `--only` IDs. Order and repetitions
+  do not matter. Both commands refuse additions and removals unless you
+  pass `--rebind` with the complete replacement set. Every ID must exist in
+  the journal. The atomic update keeps acknowledgements for retained IDs,
+  drops those for removed IDs and includes the supplied key on `wake-ack`.
+  Newly included tasks (including those added back) can wake immediately
+  if actionable. Neither command claims or reassigns work.
+  Stop the old watcher before changing scope and serialize writes to each path.
 * `active` returns unfinished tasks as a JSON array; `list` formats them for
   people; `show ID` returns one task (plus linked `capability`, `evidence_level`,
   `evidence`, `limitation`, `context_updates` and `context_revision` when

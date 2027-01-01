@@ -156,6 +156,8 @@ test "watch retains pending wakes across interruption, preserves simultaneous wo
             // Silently broadening scope is refused!
             assert run_cli([root.clone(), "watch", "--state", state.clone(), "--only", "hull", "--only", "sail", "--only", "extra", "--once"])? == 1
 
+            assert std.sys.Stdio.Capture.stderr_text()?.contains("--rebind")
+
             // Ack the second wake -> watch is quiet and avoids reprocessing unchanged board across polls!
             assert run_cli([root.clone(), "wake-ack", "--state", state.clone(), "--key", "claim:sail:a0", "--only", "hull", "--only", "sail"])? == 0
             provide { std.sys.Clock.Fixed } {
@@ -165,6 +167,49 @@ test "watch retains pending wakes across interruption, preserves simultaneous wo
                 assert quiet.status == "quiet" && quiet.wakes.is_empty()
                 assert quiet.polls == 4 && quiet.replays == 1 && quiet.acked_count == 2
             }
+        }
+    }
+}
+
+test "rebind keeps open review and claim acknowledgements and forgets only removed IDs" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let root = dir.join("dock")?
+        let path = dir.join("acks")?
+        provide { std.sys.Stdio.Capture } {
+            for id in ["mast", "sail", "sail2"] {
+                assert run_cli([root.clone(), "add", id.clone(), "Build $id", id.clone()])? == 0
+            }
+            assert run_cli([root.clone(), "claim", "mast", "fox"])? == 0
+            assert run_cli([root.clone(), "submit", "mast", "fox", "1", "patch"])? == 0
+            assert run_cli([root.clone(), "watch", "--state", path.clone(), "--only", "mast", "--once"])? == 0
+            assert !std.sys.Fs.exists(path)?
+            assert run_cli([root.clone(), "watch", "--state", path.clone(), "--only", "mast", "--only", "sail", "--once", "--rebind"])? == 0
+            assert read_ack_state(path)?.scope == ["mast", "sail"]
+            for key in ["review:mast:a1:r5", "claim:sail:a0"] {
+                assert run_cli([root.clone(), "wake-ack", "--state", path.clone(), "--only", "sail", "--only", "mast", "--key", key.clone()])? == 0
+            }
+            let before = std.sys.Fs.read_text(path)?
+            std.sys.Stdio.Capture.clear_stderr()
+            assert run_cli([root.clone(), "wake-ack", "--state", path.clone(), "--only", "mast", "--key", "review:mast:a1:r5"])? == 1
+            assert std.sys.Stdio.Capture.stderr_text()?.contains("--rebind")
+            assert run_cli([root.clone(), "wake-ack", "--rebind", "--state", path.clone(), "--only", "mast", "--key", "claim:sail:a0"])? == 1
+            assert run_cli([root.clone(), "watch", "--state", path.clone(), "--only", "mast", "--only", "missing", "--rebind", "--once"])? == 1
+            assert run_cli([root.clone(), "wake-ack", "--rebind", "--state", path.clone(), "--only", "mast", "--only", "missing", "--key", "review:mast:a1:r5"])? == 1
+            assert std.sys.Fs.read_text(path)? == before
+
+            std.sys.Stdio.Capture.clear_stdout()
+            assert run_cli([root.clone(), "watch", "--rebind", "--state", path.clone(), "--only", "mast", "--only", "sail", "--only", "sail2", "--once"])? == 0
+            let added = std.json.decode<WatchReport>(std.sys.Stdio.Capture.stdout_text()?)?
+            assert added.acked_count == 2 && added.wakes.len() == 1
+            assert added.wakes[0].dedupe_key == "claim:sail2:a0"
+            assert run_cli([root.clone(), "wake-ack", "--state", path.clone(), "--only", "mast", "--only", "sail2", "--key", "claim:sail2:a0", "--rebind"])? == 0
+            assert read_ack_state(path)?.acked == ["review:mast:a1:r5", "claim:sail2:a0"]
+            std.sys.Stdio.Capture.clear_stdout()
+            assert run_cli([root.clone(), "watch", "--state", path.clone(), "--only", "sail2", "--only", "mast", "--only", "mast", "--once"])? == 0
+            let quiet = std.json.decode<WatchReport>(std.sys.Stdio.Capture.stdout_text()?)?
+            assert quiet.status == "quiet" && quiet.wakes.is_empty() && quiet.revision == 5
         }
     }
 }
