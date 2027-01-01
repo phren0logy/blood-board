@@ -34,3 +34,11 @@ inconclusive run is not a proof.
 Use `--slowest` or phase profiling for slow runs. Reuse evidence only for
 matching inputs, compiler, dependencies and assumptions. Give combined checks
 one owner.
+
+## Choose a useful example
+
+Start with a coordinator decision a current command cannot answer.
+Try the existing health, history or capability view on invented cards.
+If it answers the question, cite the command and stop. For a change to
+counts, check that a standing assignment can disappear from the reported
+workload while still preventing an overlapping claim.
