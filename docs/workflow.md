@@ -142,8 +142,10 @@ overlapping paths or shared interfaces a common label, even across checkouts.
 * `changes --since REVISION` returns an ordered read-only journal delta after
   `REVISION` with `since`, the current `revision` cursor and transition entries
   (`revision`, `id`, `action`, `from_lane`, `lane`, `session`, `assignment`,
-  plus `origin` when present). Pass `0` for the full journal or the current
-  revision for an empty check; future or malformed revisions fail.
+  `intake` (`add`, `propose`, or `discover`, derived from the card's creation
+  record during replay), plus `origin` when present). Pass `0` for the full
+  journal or the current revision for an empty check; future or malformed
+  revisions fail.
 * `wake --since REVISION [--only ID]...` runs a deterministic dry-run recovery
   check for an external launcher without waking a planner. It compares the
   board at `REVISION` against the current board and emits `status: "wake"` with
@@ -185,9 +187,11 @@ overlapping paths or shared interfaces a common label, even across checkouts.
   from journal `revision` so context freshness is clear, keeps historical
   unknowns `unknown`, and never auto-completes a capability from `done` cards.
 * `history` returns completed tasks newest first, 25 per page (`page`, `count`,
-  `total`, `tasks`), omitting handoffs and blanking matching submissions.
-  `--search` matches a literal ASCII case-insensitive substring of ID, title,
-  scope or landing before pagination. Pages past the end return an empty list.
+  `total`, `tasks`), including each card's replay-derived creation `intake`
+  (`add`, `propose`, or `discover`) and any `origin`, while omitting handoffs
+  and blanking matching submissions. `--search` matches a literal ASCII
+  case-insensitive substring of ID, title, scope, origin or landing before
+  pagination. Pages past the end return an empty list.
 
 ```sh
 ./bboard "$root" history

@@ -730,3 +730,50 @@ test "MCP and CLI recommend surface strictly wider crowd-out alternatives across
         assert load_board(root)? == before
     }
 }
+
+test "MCP board_changes exposes replay-derived intake across reopened legacy and modern proposals without private data" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let root = dir.join("intake-mcp")?
+        std.sys.Fs.make_dir_all(root)?
+        let legacy_add = "```json\n{\"action\":\"add\",\"id\":\"hull\",\"session\":\"\",\"value\":\"Shape hull\",\"scope\":\"hull\",\"assignment\":0}\n```\n"
+        let legacy_prop = "```json\n{\"action\":\"propose\",\"id\":\"mast\",\"session\":\"\",\"value\":\"Turn mast\",\"scope\":\"mast\",\"assignment\":0}\n```\n"
+        std.sys.write_text(std.path.join(root, "decision-1.md"), legacy_add)?
+        std.sys.write_text(std.path.join(root, "decision-2.md"), legacy_prop)?
+        provide { std.sys.Stdio.Capture } {
+            assert run_cli([root.clone(), "propose", "sail", "Sew sail", "sail"])? == 0
+            assert run_cli([root.clone(), "discover", "cord", "Splice cord", "cord", "--from", "hull"])? == 0
+            assert run_cli([root.clone(), "promote", "mast", "hidden-promote-mast", "--if-revision", "4"])? == 0
+            assert run_cli([root.clone(), "promote", "sail", "hidden-promote-sail", "--if-revision", "5"])? == 0
+            assert run_cli([root.clone(), "promote", "cord", "hidden-promote-cord", "--if-revision", "6"])? == 0
+            for id in ["hull", "mast", "sail", "cord"] {
+                assert run_cli([root.clone(), "claim", id.clone(), "fox"])? == 0
+                assert run_cli([root.clone(), "handoff", id.clone(), "fox", "1", "hidden-brief-$id"])? == 0
+                assert run_cli([root.clone(), "submit", id.clone(), "fox", "1", "hidden-patch-$id"])? == 0
+                assert run_cli([root.clone(), "done", id.clone(), "fox", "1", "hidden-land-$id"])? == 0
+            }
+        }
+        // Start after all creations and promotions (since revision 7).
+        let replies = exchange(root, call_frame("changes", r#"{"since":7}"#))?
+        assert replies.len() == 1
+        let delta = std.json.Cursor.new(replies[0]).field("result")?.field("structuredContent")?
+        assert delta.field("since")?.as_u64()? == 7 && delta.field("revision")?.as_u64()? == 23
+        let changes = delta.field("changes")?
+        assert changes.decode<std.json.Value>()?.len() == 16
+        // Done entries are at indices 3 (hull), 7 (mast), 11 (sail), 15 (cord).
+        assert changes.index(3)?.field("id")?.as_str()? == "hull" && changes.index(3)?.field("intake")?.as_str()? == "add"
+        assert changes.index(3)?.opt_field("origin")?.is_none()
+        assert changes.index(7)?.field("id")?.as_str()? == "mast" && changes.index(7)?.field("intake")?.as_str()? == "propose"
+        assert changes.index(7)?.opt_field("origin")?.is_none()
+        assert changes.index(11)?.field("id")?.as_str()? == "sail" && changes.index(11)?.field("intake")?.as_str()? == "propose"
+        assert changes.index(11)?.opt_field("origin")?.is_none()
+        assert changes.index(15)?.field("id")?.as_str()? == "cord" && changes.index(15)?.field("intake")?.as_str()? == "discover"
+        assert changes.index(15)?.field("origin")?.as_str()? == "hull"
+        for secret in ["fox", "hidden-", "\"session\":", "\"note\":", root.clone()] {
+            assert !replies[0].contains(secret)
+        }
+        assert std.sys.Fs.read_text(std.path.join(root, "decision-1.md"))? == legacy_add
+        assert std.sys.Fs.read_text(std.path.join(root, "decision-2.md"))? == legacy_prop
+    }
+}

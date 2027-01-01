@@ -147,3 +147,68 @@ test "journal rejects a lone receipt and invalid receipt names" {
         assert journal_rejected(root)
     }
 }
+
+test "changes derives creation intake across legacy and modern records even after creation window" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let root = dir.path()
+        let legacy_add = "```json\n{\"action\":\"add\",\"id\":\"reed\",\"session\":\"\",\"value\":\"Cut reed\",\"scope\":\"reed\",\"assignment\":0}\n```\n"
+        let legacy_prop = "```json\n{\"action\":\"propose\",\"id\":\"flute\",\"session\":\"\",\"value\":\"Carve flute\",\"scope\":\"wood\",\"assignment\":0}\n```\n"
+        std.sys.write_text(dir.join("decision-1.md")?, legacy_add)?
+        std.sys.write_text(dir.join("decision-2.md")?, legacy_prop)?
+        let b = load_board(root)?
+        let commands = [
+            Command { action: "add-plan", id: "ink", session: "", assignment: 0, value: "Mix ink",
+                scope: std.json.encode(Plan { scopes: ["paint"], prerequisites: [] }) },
+            Command { action: "propose-plan", id: "kite", session: "", assignment: 0, value: "Fold kite",
+                scope: std.json.encode(Plan { scopes: ["paper"], prerequisites: [] }) },
+            Command { action: "discover", id: "tail", session: "", assignment: 0, value: "Cut tail",
+                scope: std.json.encode(Plan { scopes: ["ribbon"], prerequisites: [], origin: "reed" }) },
+            Command { action: "promote", id: "flute", session: "", assignment: 0, value: "Worth carving", scope: "" },
+            Command { action: "promote", id: "kite", session: "", assignment: 0, value: "Windy week", scope: "" },
+            Command { action: "promote", id: "tail", session: "", assignment: 0, value: "Stabilize kite", scope: "" },
+            Command { action: "claim", id: "reed", session: "owl", assignment: 0, value: "", scope: "" },
+            Command { action: "claim", id: "flute", session: "fox", assignment: 0, value: "", scope: "" },
+            Command { action: "claim", id: "ink", session: "jay", assignment: 0, value: "", scope: "" },
+            Command { action: "claim", id: "kite", session: "tern", assignment: 0, value: "", scope: "" },
+            Command { action: "claim", id: "tail", session: "wren", assignment: 0, value: "", scope: "" },
+            Command { action: "submit", id: "flute", session: "fox", assignment: 1, value: "patch-flute", scope: "" },
+            Command { action: "done", id: "flute", session: "fox", assignment: 1, value: "land-flute", scope: "" },
+            Command { action: "submit", id: "kite", session: "tern", assignment: 1, value: "patch-kite", scope: "" },
+            Command { action: "done", id: "kite", session: "tern", assignment: 1, value: "land-kite", scope: "" },
+            Command { action: "submit", id: "tail", session: "wren", assignment: 1, value: "patch-tail", scope: "" },
+            Command { action: "done", id: "tail", session: "wren", assignment: 1, value: "land-tail", scope: "" },
+            Command { action: "submit", id: "reed", session: "owl", assignment: 1, value: "patch-reed", scope: "" },
+            Command { action: "done", id: "reed", session: "owl", assignment: 1, value: "land-reed", scope: "" },
+            Command { action: "submit", id: "ink", session: "jay", assignment: 1, value: "patch-ink", scope: "" },
+            Command { action: "done", id: "ink", session: "jay", assignment: 1, value: "land-ink", scope: "" }
+        ]
+        for cmd in commands {
+            let .Applied(next) = decide(b, cmd) else { fail std.Malformed { at: b.revision } }
+            assert save_board(root, b, cmd, next)?
+            b = next
+        }
+        // Legacy records remain untouched on disk.
+        assert std.sys.Fs.read_text(dir.join("decision-1.md")?)? == legacy_add
+        assert std.sys.Fs.read_text(dir.join("decision-2.md")?)? == legacy_prop
+
+        // Window starting after all creations, promotions and claims (since revision 13).
+        let .Some(later) = load_changes(root, 13)? else { assert false; return }
+        assert later.revision == 23 && later.changes.len() == 10
+        assert later.changes[1].id == "flute" && later.changes[1].action == "done" && later.changes[1].intake == "propose" && later.changes[1].origin.is_empty()
+        assert later.changes[3].id == "kite" && later.changes[3].action == "done" && later.changes[3].intake == "propose" && later.changes[3].origin.is_empty()
+        assert later.changes[5].id == "tail" && later.changes[5].action == "done" && later.changes[5].intake == "discover" && later.changes[5].origin == "reed"
+        assert later.changes[7].id == "reed" && later.changes[7].action == "done" && later.changes[7].intake == "add" && later.changes[7].origin.is_empty()
+        assert later.changes[9].id == "ink" && later.changes[9].action == "done" && later.changes[9].intake == "add" && later.changes[9].origin.is_empty()
+
+        // Full replay from 0 also reports intake on creation and promotion transitions.
+        let .Some(full) = load_changes(root, 0)? else { assert false; return }
+        assert full.changes[0].action == "add" && full.changes[0].intake == "add"
+        assert full.changes[1].action == "propose" && full.changes[1].intake == "propose"
+        assert full.changes[2].action == "add" && full.changes[2].intake == "add"
+        assert full.changes[3].action == "propose" && full.changes[3].intake == "propose"
+        assert full.changes[4].action == "discover" && full.changes[4].intake == "discover" && full.changes[4].origin == "reed"
+        assert full.changes[5].action == "promote" && full.changes[5].intake == "propose"
+    }
+}

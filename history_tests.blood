@@ -64,7 +64,7 @@ test "history pages hundreds and searches before slicing" {
     assert first.tasks[0].id == "fold-200" && first.tasks[24].id == "fold-176"
     let last = history_page(board, completed, HistoryQuery { page: 9, search: "" })
     assert last.count == 1 && last.tasks[0].id == "fold-0"
-    let .Some(query) = history_query(["root", "history", "--search", "AMBER", "--page", "2"]) else { assert false; return }
+    let .Some(query) = parse_history_query(["root", "history", "--search", "AMBER", "--page", "2"]) else { assert false; return }
     let matches = history_page(board, completed, query)
     assert matches.total == 101 && matches.count == 25 && matches.tasks[0].id == "fold-150"
     for term in ["fold-200", "paper", "seal-200"] {
@@ -76,10 +76,76 @@ test "history pages hundreds and searches before slicing" {
 
 test "history refuses invalid or repeated options" {
     for bad in ["", "0", "+1", "-1", "1x", "18446744073709551616"] {
-        assert history_query(["root", "history", "--page", bad.clone()]) is .None
+        assert parse_history_query(["root", "history", "--page", bad.clone()]) is .None
     }
-    assert history_query(["root", "history", "--page", "1", "--page", "2"]) is .None
-    assert history_query(["root", "history", "--search", " "]) is .None
-    assert history_query(["root", "history", "--search"]) is .None
-    assert history_query(["root", "history", "--other", "1"]) is .None
+    assert parse_history_query(["root", "history", "--page", "1", "--page", "2"]) is .None
+    assert parse_history_query(["root", "history", "--search", " "]) is .None
+    assert parse_history_query(["root", "history", "--search"]) is .None
+    assert parse_history_query(["root", "history", "--other", "1"]) is .None
+}
+
+test "history searches origin case-insensitively and separates add, propose and discover intakes across reopen" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let root = dir.join("intake-history")?
+        std.sys.Fs.make_dir_all(root)?
+        let legacy_add = "```json\n{\"action\":\"add\",\"id\":\"loom\",\"session\":\"\",\"value\":\"Weave cloth\",\"scope\":\"cloth\",\"assignment\":0}\n```\n"
+        let legacy_prop = "```json\n{\"action\":\"propose\",\"id\":\"hem\",\"session\":\"\",\"value\":\"Stitch edge\",\"scope\":\"edge\",\"assignment\":0}\n```\n"
+        std.sys.write_text(std.path.join(root, "decision-1.md"), legacy_add)?
+        std.sys.write_text(std.path.join(root, "decision-2.md"), legacy_prop)?
+        provide { std.sys.Stdio.Capture } {
+            assert run_cli([root.clone(), "add", "dye", "Mix dye", "pigment"])? == 0
+            assert run_cli([root.clone(), "propose", "sail", "Cut sail", "canvas"])? == 0
+            assert run_cli([root.clone(), "discover", "knot", "Tie knot", "cord", "--from", "loom"])? == 0
+            assert run_cli([root.clone(), "promote", "hem", "Needed for edge", "--if-revision", "5"])? == 0
+            assert run_cli([root.clone(), "promote", "sail", "Needed for wind", "--if-revision", "6"])? == 0
+            assert run_cli([root.clone(), "promote", "knot", "Follow-up cord", "--if-revision", "7"])? == 0
+            for (id, landing) in [("loom", "land-loom"), ("hem", "land-hem"), ("dye", "land-dye"), ("sail", "land-sail"), ("knot", "land-knot")] {
+                assert run_cli([root.clone(), "claim", id.clone(), "owl"])? == 0
+                assert run_cli([root.clone(), "handoff", id.clone(), "owl", "1", "private-brief-$id"])? == 0
+                assert run_cli([root.clone(), "submit", id.clone(), "owl", "1", "private-brief-$id"])? == 0
+                assert run_cli([root.clone(), "done", id.clone(), "owl", "1", landing.clone()])? == 0
+            }
+            // Reopen and verify full history reports exact intake even after claim clears note and origin is empty.
+            let reopened = load_board(root)?
+            assert reopened.tasks[1].note.is_empty() && reopened.tasks[1].origin.is_empty()
+            assert reopened.tasks[3].note.is_empty() && reopened.tasks[3].origin.is_empty()
+            assert std.sys.Fs.read_text(std.path.join(root, "decision-1.md"))? == legacy_add
+            assert std.sys.Fs.read_text(std.path.join(root, "decision-2.md"))? == legacy_prop
+
+            std.sys.Stdio.Capture.clear_stdout()
+            assert run_cli([root.clone(), "history"])? == 0
+            let full = std.json.decode<HistoryPage>(std.sys.Stdio.Capture.stdout_text()?)?
+            assert full.total == 5 && full.count == 5
+            assert full.tasks[0].id == "knot" && full.tasks[0].intake == "discover" && full.tasks[0].origin == "loom"
+            assert full.tasks[1].id == "sail" && full.tasks[1].intake == "propose" && full.tasks[1].origin.is_empty()
+            assert full.tasks[2].id == "dye" && full.tasks[2].intake == "add" && full.tasks[2].origin.is_empty()
+            assert full.tasks[3].id == "hem" && full.tasks[3].intake == "propose" && full.tasks[3].origin.is_empty()
+            assert full.tasks[4].id == "loom" && full.tasks[4].intake == "add" && full.tasks[4].origin.is_empty()
+
+            // Search by uppercase origin ID finds both the origin card ("loom") and the discovered follow-up ("knot").
+            std.sys.Stdio.Capture.clear_stdout()
+            assert run_cli([root.clone(), "history", "--search", "LOOM"])? == 0
+            let by_origin_text = std.sys.Stdio.Capture.stdout_text()?
+            let by_origin = std.json.decode<HistoryPage>(by_origin_text)?
+            assert by_origin.total == 2 && by_origin.count == 2
+            assert by_origin.tasks[0].id == "knot" && by_origin.tasks[0].origin == "loom" && by_origin.tasks[0].intake == "discover"
+            assert by_origin.tasks[1].id == "loom" && by_origin.tasks[1].intake == "add"
+            assert !by_origin_text.contains("private-brief-") && !by_origin_text.contains("handoff")
+
+            // A discovery whose origin ID does not appear in its own id/title/scope/landing is still found by --search.
+            assert run_cli([root.clone(), "discover", "tassel", "Twist fringe", "yarn", "--from", "sail"])? == 0
+            assert run_cli([root.clone(), "promote", "tassel", "Trim", "--if-revision", "29"])? == 0
+            assert run_cli([root.clone(), "claim", "tassel", "fox"])? == 0
+            assert run_cli([root.clone(), "submit", "tassel", "fox", "1", "patch-tassel"])? == 0
+            assert run_cli([root.clone(), "done", "tassel", "fox", "1", "land-tassel"])? == 0
+            std.sys.Stdio.Capture.clear_stdout()
+            assert run_cli([root.clone(), "history", "--search", "SAIL"])? == 0
+            let sail_matches = std.json.decode<HistoryPage>(std.sys.Stdio.Capture.stdout_text()?)?
+            assert sail_matches.total == 2
+            assert sail_matches.tasks[0].id == "tassel" && sail_matches.tasks[0].origin == "sail" && sail_matches.tasks[0].intake == "discover"
+            assert sail_matches.tasks[1].id == "sail" && sail_matches.tasks[1].intake == "propose"
+        }
+    }
 }

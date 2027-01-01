@@ -5,9 +5,10 @@ priv const HISTORY_SIZE: u64 = 25
 priv struct HistoryQuery {
     pub page: u64
     pub search: str
+    pub intakes: Map<str, str> = Map.new()
 }
 
-priv fn history_query(args: Vec<str>) -> Option<HistoryQuery> {
+priv fn parse_history_query(args: Vec<str>) -> Option<HistoryQuery> {
     if args[0].is_empty() { return .None }
     let page: u64 = 0
     let search = ""
@@ -27,6 +28,14 @@ priv fn history_query(args: Vec<str>) -> Option<HistoryQuery> {
     .Some(HistoryQuery { page, search })
 }
 
+priv fn history_query(args: Vec<str>) -> Option<HistoryQuery> needs { std.sys.Fs } {
+    let .Some(query) = parse_history_query(args) else { return .None }
+    let intakes = replay_intakes(args[0]) catch {
+        std.sys.IoError { .. } | std.Malformed { .. } => Map.new(),
+    }
+    .Some(HistoryQuery { intakes, ..query })
+}
+
 @derive(std.Json)
 priv struct HistoryEntry {
     pub id: str
@@ -36,6 +45,7 @@ priv struct HistoryEntry {
     pub prerequisites: Vec<str>
     @std.Json(omit_empty)
     pub origin: str = ""
+    pub intake: str = ""
     pub session: str
     pub assignment: u64
     pub submission: str
@@ -50,6 +60,12 @@ priv struct HistoryPage {
     pub tasks: Vec<HistoryEntry>
 }
 
+priv fn task_intake(task: Task, intakes: Map<str, str>) -> str {
+    if intakes.get_cloned(task.id) is .Some(intake) && !intake.is_empty() { return intake }
+    if !task.origin.is_empty() { return "discover" }
+    "add"
+}
+
 priv fn history_page(board: Board, completed: Vec<u64>, query: HistoryQuery) -> HistoryPage {
     let tasks: Vec<HistoryEntry> = []
     let total: u64 = 0
@@ -59,6 +75,7 @@ priv fn history_page(board: Board, completed: Vec<u64>, query: HistoryQuery) -> 
         if !query.search.is_empty() && !std.text.ascii_lower_str(t.id).contains(query.search)
             && !std.text.ascii_lower_str(t.title).contains(query.search)
             && !std.text.ascii_lower_str(t.scope).contains(query.search)
+            && !std.text.ascii_lower_str(t.origin).contains(query.search)
             && !std.text.ascii_lower_str(t.landing).contains(query.search) { continue }
         let page = total / HISTORY_SIZE + 1
         total += 1
@@ -67,6 +84,7 @@ priv fn history_page(board: Board, completed: Vec<u64>, query: HistoryQuery) -> 
             id: t.id.clone(), title: t.title.clone(), scope: t.scope.clone(),
             scopes: t.scopes.clone(), prerequisites: t.prerequisites.clone(),
             origin: t.origin.clone(),
+            intake: task_intake(t, query.intakes),
             session: t.session.clone(), assignment: t.assignment,
             submission: if t.submission == t.handoff { "" } else { t.submission.clone() },
             landing: t.landing.clone()

@@ -40,7 +40,7 @@ full `structuredContent`. Writes and errors always retain their text.
 | `board_plan` | Positive integer `limit`, optional nonempty array `only` of IDs | CLI plan with selected IDs and first skip reasons |
 | `board_recommend` | Optional positive integer `limit` and optional nonempty array `only` of IDs | Compatible picks ranked by direct dependents freed, with `picks` reasons, `blocked` conflicts and strictly wider safe `alternatives` (`replaces`, `narrower`, `selected`, `frees_count`, `reason`, `next`) keeping every other pick when a broad choice crowds out multiple compatible tasks below `limit` |
 | `board_health` | Optional positive integer `writers`, plus optional pair `as_of` (UTC `YYYY-MM-DDTHH:MM:SSZ`) and positive integer `stale_after_seconds` | Availability, blockers, distinct session counts (`sessions`), `handoff_check` (`missing_handoffs`, `shared_session_cards`, `returned_without_resubmission`, `old_open_observations`, `action_ids`, `items` with `severity` `info` vs `check_needed`), `resume` guidance (`status`, `options` distinguishing `outstanding_review`, `interrupted_handoffs`, `blocked_claims`, `pending_proposals`, `blocked_scopes`, `blocked_prerequisites`, and `active_work_in_progress` when no ready work is claimable), proposals and reviews. Informational `shared_session` items and named `held` leads never imply auto-dispatch, auto-retry, or claim release. Session names, aliases, handoffs, blocker notes and paths are omitted |
-| `board_changes` | Nonnegative integer `since` | Ordered transitions after `since`, with the current `revision` and no sessions |
+| `board_changes` | Nonnegative integer `since` | Ordered transitions after `since`, with the current `revision`, each card's creation `intake` (`add`, `propose`, or `discover`), any `origin`, and no sessions or notes |
 | `board_proposals` | None | Pending IDs, titles, scopes, prerequisites and any `origin` in creation order |
 | `board_reserve` | Nonempty array `leads` of `{name, target, status, candidates}` (`status` is `available` or `held`, `candidates` may be empty) | Independent lead plans, cross-lead `competition`, one disjoint `joint` allocation and per-lead `two_batch` shortfall (`shared`, `waiting`, `held`) at one revision; held leads select nothing; no sample or trial inputs |
 | `board_wake` | Nonnegative integer `since`, optional nonempty array `only` of IDs | Dry-run launcher wake check (`status`: `wake` or `quiet`, `next_cursor`, `wakes` with `id`, `role`, `reason`, `dedupe_key`, `revision_guard`). Quiet when repeated with acknowledged cursor; `since: 0` catches open reviews on restart; never triggers reassignment |
@@ -70,7 +70,8 @@ Health reports worker capacity and agent liveness as unknown.
 Start `board_changes` with `{"since":0}` for the full history. Pass the returned
 `revision` as the next `since`. The current revision returns an empty `changes`
 array and a future revision fails. Each transition includes `revision`, `id`,
-`action`, `from_lane`, `lane`, `assignment` and any `origin`.
+`action`, `from_lane`, `lane`, `assignment`, replay-derived creation `intake`
+(`add`, `propose`, or `discover`), and any `origin`, without sessions or notes.
 
 Use `bboard DIRECTORY mcp --write` **only for the coordinator**. Anyone who
 controls stdin can act as that coordinator; session labels check assignment

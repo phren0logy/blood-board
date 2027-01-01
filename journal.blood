@@ -140,6 +140,7 @@ pub struct Change {
     pub assignment: u64
     @std.Json(omit_empty)
     pub origin: str = ""
+    pub intake: str = ""
 }
 
 @derive(Eq, std.Json)
@@ -149,7 +150,27 @@ pub struct Changes {
     pub changes: Vec<Change> = []
 }
 
-pub fn record_change(before: Board, command: Command, after: Board) -> Change {
+priv fn creation_intake(action: str) -> str {
+    match action {
+        "discover" => "discover"
+        "propose" | "propose-plan" => "propose"
+        "add" | "add-plan" => "add"
+        _ => ""
+    }
+}
+
+priv fn replay_intakes(root: str) -> Map<str, str>
+    needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let intakes: Map<str, str> = Map.new()
+    let completed: Vec<u64> = []
+    let _ = replay_with(root, mut completed) { _, command, _ =>
+        let intake = creation_intake(command.action)
+        if !intake.is_empty() { intakes.insert(command.id.clone(), intake) }
+    }?
+    intakes
+}
+
+pub fn record_change(before: Board, command: Command, after: Board, intake: str = "") -> Change {
     let old = task_index(before, command.id)
     let from_lane = if old < before.tasks.len() { before.tasks[old].lane.clone() } else { "" }
     let task = after.tasks[task_index(after, command.id)]
@@ -158,10 +179,20 @@ pub fn record_change(before: Board, command: Command, after: Board) -> Change {
         "propose-plan" => "propose"
         other => other.clone()
     }
+    let resolved_intake = if !intake.is_empty() {
+        intake.clone()
+    } else {
+        let created = creation_intake(command.action)
+        if !created.is_empty() { created }
+        else if !task.origin.is_empty() { "discover" }
+        else if from_lane == "proposed" { "propose" }
+        else { "add" }
+    }
     Change {
         revision: after.revision, id: task.id.clone(), action,
         from_lane, lane: task.lane.clone(), session: task.session.clone(),
         assignment: task.assignment, origin: task.origin.clone(),
+        intake: resolved_intake,
     }
 }
 
@@ -169,9 +200,13 @@ priv fn load_changes(root: str, since: u64) -> Option<Changes>
     needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
     let delta: Vec<Change> = []
     let completed: Vec<u64> = []
+    let intakes: Map<str, str> = Map.new()
     let board = replay_with(root, mut completed) { before, command, after =>
+        let created = creation_intake(command.action)
+        if !created.is_empty() { intakes.insert(command.id.clone(), created) }
         if after.revision > since {
-            delta.push(record_change(before, command, after))
+            let intake = intakes.get_cloned(command.id) ?? ""
+            delta.push(record_change(before, command, after, intake))
         }
     }?
     if since > board.revision { return .None }
