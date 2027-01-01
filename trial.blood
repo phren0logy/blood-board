@@ -185,25 +185,54 @@ priv fn trial_fields(args: Vec<str>) -> Option<Map<str, str>> {
     .Some(fields)
 }
 
+priv fn trial_error(error: str, next: str) -> Option<CliError> {
+    .Some(CliError { error: error.clone(), next: next.clone() })
+}
+
+priv fn trial_outcome_mismatch(lane: str, failed: str) -> Option<CliError> {
+    if lane == "done" {
+        return trial_error(
+            "Cannot record failed=yes on a done task: failed=yes marks an assignment that failed to land, not a negative experimental outcome",
+            "Nothing saved. Rerun trial-end with failed=no for a completed assignment (including a negative experimental or investigation finding), or failed=unknown if assignment failure is undetermined.",
+        )
+    }
+    let land_step = match lane {
+        "review" => "verify the submission and record done"
+        "blocked" => "resume, submit and record verified done"
+        _ => "submit and record verified done"
+    }
+    trial_error(
+        "Cannot record failed=$failed while task is $lane: failed=$failed requires a done task, while unlanded trial-end only records terminal assignment failure (failed=yes)",
+        "Nothing saved. If the assignment completed (including a negative experimental finding), $land_step first and rerun trial-end with failed=$failed; if the assignment terminally failed and will not land, rerun trial-end with failed=yes before replace; otherwise leave trial-end open while work continues.",
+    )
+}
+
 // All trial decisions are local to the sidecar. They never authorize a
 // transition, modify a revision or change which model a writer must use.
-priv fn change_trial(mut rows: Vec<Trial>, args: Vec<str>, b: Board, facts: Map<str, Evidence>) -> str {
-    if args.len() < 6 || args.len() > 15 { return "Invalid trial arguments" }
+priv fn change_trial(mut rows: Vec<Trial>, args: Vec<str>, b: Board, facts: Map<str, Evidence>) -> Option<CliError> {
+    if args.len() < 6 || args.len() > 15 {
+        return trial_error("Invalid trial arguments", "Nothing saved. Run bboard --help for trial-start, trial-end and trial-fixes syntax.")
+    }
     let n = std.num.parse_u64(args[4]) ?? 0
     let i = task_index(b, args[2])
     if i == b.tasks.len() || n == 0 || args[4] != "$n" || b.tasks[i].session != args[3] ||
-        b.tasks[i].assignment != n { return "Unknown or stale assignment" }
+        b.tasks[i].assignment != n {
+        return trial_error("Unknown or stale assignment", "Nothing saved. Check the current task ID, session and assignment number with show or active before retrying.")
+    }
     let task = b.tasks[i]
     let e = facts.get("${task.id}:$n") ?? Evidence {}
     let invalid = "Invalid, missing or repeated trial field"
+    let invalid_next = "Nothing saved. Supply each key=value field once using accepted codes or unknown; run bboard --help for valid fields."
     if args[1] == "trial-start" {
         if task.lane != "working" || e.submissions != 0 || !e.granted {
-            return "Launch no longer eligible"
+            return trial_error("Launch no longer eligible", "Nothing saved. Record trial-start only while the assignment is working and before its first submission.")
         }
         for t in rows {
-            if t.id == task.id && t.assignment == n { return "Forecast already recorded" }
+            if t.id == task.id && t.assignment == n {
+                return trial_error("Forecast already recorded", "Nothing saved. Each assignment records one trial-start; record trial-end after done or upon terminal assignment failure.")
+            }
         }
-        let .Some(f) = trial_fields(args) else { return invalid }
+        let .Some(f) = trial_fields(args) else { return trial_error(invalid, invalid_next) }
         let c = Cohort {
             component: f.remove("component") ?? "", kind: f.remove("kind") ?? "",
             pred: f.remove("pred") ?? "", size: f.remove("size") ?? "",
@@ -212,24 +241,28 @@ priv fn change_trial(mut rows: Vec<Trial>, args: Vec<str>, b: Board, facts: Map<
         }
         let t = Trial { id: task.id.clone(), assignment: n, cohort: c,
             utc: f.remove("utc") ?? "", why: f.remove("why") ?? "unknown" }
-        if f.len() != 0 || !valid_trial(t) { return invalid }
+        if f.len() != 0 || !valid_trial(t) { return trial_error(invalid, invalid_next) }
         rows.push(t)
-        return ""
+        return .None
     }
     for t in mut rows {
         if t.id != task.id || t.assignment != n { continue }
         if args[1] == "trial-fixes" {
-            let .Some(o) = t.finish.clone() else { return "Missing finish" }
+            let .Some(o) = t.finish.clone() else {
+                return trial_error("Missing finish", "Nothing saved. Record trial-end on the done assignment before updating cumulative trial-fixes.")
+            }
             if task.lane != "done" || args.len() != 6 || !measurement(args[5]) ||
                 args[5] == "unknown" || (std.num.parse_u64(args[5]) ?? 0) < (std.num.parse_u64(o.fixes) ?? 0) {
-                return "Expected a cumulative fix count after landing"
+                return trial_error("Expected a cumulative fix count after landing", "Nothing saved. After done and trial-end, pass one whole decimal count at least the recorded fixes count.")
             }
             o.fixes = args[5].clone()
             t.finish = .Some(o)
-            return ""
+            return .None
         }
-        if t.finish.is_some() { return "Finish already recorded" }
-        let .Some(f) = trial_fields(args) else { return invalid }
+        if t.finish.is_some() {
+            return trial_error("Finish already recorded", "Nothing saved. trial-end is recorded once per assignment; use trial-fixes after done to update post-landing fix counts.")
+        }
+        let .Some(f) = trial_fields(args) else { return trial_error(invalid, invalid_next) }
         let o = Outcome {
             observed: f.remove("observed") ?? "", actual_size: f.remove("actual_size") ?? "",
             actual: f.remove("actual") ?? "", escalated: f.remove("escalated") ?? "",
@@ -237,12 +270,14 @@ priv fn change_trial(mut rows: Vec<Trial>, args: Vec<str>, b: Board, facts: Map<
             elapsed_s: f.remove("elapsed_s") ?? "unknown", tokens: f.remove("tokens") ?? "unknown",
             cause: f.remove("cause") ?? "unknown", surprise: f.remove("surprise") ?? "unknown"
         }
-        if f.len() != 0 || !valid_outcome(o) { return invalid }
-        if (task.lane == "done") == (o.failed == "yes") { return "Expected landing or explicit terminal failure" }
+        if f.len() != 0 || !valid_outcome(o) { return trial_error(invalid, invalid_next) }
+        if (task.lane == "done") == (o.failed == "yes") {
+            return trial_outcome_mismatch(task.lane, o.failed)
+        }
         t.finish = .Some(o)
-        return ""
+        return .None
     }
-    "Missing forecast"
+    trial_error("Missing forecast", "Nothing saved. Record trial-start while working before the first submission; assignments without trial-start are excluded from trials.")
 }
 
 priv fn run_trial(args: Vec<str>, window: ActivityWindow) -> u8
@@ -269,8 +304,9 @@ priv fn run_trial(args: Vec<str>, window: ActivityWindow) -> u8
     if args[1] == "trial-report" {
         return output(std.json.encode(trial_report(rows, facts, window, times)))?
     }
-    let error = change_trial(mut rows, args, b, facts)
-    if !error.is_empty() { return reject(error, "Check the assignment and trial fields before retrying.") }
+    if change_trial(mut rows, args, b, facts) is .Some(err) {
+        return reject(err.error, err.next)
+    }
     save_trials(path, rows)?
     output("{\"recorded\":true}")?
 }

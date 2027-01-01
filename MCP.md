@@ -64,8 +64,8 @@ short. Journal deltas omit context edits.
 Recommendations default to all compatible picks. Planning tools (`board_plan`,
 `board_recommend`, `board_reserve`) never claim work or save holds.
 `board_reserve` follows [reserve rules](docs/reserve.md) without sample or trial
-inputs and never reads trial files. Health reports worker capacity and agent
-liveness as unknown.
+inputs and never reads trial files (optional `trial-*` commands are CLI-only).
+Health reports worker capacity and agent liveness as unknown.
 
 Start `board_changes` with `{"since":0}` for the full history. Pass the returned
 `revision` as the next `since`. The current revision returns an empty `changes`

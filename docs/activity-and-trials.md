@@ -104,11 +104,16 @@ identity). Omitted optional fields default to `unknown`.
 | Optional fixes, elapsed_s, tokens | Whole decimal counts `0`–`1000000000000`, no leading zeroes |
 
 * Keep reviews and high-risk work in `protected`. Record one `trial-end` after
-  `done`, or a terminal `failed=yes` before `replace`. Leave unresolved
-  assignments open. `replace` starts a new assignment; an escalation within the
-  same assignment keeps its forecast and original arm (record all attempts
-  together). Supply measured wall seconds and attributable token totals only
-  when available; no cost is estimated. `trial-fixes` records a cumulative
+  `done`, or a terminal `failed=yes` before `replace`. `failed` records whether
+  the *assignment* failed to land, not whether an investigation or experiment
+  produced a negative finding: after `done` (including a negative experimental
+  outcome), pass `failed=no` (or `failed=unknown` when assignment failure is
+  undetermined); while `working`, `blocked` or in `review`, `trial-end` accepts
+  only `failed=yes` for a terminal assignment failure before `replace`. Leave
+  unresolved assignments open. `replace` starts a new assignment; an escalation
+  within the same assignment keeps its forecast and original arm (record all
+  attempts together). Supply measured wall seconds and attributable token totals
+  only when available; no cost is estimated. `trial-fixes` records a cumulative
   post-landing count (repeating the same count has no effect).
 * `trial-report` selects launches in the same half-open UTC window as `activity`
   and includes their latest results even if recorded later. Status is
