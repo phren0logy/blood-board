@@ -276,7 +276,6 @@ before writing.
   separating `unclaimed_choices` (`independent_choices` and
   `conflicting_choices`) from ready tasks in `blocked_prerequisites` and
   `blocked_scopes`, alongside `pending_proposals`, `outstanding_review`,
-  `remaining_working` and `blocked_tasks` (task IDs in journal order),
   `missing_handoffs`, `sessions`, `handoff_check` and
   `claims_needing_attention`. Inspect session names and blocker notes privately
   with `show ID` or `active`. `sessions` counts distinct session labels holding
@@ -305,10 +304,12 @@ before writing.
   telemetry.
   * `bboard DIR health --set-aside kiln_schedule` separates a known assignment
     from `remaining_working` and `active_work_in_progress`. Repeat
-    `--set-aside ID` for more existing task IDs. The optional `set_aside` list
-    shows IDs and lanes in first occurrence order. `counts.working` still
-    counts all working cards, with `counts.remaining_working` and
-    `counts.set_aside_working` showing the split. When the only open work
+    `--set-aside ID` for more existing task IDs. Only requests with
+    `--set-aside` return `remaining_working` and `blocked_tasks` (task IDs in
+    journal order, including empty lists), `set_aside` (IDs and lanes in first
+    occurrence order), and `counts.remaining_working` and
+    `counts.set_aside_working` (including zero counts). `counts.working` always
+    counts all working cards. When the only open work
     consists of set-aside working cards with no handoff issues, resume gives
     `only_set_aside_working`. All held scopes and handoff checks still apply.
   * `health --writers 3` asks whether two batches of three fit. The

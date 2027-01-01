@@ -88,12 +88,13 @@ even when selected or holding scopes. Every prerequisite must reach `done`.
 to claim the inspected ready task with the current revision. Replan after
 each claim.
 
-`board_health` returns `remaining_working` and `blocked_tasks` as task IDs in
-journal order. Pass `{"set_aside":["kiln_schedule"]}` to omit that task from
-`remaining_working` and `active_work_in_progress`. The optional `set_aside`
-output contains each requested ID and its lane in first occurrence order.
-`counts.working` counts all working cards, with `counts.remaining_working`
-and `counts.set_aside_working` showing the split. If only set-aside working
+Pass `{"set_aside":["kiln_schedule"]}` to omit that task from
+`remaining_working` and `active_work_in_progress`. Only requests with
+`set_aside` return `remaining_working` and `blocked_tasks` (task IDs in journal
+order, including empty lists), `set_aside` (IDs and lanes in first occurrence
+order), and `counts.remaining_working` and `counts.set_aside_working`
+(including zero counts). `counts.working` always counts all working cards.
+If only set-aside working
 cards with no handoff issues remain open, resume reports
 `only_set_aside_working`. Scopes and handoff checks still cover every active
 claim. Malformed arrays or IDs give `invalid_arguments`. Unknown IDs give

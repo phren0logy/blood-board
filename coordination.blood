@@ -1359,7 +1359,7 @@ pub struct Observability {
 }
 
 priv const HEALTH_USAGE: str = "health [--writers N] [--set-aside ID]... [--as-of UTC --stale-after SECONDS]"
-priv const SET_ASIDE_HELP: str = "Set-aside working cards are counted separately. All held scopes still apply."
+priv const SET_ASIDE_HELP: str = "Only explicit set-aside requests return remaining_working, blocked_tasks, set_aside, counts.set_aside_working and counts.remaining_working. All held scopes still apply."
 
 @derive(Copy, std.Json)
 pub struct HealthCounts {
@@ -1370,8 +1370,10 @@ pub struct HealthCounts {
     pub blocked_prerequisites: u64
     pub blocked_scopes: u64
     pub working: u64
-    pub set_aside_working: u64 = 0
-    pub remaining_working: u64
+    @std.Json(omit_empty)
+    pub set_aside_working: Option<u64> = .None
+    @std.Json(omit_empty)
+    pub remaining_working: Option<u64> = .None
     pub blocked: u64
     pub outstanding_review: u64
     pub missing_handoffs: u64
@@ -1739,8 +1741,10 @@ pub struct Health {
     pub held_bottlenecks: Vec<HeldBottleneck> = []
     pub pending_proposals: Vec<str>
     pub outstanding_review: Vec<str>
-    pub remaining_working: Vec<str>
-    pub blocked_tasks: Vec<str>
+    @std.Json(omit_empty)
+    pub remaining_working: Option<Vec<str>> = .None
+    @std.Json(omit_empty)
+    pub blocked_tasks: Option<Vec<str>> = .None
     @std.Json(omit_empty)
     pub set_aside: Vec<SetAsideTask> = []
     pub missing_handoffs: Vec<str>
@@ -1757,9 +1761,14 @@ priv fn attach_open_observations(mut h: Health, board: Board, as_of: str, stale_
     h.handoff_check.activity_status = scan.status
     h.handoff_check.old_open_observations = scan.items
     rebuild_handoff_items(mut h.handoff_check, board)
+    let remaining_working = if h.remaining_working is .Some(ids) {
+        ids.clone()
+    } else {
+        [task.id.clone() for task in board.tasks if task.lane == "working"]
+    }
     h.resume = build_resume_guidance(board, h.availability, h.handoff_check,
         h.outstanding_review, h.integration_candidates, h.pending_proposals,
-        h.blocked_scopes, h.blocked_prerequisites, h.remaining_working, h.set_aside)
+        h.blocked_scopes, h.blocked_prerequisites, remaining_working, h.set_aside)
     if h.availability == "none_available" {
         h.next = health_next(h.revision, h.availability, !h.claims_needing_attention.is_empty(), h.resume)
     }
@@ -1857,6 +1866,7 @@ pub fn board_health(board: Board, writers: u64 = 0, set_aside: Vec<SetAsideTask>
     }
     let blocked = blocked_tasks.len()
     let set_aside_working = working - remaining_working.len()
+    let has_set_aside = !set_aside.is_empty()
     let sessions = SessionLoad {
         distinct_sessions: session_counts.len(),
         multi_card_sessions,
@@ -1921,7 +1931,7 @@ pub fn board_health(board: Board, writers: u64 = 0, set_aside: Vec<SetAsideTask>
         let parts: Vec<str> = []
         if !blocked_prereqs.is_empty() { parts.push("${blocked_prereqs.len()} ready waiting on prerequisites") }
         if !blocked_scopes.is_empty() { parts.push("${blocked_scopes.len()} ready blocked by held scopes") }
-        if !set_aside.is_empty() {
+        if has_set_aside {
             parts.push("${remaining_working.len()} remaining working ($set_aside_working set aside)")
         } else if working > 0 { parts.push("$working working") }
         if blocked > 0 { parts.push("$blocked blocked") }
@@ -1944,7 +1954,9 @@ pub fn board_health(board: Board, writers: u64 = 0, set_aside: Vec<SetAsideTask>
         total: board.tasks.len(), unclaimed_choices: unclaimed.len(),
         independent_choices: independent.len(), conflicting_choices: conflicting.len(),
         blocked_prerequisites: blocked_prereqs.len(), blocked_scopes: blocked_scopes.len(),
-        working, set_aside_working, remaining_working: remaining_working.len(),
+        working,
+        set_aside_working: if has_set_aside { .Some(set_aside_working) } else { .None },
+        remaining_working: if has_set_aside { .Some(remaining_working.len()) } else { .None },
         blocked, outstanding_review: outstanding_review.len(),
         missing_handoffs: missing_handoffs.len(), proposed: pending_proposals.len(),
         done, declined,
@@ -1955,7 +1967,9 @@ pub fn board_health(board: Board, writers: u64 = 0, set_aside: Vec<SetAsideTask>
         unclaimed_choices: unclaimed, independent_choices: independent,
         conflicting_choices: conflicting, blocked_prerequisites: blocked_prereqs,
         blocked_scopes, pending_proposals, outstanding_review, missing_handoffs,
-        remaining_working, blocked_tasks, set_aside: set_aside.clone(),
+        remaining_working: if has_set_aside { .Some(remaining_working) } else { .None },
+        blocked_tasks: if has_set_aside { .Some(blocked_tasks) } else { .None },
+        set_aside: set_aside.clone(),
         held_bottlenecks: held_bottlenecks(board, held, chosen, board.tasks.len()),
         sessions, handoff_check, resume,
         claims_needing_attention: claims_attention,

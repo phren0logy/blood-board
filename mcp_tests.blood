@@ -809,14 +809,18 @@ test "health separates explicit assignments while preserving holds and private e
             let replies = exchange(root, input)?
             assert replies.len() == 9
             let plain = std.json.Cursor.new(replies[0]).field("result")?.field("structuredContent")?
-            assert !replies[0].contains("\"set_aside\"")
-            assert plain.field("remaining_working")?.decode<Vec<str>>()? == ["schedule"]
+            for field in ["set_aside", "remaining_working", "blocked_tasks", "set_aside_working"] {
+                assert !replies[0].contains(field)
+            }
+            assert plain.field("resume")?.decode<ResumeGuidance>()?.options.any {
+                option => option.kind == "active_work_in_progress" && option.ids == ["schedule"]
+            }
             let selected = std.json.Cursor.new(replies[1]).field("result")?.field("structuredContent")?.decode<PublicHealth>()?
             assert selected.counts.total == 6 && selected.counts.working == 1
-            assert selected.counts.set_aside_working == 1 && selected.counts.remaining_working == 0
-            assert selected.remaining_working.is_empty()
+            assert selected.counts.set_aside_working == .Some(1) && selected.counts.remaining_working == .Some(0)
+            assert selected.remaining_working == .Some([])
             assert selected.set_aside == [SetAsideTask { id: "press", lane: "blocked" }, SetAsideTask { id: "schedule", lane: "working" }]
-            assert selected.blocked_tasks == ["press"] && selected.outstanding_review == ["kiln"]
+            assert selected.blocked_tasks == .Some(["press"]) && selected.outstanding_review == ["kiln"]
             assert selected.integration_candidates.len() == 1 && selected.integration_candidates[0].id == "tile"
             assert selected.integration_candidates[0].awaiting_review == ["kiln"]
             assert selected.blocked_scopes.len() == 1 && selected.blocked_scopes[0].id == "notes"
@@ -834,10 +838,17 @@ test "health separates explicit assignments while preserving holds and private e
             for reply in replies { assert !reply.contains("hidden") && !reply.contains(root) }
 
             std.sys.Stdio.Capture.clear_stdout()
+            assert run_cli([root.clone(), "health"])? == 0
+            let plain_cli = std.sys.Stdio.Capture.stdout_text()?
+            for field in ["set_aside", "remaining_working", "blocked_tasks", "set_aside_working"] {
+                assert !plain_cli.contains(field)
+            }
+            std.sys.Stdio.Capture.clear_stdout()
             assert run_cli([root.clone(), "health", "--set-aside", "press", "--set-aside", "schedule", "--set-aside", "press"])? == 0
             let cli = std.sys.Stdio.Capture.stdout_text()?
             assert !cli.contains("hidden") && !cli.contains(root)
             let h = std.json.decode<Health>(cli)?
+            assert h.remaining_working == .Some([]) && h.counts.remaining_working == .Some(0)
             assert std.json.encode(public_health(h)) == std.json.encode(selected)
             for input_id in ["hidden_missing", "hidden/invalid"] {
                 std.sys.Stdio.Capture.clear_stdout()
@@ -849,12 +860,15 @@ test "health separates explicit assignments while preserving holds and private e
                 let err = std.json.decode<CliError>(stderr)?
                 assert err.error.contains("--set-aside")
             }
-            assert run_cli([root.clone(), "claim", "notes", "other_session"])? == 1
+            assert run_cli([root.clone(), "claim", "notes", "other_session", "--if-revision", "${before.revision}"])? == 1
             assert load_board(root)? == before
 
             assert run_cli([root.clone(), "add", "shelf", "Make shelf", "shelf"])? == 0
-            let available = board_health(load_board(root)?)
-            assert available.availability == "single_choice" && available.blocked_tasks == ["press"]
+            let board = load_board(root)?
+            let .Some(set_aside) = resolve_set_aside(board, ["shelf"]) else { assert false; return }
+            let available = board_health(board, 0, set_aside)
+            assert available.availability == "single_choice" && available.blocked_tasks == .Some(["press"])
+            assert available.counts.set_aside_working == .Some(0)
         }
     }
 }

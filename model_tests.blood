@@ -625,9 +625,12 @@ test "health resume distinguishes blocked claims, interrupted handoffs, and clea
 
     let .Some(one) = resolve_set_aside(clean, ["hull"]) else { assert false; return }
     let partial = board_health(clean, 0, one)
-    assert partial.remaining_working == ["deck"] && partial.resume.options[0].ids == ["deck"]
+    assert partial.remaining_working == .Some(["deck"]) && partial.resume.options[0].ids == ["deck"]
     let .Some(both) = resolve_set_aside(clean, ["deck", "hull", "deck"]) else { assert false; return }
     let aside = board_health(clean, 0, both)
+    let encoded = std.json.encode(aside)
+    assert encoded.contains("\"remaining_working\":[]") && encoded.contains("\"blocked_tasks\":[]")
+    assert encoded.contains("\"remaining_working\":0")
     assert aside.summary == "No claimable work available: 0 remaining working (2 set aside)."
     assert aside.availability == hc_only.availability && aside.handoff_check == hc_only.handoff_check
     assert aside.resume.options.len() == 1

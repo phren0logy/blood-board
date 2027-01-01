@@ -232,8 +232,10 @@ priv struct PublicHealth {
     pub held_bottlenecks: Vec<HeldBottleneck>
     pub pending_proposals: Vec<str>
     pub outstanding_review: Vec<str>
-    pub remaining_working: Vec<str>
-    pub blocked_tasks: Vec<str>
+    @std.Json(omit_empty)
+    pub remaining_working: Option<Vec<str>> = .None
+    @std.Json(omit_empty)
+    pub blocked_tasks: Option<Vec<str>> = .None
     @std.Json(omit_empty)
     pub set_aside: Vec<SetAsideTask> = []
     pub missing_handoffs: Vec<str>
