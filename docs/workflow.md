@@ -39,6 +39,27 @@ A quoted label like `"red, blue"` stays one label. With `--scope red`,
 the declaration is `["red, blue", "red"]`. Give overlapping paths or
 shared interfaces a common label, even across checkouts.
 
+## Filter by tag
+
+Upgrade all readers and writers before saving the first tag. Repeat `--tag`
+on `add`, `propose` or `discover` to group one task in several ways.
+
+```sh
+./bboard "$root" add bridge "Link shelves" joint --tag repo/acme/reader --tag repo/acme/store
+./bboard "$root" active --tag repo/acme/reader
+./bboard "$root" list --tag repo/acme/store
+```
+
+Both reads find the same task. It counts once and holds only its declared
+scopes when claimed. Tags stay fixed through promotion, replacement and
+scope changes. Use distinct tags. Each slash-separated part takes 1–64
+ASCII letters, digits, dots, underscores or hyphens.
+
+Use one exact, case-sensitive `--tag` with `active`, `list`, `ready`, `proposals`,
+`json` or `history`. A prefix like `repo/acme` matches neither tag above.
+`ready` still checks all holders and prerequisites. Untagged tasks stay
+untagged even if their scopes look like tags.
+
 ## Check and correct scopes
 
 Compare the actual changed paths and shared labels with the brief before
@@ -416,14 +437,16 @@ before writing.
   recorded landing/submission evidence, reports `context_revision` separately
   from journal `revision` so context freshness is clear, keeps historical
   unknowns `unknown`, and never auto-completes a capability from `done` cards.
-* `history` returns completed tasks newest first, 25 per page (`page`, `count`,
+* `history` returns done and declined tasks in reverse closure order, 25 per page (`page`, `count`,
   `total`, `tasks`), including each card's replay-derived creation `intake`
-  (`add`, `propose`, or `discover`) and any `origin`, while omitting handoffs
-  and blanking matching submissions. `--search` matches a literal ASCII
-  case-insensitive substring of ID, title, scope, origin or landing before
-  pagination. Pages past the end return an empty list.
+  (`add`, `propose` or `discover`), `lane`, any `tags` and `origin`, and the
+  `reason` for a decline. It omits handoffs and blanks matching submissions.
+  `--search` matches a literal substring of ID, title, scope, origin, landing
+  or decline reason, ignoring ASCII case. Search and exact tag filtering
+  apply together before pagination. Pages past the end return an empty list.
 
 ```sh
 ./bboard "$root" history
 ./bboard "$root" history --search paper --page 2
+./bboard "$root" history --tag repo/acme/store --search bridge
 ```

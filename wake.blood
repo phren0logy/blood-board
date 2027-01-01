@@ -108,10 +108,10 @@ priv fn wake_decide(prev: Board, now: Board, since: u64, only: Vec<str>, submit_
 
 priv fn load_wake(root: str, since: u64, only: Vec<str>) -> Option<WakeReport>
     needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
-    let completed: Vec<u64> = []
+    let closed: Vec<u64> = []
     let snapshot = Board { revision: 0, tasks: [] }
     let submit_rev: Map<str, u64> = Map.new()
-    let now = replay_with(root, mut completed) { _, cmd, after =>
+    let now = replay_with(root, mut closed) { _, cmd, after =>
         if cmd.action == "submit" { submit_rev.insert(cmd.id.clone(), after.revision) }
         if after.revision == since { snapshot = after.clone() }
     }?

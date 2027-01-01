@@ -37,11 +37,12 @@ ideas=$(mktemp -d)
 * Promotion moves the same ID to `ready` with its original creation order,
   current scopes and original prerequisites. Only a successful `claim` assigns work.
 * A decline is final and keeps the ID reserved. Neither pending nor declined
-  ideas hold scopes, appear in `active`, `list`, `ready`, `next`, `plan` or
-  `history`, or qualify as `--after` prerequisites (promote an idea first).
+  ideas hold scopes, appear in `active`, `list`, `ready`, `next` or `plan`,
+  or qualify as `--after` prerequisites (promote an idea first).
 * `summary` includes all IDs in `counts.total` and counts `proposed` and
   `declined` separately from `done`. Use `show ID` to inspect a decision. HTML
-  and Markdown show Proposals and Declined sections when populated.
+  and Markdown show pending proposals. Find declined ideas and their reasons
+  in `history`.
 
 ## Correct an unclaimed declaration
 
@@ -71,7 +72,11 @@ For assigned work, follow the [ownership checks](workflow.md#check-and-correct-s
 
 ## Journal compatibility
 
-Existing boards need no migration. BloodBoard omits empty `origin` fields
+Existing boards need no migration. Untagged decisions retain their original
+encoding. Upgrade every reader and writer before adding [tags](workflow.md#filter-by-tag).
+Older versions cannot replay a tagged plan.
+
+BloodBoard omits empty `origin` fields
 so earlier `add` and `propose` records keep their original JSON.
 Before using `discover`, upgrade every reader and writer. A version that
 only understands `propose` cannot reopen a journal containing `discover`.

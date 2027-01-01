@@ -43,7 +43,7 @@ full `structuredContent`. Writes and errors always retain their text.
 | `board_recommend` | Optional positive integer `limit`, optional nonempty arrays `only` and `inspect` of existing task IDs, and optional `avoid_scopes` | Compatible picks ranked by direct dependents freed, with `picks` reasons, `blocked` conflicts, `unblock_requirements`, advisory `doc_overlaps` and strictly wider safe `alternatives` (`replaces`, `narrower`, `selected`, `frees_count`, `reason`, `next`) keeping every other pick when a broad choice crowds out multiple compatible tasks below `limit` |
 | `board_health` | Optional positive integer `writers`, optional nonempty array `set_aside` of existing task IDs, optional pair `as_of` (UTC `YYYY-MM-DDTHH:MM:SSZ`) and positive integer `stale_after_seconds` | Availability, blockers, distinct session counts (`sessions`), `handoff_check` diagnostics, `resume` guidance, proposals, reviews and assignment IDs. Session names, aliases, handoff references, blocker notes and board paths are omitted |
 | `board_changes` | Nonnegative integer `since`, optional nonempty array `only` of existing IDs, optional positive integer `assignment` requiring `only`, optional string `expect` requiring `assignment` | Ordered transitions after `since`, current `revision` and, when requested, full-journal `assignment_checks` |
-| `board_proposals` | None | Pending IDs, titles, scopes, prerequisites and any `origin` in creation order |
+| `board_proposals` | Optional exact, case-sensitive `tag` | Pending IDs, titles, scopes, prerequisites, tags and any `origin` in creation order |
 | `board_reserve` | Nonempty array `leads` of `{name, target, status, candidates}` (`status` is `available` or `held`, `candidates` may be empty) | Independent lead plans, cross-lead `competition`, one disjoint `joint` allocation and per-lead `two_batch` shortfall (`shared`, `waiting`, `held`) at one revision; held leads select nothing; no sample or trial inputs |
 | `board_wake` | Nonnegative integer `since`, optional nonempty array `only` of IDs | Dry-run launcher wake check (`status`: `wake` or `quiet`, `next_cursor`, `wakes` with `id`, `role`, `reason`, `dedupe_key`, `revision_guard`). Quiet when repeated with acknowledged cursor; `since: 0` catches open reviews on restart; never triggers reassignment |
 
@@ -198,7 +198,7 @@ actions. Integers must be unsigned 64-bit decimal; extra arguments fail.
 
 | Name | Additional arguments |
 | --- | --- |
-| `board_propose` | `title`, nonempty array `scopes`, optional nonempty array `prerequisites` |
+| `board_propose` | `title`, nonempty array `scopes`, optional nonempty arrays `prerequisites` and `tags` |
 | `board_discover` | Same as `board_propose` plus `origin`, an existing task ID |
 | `board_promote`, `board_decline` | `reason` |
 | `board_claim` | `session` |
@@ -211,6 +211,9 @@ actions. Integers must be unsigned 64-bit decimal; extra arguments fail.
 `board_discover` records a pending follow-up. Its `origin` corresponds to CLI
 `--from` and adds no prerequisite. Check [journal compatibility](docs/proposals.md#journal-compatibility)
 before using it.
+
+Upgrade readers and writers before using [tags](docs/workflow.md#filter-by-tag).
+Supply distinct values such as `["kit/kite","team/blue"]`. Tags never hold scopes.
 
 Use one literal label per `scopes` entry for `board_propose`,
 `board_discover`, and `board_rescope`. For two labels, pass

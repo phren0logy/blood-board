@@ -16,6 +16,8 @@ pub struct Task {
     pub prerequisites: Vec<str> = [],
     @std.Json(omit_empty)
     pub origin: str = "",
+    @std.Json(omit_empty)
+    pub tags: Vec<str> = [],
 }
 
 // add-plan, propose-plan, discover and rescope encode this payload in Command.scope.
@@ -26,6 +28,8 @@ pub struct Plan {
     pub prerequisites: Vec<str>,
     @std.Json(omit_empty)
     pub origin: str = "",
+    @std.Json(omit_empty)
+    pub tags: Vec<str> = [],
 }
 
 @derive(Eq, std.Json)
@@ -57,6 +61,17 @@ priv fn valid_token(s: str) -> bool {
         if !std.text.is_ascii_alnum(b) && b != 45 && b != 46 && b != 95 { return false }
     }
     true
+}
+
+priv fn valid_tag(tag: str) -> bool {
+    for part in tag.split("/") {
+        if !valid_token(part) { return false }
+    }
+    true
+}
+
+priv fn matches_tag(task: Task, tag: str) -> bool {
+    tag.is_empty() || task.tags.contains(tag)
 }
 
 priv fn holds_scope(task: Task) -> bool {
@@ -116,6 +131,7 @@ priv fn set_handoff(mut task: Task, reference: str) -> str {
 
 priv fn rescope(board: Board, mut task: Task, c: Command) -> str {
     let .Some(plan) = decode_plan(c.scope) else { return "invalid rescope plan" }
+    if !plan.tags.is_empty() { return "rescope cannot change tags" }
     if !plan.prerequisites.is_empty() || !plan.origin.is_empty() {
         return "rescope cannot change prerequisites or origin"
     }
@@ -300,6 +316,11 @@ pub fn decide(board: Board, command: Command) -> Decision {
         }
         let label_error = scope_error(action, plan.scopes)
         if !label_error.is_empty() { return .Refused(label_error) }
+        let tags: Set<str> = Set.new()
+        for tag in plan.tags {
+            if !valid_tag(tag) { return .Refused("Invalid tag. $TAG_HELP") }
+            if !tags.insert(tag.clone()) { return .Refused("Duplicate tag. Supply each tag once.") }
+        }
         // Immutable edges to earlier IDs strictly decrease creation order.
         // A cycle would require a forward edge or a repeated task ID.
         let ids: Set<str> = Set.new()
@@ -316,7 +337,7 @@ pub fn decide(board: Board, command: Command) -> Decision {
         next.tasks.push(Task {
             id: command.id.clone(), title: command.value.clone(), scope: std.text.join(plan.scopes, ", "),
             scopes: plan.scopes.clone(), prerequisites: plan.prerequisites.clone(),
-            origin: plan.origin.clone(),
+            origin: plan.origin.clone(), tags: plan.tags.clone(),
             lane: if proposing { "proposed" } else { "ready" },
             session: "", note: "", submission: "", landing: "", assignment: 0,
         })

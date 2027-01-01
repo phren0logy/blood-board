@@ -30,7 +30,7 @@ or long-term file compatibility is promised.
 
 * `Task` holds `id`, `title`, `scope`, `lane`, `session`, `note`, `submission`,
   `landing`, `assignment: u64`, plus `handoff`, `scopes`, `prerequisites` and
-  optional `origin` (omitted from JSON when empty). Lanes are `ready`,
+  optional `origin` and `tags` (omitted from JSON when empty). Lanes are `ready`,
   `working`, `blocked`, `review`, `done`, `proposed` and `declined`.
 * `Command` holds `action`, `id`, `session`, `value`, `scope` and `assignment`.
   Empty strings and `0` denote unused fields.
@@ -56,7 +56,7 @@ full read queries (`ready`, `next`, `plan`, `recommend`, `summary`, `health`,
 
 | Action and arguments | Rule |
 | --- | --- |
-| `add ID TITLE SCOPE` | New unique ID; title in `value`. Optional `--scope`, `--after`. |
+| `add ID TITLE SCOPE` | New unique ID; title in `value`. Optional `--scope`, `--after`, `--tag`. |
 | `propose ID TITLE SCOPE` | Pending idea; no assignment or scope hold. Prerequisites must be ordinary tasks. |
 | `discover ID TITLE SCOPE --from EXISTING_ID` | Pending follow-up with durable `origin` provenance distinct from `--after`. |
 | `promote ID REASON --if-revision N` | Pending only; moves to `ready` keeping ID, order, scopes and prerequisites. |
@@ -77,8 +77,9 @@ Outside `--if-revision`, `N` is the current assignment number. IDs and sessions
 are 1–64 ASCII letters, digits, dots, underscores or hyphens. Never infer
 authority from timestamps or free a claim on timeout.
 
-`rescope` stores a canonical `Plan` in `Command.scope` with empty prerequisites
-and no origin. `value` holds the optional private handoff. Only the scope list,
+Creation plans can carry [tags](docs/workflow.md#filter-by-tag). They are
+immutable and play no part in ownership. `rescope` stores a canonical `Plan`
+in `Command.scope` with empty prerequisites, no tags and no origin. `value` holds the optional private handoff. Only the scope list,
 display string and explicit handoff can change. The assignment, lane, evidence,
 links, creation intake and trial window survive. Replay checks exact conflicts
 with other active claims. Live writes also check slash hierarchy and any

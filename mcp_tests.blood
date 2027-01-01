@@ -385,7 +385,7 @@ test "MCP ranks work and reopens discovered proposals with a strict changes curs
             assert run_cli([root.clone(), "add", "print", "Press", "paper", "--after", "ink"])? == 0
         }
         let before = load_board(root)?
-        let discover = call_frame("discover", r#"{"revision":3,"id":"stamp","title":"Seal","scopes":["wax"],"origin":"print","prerequisites":["foil"]}"#)
+        let discover = call_frame("discover", r#"{"revision":3,"id":"stamp","title":"Seal","scopes":["wax"],"origin":"print","prerequisites":["foil"],"tags":["team/ink","kit/press"]}"#)
         let input = call_frame("recommend", "{}")
         input.push(call_frame("recommend", r#"{"limit":1,"only":["foil"]}"#))
         input.push(call_frame("recommend", r#"{"only":["missing"]}"#))
@@ -403,13 +403,15 @@ test "MCP ranks work and reopens discovered proposals with a strict changes curs
         let unknown = discover.replace("print", "missing")
         let writes = exchange(root, "$unknown$discover$discover", true)?
         assert writes[0].contains("unknown origin") && writes[1].contains("proposed") && writes[2].contains("stale board revision")
-        let poll = call_frame("proposals", "{}")
+        let poll = call_frame("proposals", r#"{"tag":"kit/press"}"#)
+        assert exchange(root, call_frame("proposals", r#"{"tag":"kit"}"#))?[0].contains(r#""tasks":[]"#)
         for cursor in ["3", "4", "5", "-1", "3.0", "null", "18446744073709551616"] {
             poll.push(call_frame("changes", "{\"since\":$cursor}"))
         }
         poll.push(call_frame("changes", "{}"))
         let replies = exchange(root, poll)?
         let idea = std.json.Cursor.new(replies[0]).field("result")?.field("structuredContent")?.field("tasks")?.index(0)?
+        assert idea.field("tags")?.decode<Vec<str>>()? == ["team/ink", "kit/press"]
         assert idea.field("origin")?.as_str()? == "print" && idea.field("prerequisites")?.decode<Vec<str>>()? == ["foil"]
         let delta = std.json.Cursor.new(replies[1]).field("result")?.field("structuredContent")?
         assert delta.field("since")?.as_u64()? == 3 && delta.field("revision")?.as_u64()? == 4

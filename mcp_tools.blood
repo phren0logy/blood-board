@@ -17,7 +17,7 @@ priv fn board_tools(write: bool) -> Vec<BoardTool> {
     let tools = [
         BoardTool { action: "summary", description: "Counts, IDs and readiness at one revision. Block notes omitted." },
         BoardTool { action: "plan", description: "Plan up to limit compatible tasks, optionally restricted to only these IDs. $HELD_HELP $MCP_AVOID_HELP", fields: ["limit", "only", "avoid_scopes"] },
-        BoardTool { action: "proposals", description: "Pending IDs, titles, scopes, prerequisites and any origin at one revision." },
+        BoardTool { action: "proposals", description: "Pending IDs, titles, scopes, prerequisites, tags and any origin at one revision. Optional tag matches exactly, including case.", fields: ["tag"] },
         BoardTool { action: "recommend", description: "Rank compatible tasks by direct dependents freed. Defaults to all compatible picks. Filter with only or limit picks. Pass inspect as a nonempty array of existing IDs, even outside only, without changing picks. $MCP_AVOID_HELP $HELD_HELP $UNBLOCK_HELP Every prerequisite must reach done. $DOC_HELP $DOC_RULE Keep each shared document with one owner and pass proposed prose in the handoff. $BOTTLENECK_HELP These forecasts respect the limit. Preserve intentional holds. Check actual paths with board_scope_check before any board_rescope on an upgraded board, then replan. When a broad pick leaves room below limit by crowding out multiple compatible narrower tasks, alternatives lists strictly wider safe sets that keep the other picks. No claims or releases.", fields: ["limit", "only", "inspect", "avoid_scopes"] },
         BoardTool { action: "health", description: "Show available work, blockers, distinct session counts and handoff checks. Supply set_aside as a nonempty array of existing task IDs to exclude those assignments from remaining_working and active work guidance. $SET_ASIDE_HELP Duplicate IDs use first occurrence order. $HELD_HELP $INTEGRATION_HELP $BOTTLENECK_HELP When no ready work is claimable, resume guidance lists interrupted handoffs, blocked claims and active work alongside reviews, proposals and waiting tasks. Inspect blockers privately and preserve intentional holds until their reopen condition clears. Supply writers for two-batch shortfall, and as_of (UTC) with stale_after_seconds to flag old open activity observations. Guidance is read-only and does not infer liveness.", fields: ["writers", "set_aside", "as_of", "stale_after_seconds"] },
         BoardTool { action: "changes", description: "Ordered transitions after since (0 for all), current revision, creation intake and any origin. Restrict only to a nonempty array of existing IDs. With only, assignment filters rows including the closing replace and adds full-journal assignment_checks per distinct ID, even with no new rows. Optional expect requires assignment. $EXPECT_HELP Only match flags are returned for references. No sessions or notes. Read status and next before acting. Never retry automatically.", fields: ["since", "only", "assignment", "expect"] },
@@ -27,8 +27,8 @@ priv fn board_tools(write: bool) -> Vec<BoardTool> {
         BoardTool { action: "scope_check", description: "Compare distinct nonblank path labels with a task at one revision. Declared scopes cover exact labels and slash descendants. contract: labels match exactly. Returns coverage, other held and ready IDs, recommended scopes and handoff presence. Advisory possible_compound_scopes lists comma-joined labels whose nonempty trimmed parts are all declared separately. It is omitted when empty. Recommendations keep every literal label. Does not claim or inspect files.", fields: ["id", "paths"] }
     ]
     if write {
-        tools.push(BoardTool { action: "propose", description: "Record an idea for review without assigning work. $MCP_SCOPE_INTAKE_HELP", fields: ["title", "scopes", "prerequisites"], write: true })
-        tools.push(BoardTool { action: "discover", description: "Propose follow-up work from an existing origin ID. Origin adds no prerequisite. $MCP_SCOPE_INTAKE_HELP", fields: ["origin", "title", "scopes", "prerequisites"], write: true })
+        tools.push(BoardTool { action: "propose", description: "Record an idea for review without assigning work. $MCP_SCOPE_INTAKE_HELP $TAG_HELP Upgrade all readers before using tags.", fields: ["title", "scopes", "prerequisites", "tags"], write: true })
+        tools.push(BoardTool { action: "discover", description: "Propose follow-up work from an existing origin ID. Origin adds no prerequisite. $MCP_SCOPE_INTAKE_HELP $TAG_HELP Upgrade all readers before using tags.", fields: ["origin", "title", "scopes", "prerequisites", "tags"], write: true })
         tools.push(BoardTool { action: "promote", description: "Accept a pending idea into Ready.", fields: ["reason"], write: true })
         tools.push(BoardTool { action: "decline", description: "Permanently decline a pending idea.", fields: ["reason"], write: true })
         tools.push(BoardTool { action: "claim", description: "Claim a ready task with overlap checks. All prerequisites must be done. Replan before another claim.", fields: ["session"], write: true })
@@ -54,7 +54,7 @@ priv const MCP_SCOPE_INTAKE_HELP: str = "Use one literal label per scopes entry.
 priv fn optional_field(tool: BoardTool, key: str) -> bool {
     (tool.action == "changes" && (key == "assignment" || key == "expect")) ||
         (tool.action == "rescope" && (key == "session" || key == "assignment")) ||
-        key == "only" || key == "inspect" || key == "prerequisites" || key == "writers" || key == "offset" ||
+        key == "tags" || key == "tag" || key == "only" || key == "inspect" || key == "prerequisites" || key == "writers" || key == "offset" ||
         key == "as_of" || key == "stale_after_seconds" || key == "set_aside" || key == "avoid_scopes" ||
         ((tool.action == "recommend" || tool.action == "capabilities") && key == "limit")
 }
@@ -69,6 +69,8 @@ priv fn tool_schema(tool: BoardTool) -> str {
             "revision" | "assignment" | "limit" | "stale_after_seconds" => r#"{"type":"integer","minimum":1}"#
             "since" | "offset" => r#"{"type":"integer","minimum":0}"#
             "expect" => r#"{"type":"string","minLength":1,"maxLength":512,"pattern":"^[^\\r\\n]*$","description":"Nonblank single line, at most 512 UTF-8 bytes."}"#
+            "tags" => r#"{"type":"array","items":{"type":"string","pattern":"^[A-Za-z0-9_.-]{1,64}(/[A-Za-z0-9_.-]{1,64})*$"},"minItems":1,"uniqueItems":true}"#
+            "tag" => r#"{"type":"string","pattern":"^[A-Za-z0-9_.-]{1,64}(/[A-Za-z0-9_.-]{1,64})*$"}"#
             "only" | "inspect" | "prerequisites" => r#"{"type":"array","items":{"type":"string"},"minItems":1}"#
             "avoid_scopes" => r#"{"type":"array","minItems":1,"items":{"type":"string","minLength":1,"pattern":"^[^\\u0000\\r\\n]*$","description":"Nonblank single-line label."}}"#
             "set_aside" => r#"{"type":"array","items":{"type":"string","pattern":"^[A-Za-z0-9_.-]{1,64}$"},"minItems":1}"#
@@ -111,11 +113,13 @@ priv fn valid_arguments(tool: BoardTool, args: std.json.DocNode) -> bool {
                 let .Some(text) = value.as_str() else { return false }
                 if utc_seconds(text).is_none() { return false }
             }
-            "only" | "inspect" | "prerequisites" | "scopes" | "paths" | "set_aside" | "avoid_scopes" => {
+            "tag" => if !valid_tag(value.as_str() ?? "") { return false }
+            "tags" | "only" | "inspect" | "prerequisites" | "scopes" | "paths" | "set_aside" | "avoid_scopes" => {
                 if !value.is_array() || value.len() == 0 { return false }
                 let items = value.elems()
                 while items.next(value) is .Some(item) {
                     if !item.is_str() { return false }
+                    if key == "tags" && !valid_tag(item.as_str() ?? "") { return false }
                     if key == "set_aside" && !valid_token(item.as_str() ?? "") { return false }
                     if key == "avoid_scopes" && !valid_avoided_scope(item.as_str() ?? "") { return false }
                 }
@@ -189,7 +193,7 @@ priv fn tool_command(tool: BoardTool, args: std.json.DocNode) -> Command {
             cmd.value = rpc_text(args, "title")
             cmd.scope = std.json.encode(Plan {
                 scopes: rpc_strings(args, "scopes"), prerequisites: rpc_strings(args, "prerequisites"),
-                origin: rpc_text(args, "origin")
+                origin: rpc_text(args, "origin"), tags: rpc_strings(args, "tags")
             })
         }
         "rescope" => cmd.scope = std.json.encode(Plan { scopes: rpc_strings(args, "scopes"), prerequisites: [] })
@@ -208,6 +212,8 @@ priv struct Idea {
     pub prerequisites: Vec<str>
     @std.Json(omit_empty)
     pub origin: str = ""
+    @std.Json(omit_empty)
+    pub tags: Vec<str> = []
 }
 
 // CLI claim reasons can contain a blocked note. Select public fields before
@@ -347,10 +353,11 @@ priv fn planning_read(b: Board, action: str, args: std.json.DocNode, compact: bo
         }
         "proposals" => {
             let ideas: Vec<Idea> = []
+            let tag = rpc_text(args, "tag")
             for task in b.tasks {
-                if task.lane == "proposed" {
+                if task.lane == "proposed" && matches_tag(task, tag) {
                     ideas.push(Idea { id: task.id.clone(), title: task.title.clone(),
-                        scopes: task.scopes.clone(), prerequisites: task.prerequisites.clone(), origin: task.origin.clone() })
+                        scopes: task.scopes.clone(), prerequisites: task.prerequisites.clone(), origin: task.origin.clone(), tags: task.tags.clone() })
                 }
             }
             tool_result("{\"revision\":${b.revision},\"tasks\":${std.json.encode(ideas)}}", compact)
@@ -413,8 +420,8 @@ priv fn board_call(server: BoardServer, tool: BoardTool, args: std.json.DocNode,
         if delta.revision == 0 { return tool_failure("missing_journal", "stop", "Existing journal required. Stop and check the board directory.") }
         return tool_result(public_changes(delta), compact)
     }
-    let completed: Vec<u64> = []
-    let b = replay(server.root, mut completed)?
+    let closed: Vec<u64> = []
+    let b = replay(server.root, mut closed)?
     if b.revision == 0 { return tool_failure("missing_journal", "stop", "Existing journal required. Stop and check the board directory.") }
     if tool.action == "wake" {
         let only = rpc_strings(args, "only")
@@ -464,7 +471,7 @@ priv fn board_call(server: BoardServer, tool: BoardTool, args: std.json.DocNode,
         }
         .Applied(after) => {
             if record_text(cmd).len() > RECORD_LIMIT { return tool_failure("decision_too_large", "shorten_input", "Decision too large. Shorten the input before resubmitting.") }
-            let status = commit_change(server.root, b, cmd, after, mut completed, .Some(server.identity))?
+            let status = commit_change(server.root, b, cmd, after, mut closed, .Some(server.identity))?
             if status is .Conflict { return tool_failure("board_conflict", "replan", "Board busy or changed. Run board_plan again before deciding.") }
             let task = after.tasks[task_index(after, cmd.id)]
             let warning = if status is .StaleView { "Saved. View may be stale. Do not repeat." } else { "" }

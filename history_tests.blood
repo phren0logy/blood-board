@@ -8,7 +8,7 @@ test "history ranks journal completions across automatic refresh and reopen" {
         let file = dir.join("fresh/bboard.html")?
         provide { std.sys.Stdio.Capture } {
             assert run_cli([root.clone(), "enable-view"])? == 0
-            assert !std.sys.Fs.read_text(file)?.contains("History (")
+            assert !std.sys.Fs.exists(dir.join("fresh/bboard-history-1.html")?)?
             for i in 0..6 {
                 assert run_cli([root.clone(), "add", "fold-$i", "Fold sheet", "paper"])? == 0
             }
@@ -18,16 +18,25 @@ test "history ranks journal completions across automatic refresh and reopen" {
                 assert run_cli([root.clone(), "handoff", "fold-$i", "owl", "1", "private-draft"])? == 0
                 assert run_cli([root.clone(), "submit", "fold-$i", "owl", "1", "private-draft"])? == 0
                 assert run_cli([root.clone(), "done", "fold-$i", "owl", "1", "seal-$i"])? == 0
-                if i == 4 { assert !std.sys.Fs.read_text(file)?.contains("History (") }
+                if i == 4 { assert std.sys.Fs.read_text(file)?.contains("seal-3") }
             }
+            assert run_cli([root.clone(), "context", "fold-3", "--capability", "archive", "--limitation", "old detail"])? == 0
             let page = std.sys.Fs.read_text(file)?
             let previous: u64 = 0
-            for part in ["seal-2", "seal-4", "seal-0", "seal-5", "seal-1", "History (1)", "Page 1", "seal-3"] {
+            for part in ["seal-2", "seal-4", "seal-0", "seal-5", "seal-1"] {
                 let at = page.find(part)?
                 assert previous < at
                 previous = at
             }
-            assert !page.contains("private-draft")
+            assert page.contains("href='bboard-history-1.html'>History")
+            assert !page.contains("private-draft") && !page.contains("seal-3") && !page.contains("old detail")
+            let archive = std.sys.Fs.read_text(dir.join("fresh/bboard-history-1.html")?)?
+            assert archive.contains("href='bboard.html'") && archive.contains("seal-3") && !archive.contains("private-draft")
+            std.sys.Stdio.Capture.clear_stdout()
+            assert run_cli([root.clone(), "markdown"])? == 0
+            let md = std.sys.Stdio.Capture.stdout_text()?
+            assert md.contains("[History](bboard-history-1.html)") && !md.contains("seal-3")
+            assert md.find("seal-2")? < md.find("seal-4")?
             assert load_board(root)?.tasks[0].id == "fold-0"
             std.sys.Stdio.Capture.clear_stdout()
             assert run_cli([root.clone(), "html"])? == 0
@@ -47,17 +56,18 @@ test "history pages hundreds and searches before slicing" {
     let completed: Vec<u64> = []
     for i in 0..201 {
         let title = if i % 2 == 0 { "Amber" } else { "Blue" }
-        board.tasks.push(Task { title, landing: "seal-$i", ..view_example("fold-$i", "done") })
+        let tags: Vec<str> = if i % 2 == 0 { ["kit/amber", "team/wax"] } else { [] }
+        board.tasks.push(Task { title, tags, landing: "seal-$i", ..view_example("fold-$i", "done") })
         completed.push(i)
     }
     let page = view_snapshot(board, true, completed)
-    assert page.contains("History (196)")
-    assert page.split("<details name='history'>").len() == 9
-    assert page.find("seal-196<")? < page.find("Page 1")?
-    assert page.find("Page 1")? < page.find("seal-195<")?
-    assert page.find("seal-171<")? < page.find("Page 2")?
-    assert page.find("Page 2")? < page.find("seal-170<")?
-    assert page.find("Page 8")? < page.find("seal-0<")?
+    assert page.contains("Showing 5 of 201 done")
+    assert page.contains("seal-196<") && !page.contains("seal-195<") && !page.contains("fold-0<")
+    assert page.split("<details><summary id='task-").len() == 6
+    let index = view_index(board, completed, true)
+    let last_page = history_html(board, completed, index, 9)
+    assert last_page.contains("seal-0<") && !last_page.contains("seal-1<")
+    assert !last_page.contains("rel='next'") && last_page.contains("href='bboard-history-8.html'")
     assert !page.contains("<script") && !page.contains("display:none")
     let first = history_page(board, completed, HistoryQuery { page: 1, search: "" })
     assert first.total == 201 && first.count == 25
@@ -67,6 +77,8 @@ test "history pages hundreds and searches before slicing" {
     let .Some(query) = history_query(["root", "history", "--search", "AMBER", "--page", "2"]) else { assert false; return }
     let matches = history_page(board, completed, query)
     assert matches.total == 101 && matches.count == 25 && matches.tasks[0].id == "fold-150"
+    let filtered = history_page(board, completed, HistoryQuery { page: 2, search: "", tag: "team/wax" })
+    assert filtered.total == 101 && filtered.count == 25 && filtered.tasks[0].id == "fold-150"
     for term in ["fold-200", "paper", "seal-200"] {
         let result = history_page(board, completed, HistoryQuery { page: 1, search: term.clone() })
         assert result.tasks[0].id == "fold-200"
@@ -81,6 +93,8 @@ test "history refuses invalid or repeated options" {
     assert history_query(["root", "history", "--page", "1", "--page", "2"]) is .None
     assert history_query(["root", "history", "--search", " "]) is .None
     assert history_query(["root", "history", "--search"]) is .None
+    assert history_query(["root", "history", "--tag", "kit//blue"]) is .None
+    assert history_query(["root", "history", "--tag", "kit", "--tag", "blue"]) is .None
     assert history_query(["root", "history", "--other", "1"]) is .None
 }
 
@@ -151,12 +165,74 @@ test "history searches origin case-insensitively and separates add, propose and 
             std.sys.Stdio.Capture.clear_stdout()
             assert run_cli(["--help"])? == 0
             let help = std.sys.Stdio.Capture.stdout_text()?
-            assert help.contains("creation intake") && help.contains("origin or landing")
+            assert help.contains("creation intake") && help.contains("origin, landing or decline reason") && help.contains(HISTORY_USAGE)
 
             // Single-pass load_history fails closed on a damaged journal rather than returning empty intakes.
             std.sys.write_text(std.path.join(root, ".board-revision-99"), "")?
             let damaged: Option<HistoryPage> = try load_history(root, HistoryQuery { page: 1, search: "" })
             assert damaged.is_none()
         }
+    }
+}
+
+test "two repository tags follow one assignment without changing scope or legacy plans" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let root = dir.path()
+        let old = dir.join("decision-1.md")?
+        let original = r#"```json
+{"action":"add-plan","id":"seed","session":"","value":"Seed shelf","scope":"{\"scopes\":[\"repo/acme/reader\",\"rack\"],\"prerequisites\":[]}","assignment":0}
+```
+"#
+        std.sys.write_text(old, original)?
+        let reader = "repo/acme/reader"
+        let store = "repo/acme/store"
+        provide { std.sys.Stdio.Capture } {
+            assert run_cli([root.clone(), "claim", "seed", "owl"])? == 0
+            assert run_cli([root.clone(), "add", "link", "Connect shelves", "bridge", "--tag", reader.clone(), "--tag", store.clone()])? == 0
+            assert run_cli([root.clone(), "claim", "link", "yak"])? == 0
+            assert run_cli([root.clone(), "rescope", "link", "yak", "1", "bridge/cord"])? == 0
+            let b = load_board(root)?
+            assert b.tasks[0].tags.is_empty() && b.tasks[1].tags == [reader.clone(), store.clone()]
+            assert b.tasks[1].scopes == ["bridge/cord"] && b.tasks[1].assignment == 1
+            assert coordinator_summary(b).counts.total == 2 && coordinator_summary(b).active == ["seed", "link"]
+            assert std.sys.Fs.read_text(old)? == original
+            for tag in [reader.clone(), store.clone(), "repo/acme", "repo/acme/Reader"] {
+                std.sys.Stdio.Capture.clear_stdout()
+                assert run_cli([root.clone(), "active", "--tag", tag.clone()])? == 0
+                let tasks = std.json.decode<Vec<Task>>(std.sys.Stdio.Capture.stdout_text()?)?
+                if tag == reader || tag == store { assert tasks == [b.tasks[1].clone()] }
+                else { assert tasks.is_empty() }
+            }
+            assert run_cli([root.clone(), "add", "clash", "Cover", "rack/top", "--tag", "team/red"])? == 0
+            std.sys.Stdio.Capture.clear_stdout()
+            assert run_cli([root.clone(), "ready", "--tag", "team/red"])? == 0
+            assert std.sys.Stdio.Capture.stdout_text()?.trim() == "[]"
+            assert run_cli([root.clone(), "submit", "link", "yak", "1", "knot"])? == 0
+            assert run_cli([root.clone(), "done", "link", "yak", "1", "landed"])? == 0
+            assert run_cli([root.clone(), "propose", "cap", "Cap shelf", "cap", "--tag", reader.clone()])? == 0
+            assert run_cli([root.clone(), "decline", "cap", "Duplicate trim", "--if-revision", "9"])? == 0
+            let full = load_history(root, HistoryQuery { page: 1, search: "" })?
+            assert full.total == 2 && full.tasks[0].lane == "declined" && full.tasks[0].reason == "Duplicate trim"
+            assert full.tasks[1].lane == "done" && full.tasks[1].tags == [reader.clone(), store.clone()]
+            for tag in [reader.clone(), store.clone()] {
+                std.sys.Stdio.Capture.clear_stdout()
+                assert run_cli([root.clone(), "history", "--tag", tag.clone(), "--search", "LAND"])? == 0
+                let page = std.json.decode<HistoryPage>(std.sys.Stdio.Capture.stdout_text()?)?
+                assert page.total == 1 && page.tasks[0].id == "link"
+            }
+            let declines = load_history(root, HistoryQuery { page: 1, search: "trim", tag: reader })?
+            assert declines.total == 1 && declines.tasks[0].id == "cap"
+            assert load_history(root, HistoryQuery { page: 1, search: "", tag: "repo/acme" })?.total == 0
+        }
+    }
+}
+
+test "reject duplicate tags or malformed parts before changing a board" {
+    let b = Board { revision: 0, tasks: [] }
+    for tag in ["", "/kit", "kit/", "kit//blue", "kit/red blue", "kit/blue", "kit/<blue>"] {
+        let .Some(cmd) = parse_command(["root", "add", "t", "Tie", "cord", "--tag", "kit/blue", "--tag", tag.clone()]) else { assert false; return }
+        assert decide(b, cmd) is .Refused(_)
     }
 }

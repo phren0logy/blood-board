@@ -81,7 +81,7 @@ repository, run `bboard guide list` or `bboard guide <topic>` (`--guide` is an
 alias). Bare `guide` and `--guide` never read disk; to open a board directory
 named `guide`, pass a path with a directory separator such as `./guide`
 (`bboard ./guide add ...`, `bboard ./guide list`, `bboard ./guide mcp`).
-Check [reader compatibility](docs/proposals.md#journal-compatibility) before using `discover`.
+Check [reader compatibility](docs/proposals.md#journal-compatibility) before using `discover` or [tags](docs/workflow.md#filter-by-tag).
 
 ## Guides and references
 

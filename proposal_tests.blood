@@ -184,20 +184,22 @@ test "proposal CLI guards revisions and reopens a mixed journal without rewritin
             assert counts.total == 3 && counts.ready == 1
             let html = std.sys.Fs.read_text(dir.join("bboard.html")?)?
             let md = render_markdown(mixed)
-            assert html.contains("href='#proposed'") && html.contains("href='#declined'")
-            assert md.contains("## Proposals (1)") && md.contains("## Declined (1)") && md.contains("## Done (0)")
+            assert html.contains("href='#proposed'") && html.contains("href='bboard-history-1.html'")
+            assert md.contains("## Proposals (1)") && md.contains("1 declined") && md.contains("## Done (0)")
             for text in [html, md] {
-                assert text.contains("Cut &lt;cloth&gt;") && text.contains("Skip &lt;dye&gt;")
+                assert text.contains("Cut &lt;cloth&gt;") && !text.contains("Skip &lt;dye&gt;")
                 assert text.contains("Promote or decline")
             }
             std.sys.Stdio.Capture.clear_stdout()
+            let history = std.sys.Fs.read_text(dir.join("bboard-history-1.html")?)?
+            assert history.contains("Declined") && history.contains("Skip &lt;dye&gt;")
             assert run_cli([root.clone(), "active"])? == 0
             assert std.json.decode<Vec<Task>>(std.sys.Stdio.Capture.stdout_text()?)? == [mixed.tasks[0].clone()]
             assert run_cli([root.clone(), "promote", "sail", "Need shade", "--if-revision", "4"])? == 0
             assert run_cli([root.clone(), "decline", "sail", "Too late", "--if-revision", "5"])? == 1
-            let completed: Vec<u64> = []
-            let saved = replay(root, mut completed)?
-            assert completed.is_empty() && saved.revision == 5
+            let closed: Vec<u64> = []
+            let saved = replay(root, mut closed)?
+            assert closed == [2] && saved.revision == 5
             assert saved.tasks[1].lane == "ready" && saved.tasks[1].note == "Need shade"
             assert wait_reason(saved, saved.tasks[1]) == "waiting for prerequisite loom"
             assert std.sys.Fs.read_text(first)? == old

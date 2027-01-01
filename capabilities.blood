@@ -121,6 +121,8 @@ priv struct ShownTask {
     @std.Json(omit_empty)
     pub origin: str = ""
     @std.Json(omit_empty)
+    pub tags: Vec<str> = []
+    @std.Json(omit_empty)
     pub capability: str = ""
     @std.Json(omit_empty)
     pub evidence_level: str = ""
@@ -323,18 +325,26 @@ priv fn build_capabilities(board: Board, contexts: Map<str, CardContext>, filter
     report
 }
 
-priv fn capabilities_html(root: str, board: Board) -> str needs { std.sys.Fs } {
+priv fn capabilities_html(root: str, board: Board, recent: Vec<u64>) -> str needs { std.sys.Fs } {
     let contexts = read_context(root) catch {
         std.sys.IoError { .. } | std.Malformed { .. } => return "<section id='capabilities' class='capabilities' tabindex='-1'><h2>Capabilities</h2><p>Capability context unavailable.</p></section>"
     }
-    render_capabilities_html(build_capabilities(board, contexts))
+    if contexts.len() == 0 { return "" }
+    // Restrict evidence, limitations and group names as well as the card list.
+    let visible = Board { revision: board.revision, tasks: [] }
+    for i in 0..board.tasks.len() {
+        let task = board.tasks[i]
+        if task.lane == "declined" || (task.lane == "done" && !recent.contains(i)) { continue }
+        visible.tasks.push(task.clone())
+    }
+    render_capabilities_html(build_capabilities(visible, contexts))
 }
 
 priv fn render_capabilities_html(report: CapabilitiesReport) -> str {
     if report.capabilities.is_empty() { return "" }
     let out = "<section id='capabilities' class='capabilities' tabindex='-1'>"
     out.push("<h2>Capabilities <span>${report.capabilities.len()}</span></h2>")
-    out.push("<p>Grouped by optional capability context. Done cards do not automatically complete a capability; historical unknowns stay unknown.</p>")
+    out.push("<p>Only cards shown on this board are grouped here. Use bboard DIRECTORY capabilities for all evidence. Done cards do not automatically complete a capability.</p>")
     for group in report.capabilities {
         let name = view_text(group.capability, true)
         let ec = group.evidence_counts
@@ -370,7 +380,7 @@ priv fn shown_task(task: Task, state: ContextState) -> ShownTask {
         submission: task.submission.clone(), landing: task.landing.clone(),
         assignment: task.assignment, handoff: task.handoff.clone(),
         scopes: task.scopes.clone(), prerequisites: task.prerequisites.clone(),
-        origin: task.origin.clone()
+        origin: task.origin.clone(), tags: task.tags.clone()
     }
     if state.contexts.lookup(task.id) is .Some(ctx) {
         base.capability = ctx.capability.clone()
@@ -480,8 +490,8 @@ priv fn capabilities_cli(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio
         .Valid { entry } => entry
         .Invalid { error, next } => return reject(error, next)
     }
-    let completed: Vec<u64> = []
-    let b = replay(root, mut completed)?
+    let closed: Vec<u64> = []
+    let b = replay(root, mut closed)?
     let idx = task_index(b, entry.id)
     if idx == b.tasks.len() {
         return reject("Unknown task ID", "Inspect existing cards with list or show before adding context.")
@@ -494,7 +504,7 @@ priv fn capabilities_cli(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio
     let ctx = state.contexts.get(entry.id) ?? CardContext {}
     let task = b.tasks[idx]
     let warning = ""
-    refresh_view(root, b, completed) catch {
+    refresh_view(root, b, closed) catch {
         std.sys.IoError { .. } => {
             warning = std.json.encode(ViewWarning {
                 warning: "Context saved, but bboard.html could not be refreshed.",

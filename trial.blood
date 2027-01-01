@@ -350,8 +350,8 @@ priv fn run_trial(args: Vec<str>, window: ActivityWindow) -> u8
             record_stop(mut times, card, action, at)
         }
     }
-    let completed: Vec<u64> = []
-    let b = replay_with(args[0], mut completed) { _, c, _ => collect_evidence(mut facts, mut times, c) }?
+    let closed: Vec<u64> = []
+    let b = replay_with(args[0], mut closed) { _, c, _ => collect_evidence(mut facts, mut times, c) }?
     for t in rows {
         let .Ok(e) = try facts.get("${t.id}:${t.assignment}") else { fail std.Malformed { at: 0 } }
         if !e.granted { fail std.Malformed { at: 0 } }

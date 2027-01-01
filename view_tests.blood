@@ -83,7 +83,7 @@ test "task text cannot insert tags or Markdown blocks and images" {
     assert !markdown.contains("![x]")
 }
 
-test "long history folds without dropping tasks" {
+test "five landings fit on the board" {
     let tasks: Vec<Task> = []
     for i in 0..5 { tasks.push(view_example("map-$i", "done")) }
     let page = render_html(Board { revision: 20, tasks })
@@ -161,7 +161,7 @@ test "supervision puts decisions first and counts only claimable work as ready" 
     }
 }
 
-test "supervision keeps every landing visible without assuming completion order" {
+test "without journal order the board shows a bounded sample in task order" {
     let tasks: Vec<Task> = []
     for i in 0..6 {
         tasks.push(Task { landing: "stamp-$i", submission: "draft-$i", handoff: "hidden-proof",
@@ -170,7 +170,8 @@ test "supervision keeps every landing visible without assuming completion order"
     let board = Board { revision: 30, tasks }
     let page = render_html(board)
     let md = render_markdown(board)
-    for i in 0..6 {
+    assert !page.contains("stamp-5") && !md.contains("draft-5")
+    for i in 0..5 {
         assert page.contains("stamp-$i</bdi></summary>")
         assert md.contains("stamp-$i")
         assert md.contains("draft-$i")
@@ -239,15 +240,28 @@ test "Sonar leads with compatible work and keeps context below the queue" {
     assert page.contains("default-src 'none'") && !page.contains("<script")
 }
 
-test "Sonar history uses native pages with bounded completion ranges" {
+test "history links board and archive cards across page boundaries" {
     let board = Board { revision: 124, tasks: [] }
     let completed: Vec<u64> = []
     for i in 0..31 {
         board.tasks.push(view_example("shell-$i", "done"))
         completed.push(i)
     }
-    let page = view_snapshot(board, true, completed)
-    assert page.contains("Page 1 · 6–30") && page.contains("Page 2 · Completion 31")
+    board.tasks.push(Task { origin: "shell-1", ..view_example("wave", "working") })
+    board.tasks[30].prerequisites = ["shell-0"]
+    board.tasks[5].origin = "wave"
+    let page = snapshot_with_extras(board, true, completed, "", "", true)
+    assert page.contains("href='bboard-history-2.html#task-1'") && !page.contains("id='task-1'")
+    assert !view_snapshot(board, true, completed).contains("href='#task-1'")
+    let index = view_index(board, completed, true)
+    let first = history_html(board, completed, index, 1)
+    let last = history_html(board, completed, index, 2)
+    assert first.contains("Page 1 · 1–25") && last.contains("Page 2 · 26–31")
+    assert first.contains("rel='next' href='bboard-history-2.html'") && !first.contains("rel='prev'")
+    assert last.contains("rel='prev' href='bboard-history-1.html'") && !last.contains("rel='next'")
+    assert first.contains("href='bboard-history-2.html#task-0'") && last.contains("id='task-0'")
+    assert last.contains("href='bboard.html#task-31'") && page.contains("id='task-31'")
+    assert !first.contains("shell-5<") && last.contains("shell-5<")
     assert !page.contains("::details-content") && !page.contains("checkbox")
 }
 

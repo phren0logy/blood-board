@@ -5,12 +5,14 @@ priv const HISTORY_SIZE: u64 = 25
 priv struct HistoryQuery {
     pub page: u64
     pub search: str
+    pub tag: str = ""
 }
 
 priv fn history_query(args: Vec<str>) -> Option<HistoryQuery> {
     if args[0].is_empty() { return .None }
     let page: u64 = 0
     let search = ""
+    let tag = ""
     let i: u64 = 2
     while i < args.len() {
         if i + 1 == args.len() { return .None }
@@ -18,18 +20,25 @@ priv fn history_query(args: Vec<str>) -> Option<HistoryQuery> {
         if args[i] == "--page" && page == 0 && !value.starts_with("+") {
             page = std.num.parse_u64(value) ?? 0
             if page == 0 { return .None }
+        } else if args[i] == "--tag" && tag.is_empty() && valid_tag(value) {
+            tag = value.clone()
         } else if args[i] == "--search" && search.is_empty() && !value.trim_view().is_empty() {
             search = std.text.ascii_lower_str(value)
         } else { return .None }
         i += 2
     }
     if page == 0 { page = 1 }
-    .Some(HistoryQuery { page, search })
+    .Some(HistoryQuery { page, search, tag })
 }
 
 @derive(std.Json)
 priv struct HistoryEntry {
     pub id: str
+    pub lane: str
+    @std.Json(omit_empty)
+    pub reason: str = ""
+    @std.Json(omit_empty)
+    pub tags: Vec<str> = []
     pub title: str
     pub scope: str
     pub scopes: Vec<str>
@@ -59,25 +68,28 @@ priv fn task_intake(task: Task, intakes: Map<str, str>) -> str {
 
 priv fn load_history(root: str, query: HistoryQuery) -> HistoryPage
     needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
-    let completed: Vec<u64> = []
+    let closed: Vec<u64> = []
     let intakes: Map<str, str> = Map.new()
-    let board = replay_with(root, mut completed) { _, command, _ =>
+    let board = replay_with(root, mut closed) { _, command, _ =>
         let intake = creation_intake(command.action)
         if !intake.is_empty() { intakes.insert(command.id.clone(), intake) }
     }?
-    history_page(board, completed, query, intakes)
+    history_page(board, closed, query, intakes)
 }
 
-priv fn history_page(board: Board, completed: Vec<u64>, query: HistoryQuery, intakes: Map<str, str> = Map.new()) -> HistoryPage {
+priv fn history_page(board: Board, closed: Vec<u64>, query: HistoryQuery, intakes: Map<str, str> = Map.new()) -> HistoryPage {
     let tasks: Vec<HistoryEntry> = []
     let total: u64 = 0
-    for offset in 0..completed.len() {
-        let i = completed[completed.len() - 1 - offset]
+    for offset in 0..closed.len() {
+        let i = closed[closed.len() - 1 - offset]
         let t = board.tasks[i]
+        if !matches_tag(t, query.tag) { continue }
+        let reason = if t.lane == "declined" { t.note.clone() } else { "" }
         if !query.search.is_empty() && !std.text.ascii_lower_str(t.id).contains(query.search)
             && !std.text.ascii_lower_str(t.title).contains(query.search)
             && !std.text.ascii_lower_str(t.scope).contains(query.search)
             && !std.text.ascii_lower_str(t.origin).contains(query.search)
+            && !std.text.ascii_lower_str(reason).contains(query.search)
             && !std.text.ascii_lower_str(t.landing).contains(query.search) { continue }
         let page = total / HISTORY_SIZE + 1
         total += 1
@@ -85,7 +97,7 @@ priv fn history_page(board: Board, completed: Vec<u64>, query: HistoryQuery, int
         tasks.push(HistoryEntry {
             id: t.id.clone(), title: t.title.clone(), scope: t.scope.clone(),
             scopes: t.scopes.clone(), prerequisites: t.prerequisites.clone(),
-            origin: t.origin.clone(),
+            origin: t.origin.clone(), lane: t.lane.clone(), reason, tags: t.tags.clone(),
             intake: task_intake(t, intakes),
             session: t.session.clone(), assignment: t.assignment,
             submission: if t.submission == t.handoff { "" } else { t.submission.clone() },

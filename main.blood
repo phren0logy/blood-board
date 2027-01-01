@@ -28,12 +28,14 @@ priv const AVOID_LABEL_HELP: str = "Supply a nonblank single-line label without 
 priv const SHOW_USAGE: str = "show ID [--assignment N [--expect VALUE]]"
 priv const CHANGES_USAGE: str = "changes --since REV [--only ID]... [--assignment N [--expect VALUE]]"
 priv const EXPECT_HELP: str = "Use a positive assignment number and an optional nonblank single line of at most 512 bytes for exact comparison with the latest submission and landing."
+priv const TAG_HELP: str = "Use distinct slash-separated tags with 1-64 ASCII letters, digits, dots, underscores or hyphens per part. Tags never hold scopes."
+priv const HISTORY_USAGE: str = "history [--search TERM] [--tag TAG] [--page N]"
 priv const SCOPE_INTAKE_HELP: str = "SCOPE is the first label in scopes. Repeat --scope for additional labels. The display scope is joined automatically."
 
 priv fn cli_commands() -> Vec<CliCommand> {
     [
         CliCommand { action: "mcp", section: "Planning & inspection", usage: "mcp [--write]", summary: "Serve one existing board on stdio (read-only by default; needs saved CLI decision). See bboard guide mcp." },
-        CliCommand { action: "ready", section: "Planning & inspection", usage: "ready", summary: "JSON tasks available to claim (excludes held slash overlaps)." },
+        CliCommand { action: "ready", section: "Planning & inspection", usage: "ready [--tag TAG]", summary: "JSON tasks available to claim (excludes held slash overlaps)." },
         CliCommand { action: "scope-check", section: "Planning & inspection", usage: "scope-check ID [--prefix P] [--stdin|--stdin-nul|--patch] [LABEL]...", summary: "Compare labels or piped git diff (<=1 MiB) with scopes; never runs git or claims. See bboard guide scopes.\n    Example: git diff -z --name-status | bboard DIR scope-check kite --prefix workshop --stdin-nul" },
         CliCommand { action: "next", section: "Planning & inspection", usage: "next --limit N", summary: "Up to N disjoint ready tasks with slash overlap checks, oldest first (N > 0)." },
         CliCommand { action: "plan", section: "Planning & inspection", usage: PLAN_USAGE, summary: "Advisory JSON batch with slash overlap checks and a positive limit. $HELD_HELP\n    Repeat --avoid-scope to skip overlapping tasks in plan or recommend. $AVOID_HELP" },
@@ -45,18 +47,18 @@ priv fn cli_commands() -> Vec<CliCommand> {
         CliCommand { action: "wake", section: "Planning & inspection", usage: "wake --since REV [--only ID]...", summary: "Dry-run wake check for newly eligible claims or unhandled submissions." },
         CliCommand { action: "watch", section: "Planning & inspection", usage: "watch --state PATH --only ID... [--rebind] [--interval-ms N] [--max-polls N|--once]", summary: "Watch journal with bound --only set (plain watch creates no state; --rebind changes set)." },
         CliCommand { action: "wake-ack", section: "Planning & inspection", usage: "wake-ack --state PATH --key KEY --only ID... [--rebind]", summary: "Acknowledge one wake key (creates/updates bound state; --rebind changes set)." },
-        CliCommand { action: "proposals", section: "Planning & inspection", usage: "proposals", summary: "JSON revision and pending tasks in creation order." },
+        CliCommand { action: "proposals", section: "Planning & inspection", usage: "proposals [--tag TAG]", summary: "JSON revision and pending tasks in creation order." },
         CliCommand { action: "capabilities", section: "Planning & inspection", usage: "capabilities [--capability NAME]", summary: "Group cards by optional capability with evidence levels and limitations.\n    NAME uses 1-64 ASCII letters, digits, dots, underscores or hyphens (e.g. echo-map)." },
         CliCommand { action: "context", section: "Planning & inspection", usage: "context ID [--capability NAME] [--evidence-level LEVEL] [--evidence TEXT] [--limitation TEXT]", summary: "Append card context to .board-context.jsonl without changing journal revision." },
-        CliCommand { action: "history", section: "Planning & inspection", usage: "history [--search TERM] [--page N]", summary: "Completed tasks newest first with creation intake, 25/page (--search matches ID, title, scope, origin or landing)." },
-        CliCommand { action: "active", section: "Planning & inspection", usage: "active", summary: "Unfinished JSON tasks with private handoffs." },
-        CliCommand { action: "list", section: "Planning & inspection", usage: "list", summary: "Human summary of unfinished tasks." },
+        CliCommand { action: "history", section: "Planning & inspection", usage: HISTORY_USAGE, summary: "Done and declined tasks with creation intake, newest first, 25/page. Filter by exact tag or search ID, title, scope, origin, landing or decline reason." },
+        CliCommand { action: "active", section: "Planning & inspection", usage: "active [--tag TAG]", summary: "Unfinished JSON tasks with private handoffs." },
+        CliCommand { action: "list", section: "Planning & inspection", usage: "list [--tag TAG]", summary: "Human summary of unfinished tasks." },
         CliCommand { action: "show", section: "Planning & inspection", usage: SHOW_USAGE, summary: "JSON task with private assignment history and linked capability/evidence context. $EXPECT_HELP" },
-        CliCommand { action: "json", section: "Planning & inspection", usage: "json", summary: "Full board with revision." },
+        CliCommand { action: "json", section: "Planning & inspection", usage: "json [--tag TAG]", summary: "Board with revision. All --tag filters match one exact, case-sensitive tag." },
 
-        CliCommand { action: "add", section: "Lifecycle & mutations", usage: "add ID TITLE SCOPE [--scope LABEL]... [--after ID]...", summary: "Add a ready task; every --after task must be done before claim. $SCOPE_INTAKE_HELP" },
-        CliCommand { action: "propose", section: "Lifecycle & mutations", usage: "propose ID TITLE SCOPE [--scope LABEL]... [--after ID]...", summary: "Record an idea without assigning work or holding scopes. $SCOPE_INTAKE_HELP" },
-        CliCommand { action: "discover", section: "Lifecycle & mutations", usage: "discover ID TITLE SCOPE --from EXISTING_ID [--scope LABEL]... [--after ID]...", summary: "Propose follow-up work with durable origin distinct from --after. $SCOPE_INTAKE_HELP" },
+        CliCommand { action: "add", section: "Lifecycle & mutations", usage: "add ID TITLE SCOPE [--scope LABEL]... [--after ID]... [--tag TAG]...", summary: "Add a ready task; every --after task must be done before claim. $SCOPE_INTAKE_HELP\n    For add, propose and discover, upgrade readers and writers before the first --tag. $TAG_HELP" },
+        CliCommand { action: "propose", section: "Lifecycle & mutations", usage: "propose ID TITLE SCOPE [--scope LABEL]... [--after ID]... [--tag TAG]...", summary: "Record an idea without assigning work or holding scopes. $SCOPE_INTAKE_HELP" },
+        CliCommand { action: "discover", section: "Lifecycle & mutations", usage: "discover ID TITLE SCOPE --from EXISTING_ID [--scope LABEL]... [--after ID]... [--tag TAG]...", summary: "Propose follow-up work with durable origin distinct from --after. $SCOPE_INTAKE_HELP" },
         CliCommand { action: "promote", section: "Lifecycle & mutations", usage: "promote ID REASON --if-revision N", summary: "Promote a pending proposal into Ready (use revision from proposals)." },
         CliCommand { action: "decline", section: "Lifecycle & mutations", usage: "decline ID REASON --if-revision N", summary: "Permanently decline a pending proposal (use revision from proposals)." },
         CliCommand { action: "claim", section: "Lifecycle & mutations", usage: "claim ID SESSION [--if-revision N]", summary: "Claim a ready task with slash-overlap checks and optional revision guard." },
@@ -69,9 +71,9 @@ priv fn cli_commands() -> Vec<CliCommand> {
         CliCommand { action: "return", section: "Lifecycle & mutations", usage: "return ID SESSION N REASON", summary: "Return reviewed work for correction." },
         CliCommand { action: "done", section: "Lifecycle & mutations", usage: "done ID SESSION N EVIDENCE", summary: "Close reviewed work with independently verified landing evidence." },
 
-        CliCommand { action: "html", section: "Views, activity & trials", usage: "html", summary: "Write an HTML snapshot to stdout." },
-        CliCommand { action: "markdown", section: "Views, activity & trials", usage: "markdown", summary: "Write a Markdown snapshot to stdout." },
-        CliCommand { action: "enable-view", section: "Views, activity & trials", usage: "enable-view", summary: "Create or refresh bboard.html and update it on saves." },
+        CliCommand { action: "html", section: "Views, activity & trials", usage: "html", summary: "Print current work and up to five recent landings as HTML." },
+        CliCommand { action: "markdown", section: "Views, activity & trials", usage: "markdown", summary: "Print the same board as Markdown." },
+        CliCommand { action: "enable-view", section: "Views, activity & trials", usage: "enable-view", summary: "Publish bboard.html and separate history pages. Refresh on saves." },
         CliCommand { action: "enable-activity", section: "Views, activity & trials", usage: "enable-activity", summary: "Start optional local activity capture (run before dispatch for trial windows)." },
         CliCommand { action: "observe", section: "Views, activity & trials", usage: "observe ALIAS ID PHASE", summary: "Append an activity observation without changing the board." },
         CliCommand { action: "activity", section: "Views, activity & trials", usage: "activity [--since UTC] [--until UTC]", summary: "Handoffs and open counts by observed agent and job phase (UTC seconds)." },
@@ -206,6 +208,13 @@ Invented multi-step workflow:
   6. Poll deltas and search history:
      bboard DIR changes --since 3
      bboard DIR history --search kite
+     Use --tag on add, propose or discover after upgrading all readers and writers.
+     bboard DIR add spool "Wind cord" craft/cord --tag kit/kite --tag team/blue
+     bboard DIR active --tag team/blue
+     bboard DIR history --tag kit/kite
+     Each filter matches an exact tag. Shared tags never block claims.
+     Run bboard DIR enable-view for a board with the latest five landings and
+     linked history pages. History includes declined proposals and done tasks.
 
 Directory named "guide" (./guide path escape):
   Bare top-level `bboard guide ...` and `bboard --guide ...` are reserved for offline guides and
@@ -426,6 +435,7 @@ priv fn parse_command(args: Vec<str>) -> Option<Command> {
                 if i + 1 == count { return .None }
                 match args[i] {
                     "--scope" => plan.scopes.push(args[i + 1].clone())
+                    "--tag" => plan.tags.push(args[i + 1].clone())
                     "--after" => plan.prerequisites.push(args[i + 1].clone())
                     "--from" if action == "discover" && !saw_from => {
                         saw_from = true
@@ -455,12 +465,13 @@ priv fn claimable(b: Board, t: Task) -> bool {
     t.lane == "ready" && wait_reason(b, t).is_empty() && held_conflict(b, t).is_empty()
 }
 
-priv fn list_tasks(b: Board) -> str {
+priv fn list_tasks(b: Board, tag: str = "") -> str {
     let lines = ""
     for t in b.tasks {
-        if !unfinished_work(t) { continue }
+        if !unfinished_work(t) || !matches_tag(t, tag) { continue }
         lines.push("${t.id}\t${t.lane}\t${t.scope}\t${t.title}")
         if !t.session.is_empty() { lines.push("\t${t.session} #${t.assignment}") }
+        if !t.tags.is_empty() { lines.push("\t${std.text.join(t.tags, ", ")}") }
         if !t.note.is_empty() { lines.push("\t${t.note}") }
         lines.push("\n")
     }
@@ -499,8 +510,8 @@ priv fn show_history(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } f
     }
     let id = args[2]
     let history: Vec<AssignmentHistory> = []
-    let completed: Vec<u64> = []
-    let board = replay_with(args[0], mut completed) { before, command, after =>
+    let closed: Vec<u64> = []
+    let board = replay_with(args[0], mut closed) { before, command, after =>
         if command.id == id {
             record_assignment(mut history, record_change(before, command, after), command.value)
         }
@@ -811,14 +822,20 @@ priv fn run_cli(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys
     }
     if args.len() >= 2 && args[1] == "history" {
         let .Some(query) = history_query(args) else {
-            return reject("Invalid history arguments", "Run bboard DIRECTORY history [--search TERM] [--page N] with a positive page number.")
+            return reject("Invalid history arguments", "Run bboard DIRECTORY $HISTORY_USAGE with a positive page number. $TAG_HELP")
         }
         return output(std.json.encode(load_history(args[0], query)?))?
     }
-    let completed: Vec<u64> = []
+    let closed: Vec<u64> = []
     let expected: Option<u64> = .None
     let review = args.len() >= 2 && proposal_decision(args[1])
-    let parsed = if args.len() >= 2 && args[1] == "rescope" {
+    let tag = ""
+    let parsed = if args.len() == 4 && args[2] == "--tag" &&
+        (args[1] == "active" || args[1] == "list" || args[1] == "ready" || args[1] == "json" || args[1] == "proposals") {
+        if !valid_tag(args[3]) { return reject("Invalid tag", TAG_HELP) }
+        tag = args[3].clone()
+        parse_command(args.slice(0, 2))
+    } else if args.len() >= 2 && args[1] == "rescope" {
         parse_rescope(args, mut expected)
     } else if review || (args.len() > 4 && args[1] == "claim") {
         let usage = if review {
@@ -842,27 +859,33 @@ priv fn run_cli(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys
             return reject("Invalid rescope arguments", "Supply ID, owner SESSION and N for active tasks, then all scopes. Unclaimed tasks require --if-revision REV. See bboard --help.")
         }
         if args.len() >= 2 && args[1] == "discover" {
-            return reject("Invalid discover arguments", "Use discover ID TITLE SCOPE --from EXISTING_ID [--scope LABEL]... [--after ID]...")
+            return reject("Invalid discover arguments", "Use discover ID TITLE SCOPE --from EXISTING_ID [--scope LABEL]... [--after ID]... [--tag TAG]...")
         }
         return reject("Invalid command, arguments or assignment number", "Run bboard --help for usage. N must be an unsigned integer.")
     }
     let root = args[0].clone()
-    let b = replay(root, mut completed)?
+    let b = replay(root, mut closed)?
     match cmd.action {
         "summary" => output(std.json.encode(coordinator_summary(b)))?
         "proposals" => output(std.json.encode(Board {
-            revision: b.revision, tasks: b.tasks.filter { t => t.lane == "proposed" }
+            revision: b.revision, tasks: b.tasks.filter { t => t.lane == "proposed" && matches_tag(t, tag) }
         }))?
-        "list" => output(list_tasks(b))?
-        "json" => output(std.json.encode(b))?
-        "html" => output(journal_html(root, b, completed))?
+        "list" => output(list_tasks(b, tag))?
+        "json" => {
+            if tag.is_empty() { return output(std.json.encode(b))? }
+            output(std.json.encode(Board { revision: b.revision, tasks: b.tasks.filter { t => matches_tag(t, tag) } }))?
+        }
+        "html" => output(journal_html(root, b, closed, history_linked(root)?))?
         "enable-view" => {
-            enable_view(root, b, completed)?
+            enable_view(root, b, closed)?
             output("{\"view\":\"$VIEW_FILE\",\"revision\":${b.revision}}")?
         }
-        "markdown" => output(render_markdown(b))?
-        "active" => output(std.json.encode(b.tasks.filter { t => unfinished_work(t) }))?
-        "ready" => output(std.json.encode(b.tasks.filter { t => claimable(b, t) }))?
+        "markdown" => {
+            if closed.is_empty() { return output(render_markdown(b))? }
+            output(snapshot_with_extras(b, false, closed, "", "", history_linked(root)?))?
+        }
+        "active" => output(std.json.encode(b.tasks.filter { t => unfinished_work(t) && matches_tag(t, tag) }))?
+        "ready" => output(std.json.encode(b.tasks.filter { t => matches_tag(t, tag) && claimable(b, t) }))?
         _ => {
             match decide_live(b, cmd, expected) {
                 .Refused(reason) => {
@@ -881,7 +904,7 @@ priv fn run_cli(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys
                     reject(reason, "Check bboard DIRECTORY show ID and bboard DIRECTORY active before issuing a new command.")
                 }
                 .Applied(after) => {
-                    match commit_change(root, b, cmd, after, mut completed)? {
+                    match commit_change(root, b, cmd, after, mut closed)? {
                         .Conflict => return reject("Board changed before save", "Reload with bboard DIRECTORY json and reconcile the change before continuing.")
                         .Saved => ()
                         .StaleView => std.sys.Stdio.eprintln(std.json.encode(ViewWarning {
@@ -901,7 +924,7 @@ priv enum Publication { Conflict, Saved, StaleView }
 
 // Serialize the snapshot check through the last optional side effect. Lock
 // the directory itself so a refusal never needs to create a lock file.
-priv fn commit_change(root: str, before: Board, cmd: Command, after: Board, mut completed: Vec<u64>,
+priv fn commit_change(root: str, before: Board, cmd: Command, after: Board, mut closed: Vec<u64>,
     identity: Option<std.sys.FileId> = .None) -> Publication
     needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, std.Malformed } {
     if std.os.target() == .Linux {
@@ -916,20 +939,21 @@ priv fn commit_change(root: str, before: Board, cmd: Command, after: Board, mut 
             std.sys.IoError { kind: .WouldBlock, .. } => return .Conflict
             e => fail e
         }
-        return publish_change(root, before, cmd, after, mut completed)?
+        return publish_change(root, before, cmd, after, mut closed)?
     }
-    publish_change(root, before, cmd, after, mut completed)?
+    publish_change(root, before, cmd, after, mut closed)?
 }
 
-priv fn publish_change(root: str, before: Board, cmd: Command, after: Board, mut completed: Vec<u64>)
+priv fn publish_change(root: str, before: Board, cmd: Command, after: Board, mut closed: Vec<u64>)
     -> Publication needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, std.Malformed } {
     if !save_board(root, before, cmd, after)? { return .Conflict }
     if is_transition(cmd.action) {
         // Optional capture cannot invalidate a saved decision.
         let _ = observe(root, alias: "@", card: cmd.id.clone(), phase: cmd.action.clone()) ?? false
     }
-    if cmd.action == "done" { completed.push(task_index(after, cmd.id)) }
-    refresh_view(root, after, completed) catch {
+    let previous_count = closed.len()
+    record_closure(mut closed, after, cmd)
+    refresh_view(root, after, closed, closed.len() != previous_count) catch {
         std.sys.IoError { .. } => return .StaleView
     }
     .Saved

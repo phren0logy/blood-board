@@ -5,10 +5,11 @@
 Run `./bboard "$root" enable-view` once to write `$root/bboard.html` at the
 current revision and create an empty `.board-view` marker (works on a new
 folder too). It prints the filename and revision as JSON and adds no decision.
-While the marker exists, every successful CLI change atomically replaces
-`bboard.html` using the same renderer as `html`. Remove `.board-view` to stop
-updates; the last HTML file stays until removed. Older `board.html` files stay
-untouched.
+While the marker exists, each saved decision refreshes `bboard.html`.
+Reserve `bboard-history-N.html` in the same directory for the history pages.
+`enable-view` rebuilds them, as does each new landing or decline. Each file
+is replaced atomically. A refresh can stop between files. Remove `.board-view`
+to stop updates. Existing pages stay on disk.
 
 * Select the compatible count to jump to Ready. **In this plan** marks cards
   that fit together in the oldest-first plan. Ready alternatives can be claimed
@@ -28,10 +29,14 @@ untouched.
 * Use the status links to jump to each lane or to Capabilities when present.
   In progress means someone claimed the task. The snapshot cannot show
   whether they are still working.
-* Done shows the five latest landings. Open **History** and choose a range
-  to browse older completions, 25 per page. Browser Find can skip closed
-  details. Search across all completions with
-  `./bboard "$root" history --search TERM`.
+* Done shows the five latest landings. **History** opens a separate page
+  with up to 25 completed or declined tasks, newest first. Follow **Older**,
+  **Newer** or **Back to board**. History shows the revision at its last
+  refresh. Search all pages with `./bboard "$root" history --search TERM`.
+  Add `--tag TAG` for an [exact match](workflow.md#filter-by-tag).
+* `html` and `markdown` print the current board. When automatic history
+  pages exist, save exports beside those pages so relative links work.
+  The HTML board also includes recorded activity when available.
 * Reload the local file in your browser to see updates—there is no background
   process. Reads and refused commands do not touch the page.
 
@@ -55,14 +60,16 @@ so existing journals stay readable and older clients safely ignore it.
 submission evidence, keep historical cards without context ungrouped and
 `unknown`, and never treat `done` cards as automatic capability completion.
 When automatic HTML views are enabled (`.board-view`), `context` refreshes
-`bboard.html` to include the Capabilities section.
+`bboard.html`. Its Capabilities section covers only the cards shown on the
+board. Use `capabilities` for all cards.
+
 * On Linux, this version serializes CLI and MCP decision saves through the
   refresh with a nonblocking directory lock. Keep manual view changes separate,
   use one coordinator and compare the displayed revision with `json` if unsure;
   the journal is authoritative.
 * If a refresh fails after a save, the command still exits 0, prints the saved
   task JSON and writes a JSON warning to stderr. **Do not repeat the change.**
-  Check folder permissions so `bboard.html` can be replaced, then rerun
+  Check folder permissions for the board and history pages, then rerun
   `enable-view`. For a one-time snapshot, use `html` or `markdown`.
 
 ## Journal recovery
