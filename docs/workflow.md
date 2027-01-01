@@ -53,8 +53,13 @@ overlapping paths or shared interfaces a common label, even across checkouts.
   held-scope and slash-overlap checks as `plan`, ranking independent claimable
   tasks by how many direct `ready` dependents completing each task would make
   claimable right now. Creation order breaks ties. JSON includes `revision`,
-  `selected`, `picks` (with `frees_count`, `frees` and `reason`) and `blocked`
-  alternatives.
+  `selected`, `picks` (with `frees_count`, `frees` and `reason`), `blocked`
+  tasks and `alternatives` (`replaces`, `narrower`, `selected`, `frees_count`,
+  `reason` and `next`) whenever a selected broad pick crowds out two or more
+  mutually compatible narrower tasks that fit alongside the remaining picks.
+  Default `selected` ordering never changes automatically; claim from an
+  alternative `selected` set one task at a time with `--if-revision` and rerun
+  `recommend` before each next claim.
 
 ## Claim, hand off and finish
 
@@ -121,8 +126,10 @@ overlapping paths or shared interfaces a common label, even across checkouts.
     the mutually compatible `independent_choices` from `recommend` count.
     Four such choices leave two places to fill. Held scopes, proposals and
     waiting tasks contribute nothing. This greedy selection can miss a
-    better combination. Supply a positive count up to 9223372036854775807
-    or omit the writer count to leave `refill` null.
+    better combination; when a broad pick crowds out multiple mutually
+    compatible narrower tasks, `summary`, `next` and `refill.next` point to
+    `recommend` `alternatives`. Supply a positive count up to
+    9223372036854775807 or omit the writer count to leave `refill` null.
   * `integration_candidates` lists each waiting task whose remaining
     prerequisites are all in review. Check the IDs in `awaiting_review`,
     verify the submissions and record each landing or return. Replan before

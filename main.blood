@@ -20,6 +20,7 @@ Quick workflow (prefer bounded plan/recommend and changes --since N for routine 
                             Repeat --only to restrict candidates in creation order
   recommend [--limit N] [--only ID]...
                             Independent claimable tasks ranked by freed direct dependents
+                            Surfaces safe narrower alternative sets when a broad pick crowds out compatible work
   reserve --lead NAME TARGET available|held (--empty | --only ID [--only ID]...) [--sample ID]...
                             Repeat --lead for independent plans, disjoint joint and two-batch shortfall at one revision
   summary                   JSON counts, task IDs and reasons by status

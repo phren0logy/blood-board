@@ -659,3 +659,76 @@ test "MCP and CLI health expose no-ready-work resume guidance without leaking pr
         }
     }
 }
+
+test "MCP and CLI recommend surface crowd-out alternatives and help across reopen without private data" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let root = dir.join("harbor-crowd")?
+        provide { std.sys.Stdio.Capture } {
+            assert run_cli(["--help"])? == 0
+            let help_text = std.sys.Stdio.Capture.stdout_text()?
+            assert help_text.contains("Surfaces safe narrower alternative sets")
+            std.sys.Stdio.Capture.clear_stdout()
+
+            assert run_cli([root.clone(), "add", "rig", "Overhaul rig", "rigging"])? == 0
+            assert run_cli([root.clone(), "add", "stays", "Tune stays", "rigging/stays"])? == 0
+            assert run_cli([root.clone(), "add", "lines", "Splice lines", "rigging/lines"])? == 0
+            assert run_cli([root.clone(), "add", "chart", "Update chart", "cabin/chart"])? == 0
+            assert run_cli([root.clone(), "add", "keel", "Inspect keel", "keel"])? == 0
+            assert run_cli([root.clone(), "claim", "keel", "fox"])? == 0
+            assert run_cli([root.clone(), "handoff", "keel", "fox", "1", "hidden-brief-keel"])? == 0
+            assert run_cli([root.clone(), "block", "keel", "fox", "1", "hidden-dock-note"])? == 0
+
+            std.sys.Stdio.Capture.clear_stdout()
+            assert run_cli([root.clone(), "recommend"])? == 0
+            let cli_rec = std.json.decode<Recommendation>(std.sys.Stdio.Capture.stdout_text()?)?
+            assert cli_rec.selected == ["rig", "chart"]
+            assert cli_rec.alternatives.len() == 1
+            assert cli_rec.alternatives[0].replaces == "rig"
+            assert cli_rec.alternatives[0].narrower == ["stays", "lines"]
+            assert cli_rec.alternatives[0].selected == ["stays", "lines", "chart"]
+        }
+
+        let reopened = load_board(root)?
+        let before = reopened.clone()
+        let list_req = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\",\"params\":{$META}}\n"
+        let input = list_req
+        input.push(call_frame("recommend", "{}"))
+        input.push(call_frame("recommend", r#"{"limit":2}"#))
+        input.push(call_frame("recommend", r#"{"limit":1}"#))
+        input.push(call_frame("recommend", r#"{"only":["rig","stays"]}"#))
+        input.push(call_frame("health", r#"{"writers":2}"#))
+        let replies = exchange(root, input)?
+        assert replies.len() == 6
+        assert replies[0].contains("alternatives") && replies[0].contains("narrower")
+
+        let full = std.json.Cursor.new(replies[1]).field("result")?.field("structuredContent")?
+        assert full.field("selected")?.decode<Vec<str>>()? == ["rig", "chart"]
+        let alt = full.field("alternatives")?.index(0)?
+        assert alt.field("replaces")?.as_str()? == "rig"
+        assert alt.field("narrower")?.decode<Vec<str>>()? == ["stays", "lines"]
+        assert alt.field("selected")?.decode<Vec<str>>()? == ["stays", "lines", "chart"]
+
+        let capped = std.json.Cursor.new(replies[2]).field("result")?.field("structuredContent")?
+        assert capped.field("selected")?.decode<Vec<str>>()? == ["rig", "chart"]
+        assert capped.field("alternatives")?.index(0)?.field("selected")?.decode<Vec<str>>()? == ["stays", "lines"]
+
+        let single = std.json.Cursor.new(replies[3]).field("result")?.field("structuredContent")?
+        assert single.field("alternatives")?.decode<std.json.Value>()?.len() == 0
+
+        let filtered = std.json.Cursor.new(replies[4]).field("result")?.field("structuredContent")?
+        assert filtered.field("alternatives")?.decode<std.json.Value>()?.len() == 0
+
+        let health = std.json.Cursor.new(replies[5]).field("result")?.field("structuredContent")?
+        assert health.field("independent_choices")?.decode<Vec<str>>()? == ["rig", "chart"]
+        assert health.field("next")?.as_str()?.contains("up to 3 tasks")
+        assert health.field("refill")?.field("next")?.as_str()?.contains("3 compatible via recommend alternatives")
+
+        let combined = std.text.join(replies, "")
+        for secret in ["fox", "hidden-", root.clone()] {
+            assert !combined.contains(secret)
+        }
+        assert load_board(root)? == before
+    }
+}

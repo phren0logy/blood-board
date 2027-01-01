@@ -209,12 +209,23 @@ pub struct Pick {
     pub reason: str
 }
 
+@derive(Eq, std.Json)
+pub struct AlternativeSet {
+    pub replaces: str
+    pub narrower: Vec<str> = []
+    pub selected: Vec<str> = []
+    pub frees_count: u64 = 0
+    pub reason: str
+    pub next: str
+}
+
 @derive(std.Json)
 pub struct Recommendation {
     pub revision: u64
     pub selected: Vec<str> = []
     pub picks: Vec<Pick> = []
     pub blocked: Vec<Attention> = []
+    pub alternatives: Vec<AlternativeSet> = []
 }
 
 priv struct RankedCandidate {
@@ -315,7 +326,73 @@ pub fn recommend_candidates(board: Board, limit: u64, only: Vec<str>) -> Recomme
             result.blocked.push(Attention { id: board.tasks[i].id.clone(), reason: blocked_reasons[i].clone() })
         }
     }
+    result.alternatives = crowd_out_alternatives(board, candidates, chosen, limit)
     result
+}
+
+priv fn has_planning_conflict(board: Board, index: u64, against: Vec<u64>) -> bool {
+    let task = board.tasks[index]
+    for other in against {
+        if other == index { continue }
+        if !planning_conflict(task, board.tasks[other], "recommended").is_empty() {
+            return true
+        }
+    }
+    false
+}
+
+// Keep default greedy ordering unchanged. When one selected pick directly
+// blocks two or more mutually compatible ready tasks that also fit alongside
+// the remaining picks within limit, surface the verified alternative batch.
+priv fn crowd_out_alternatives(
+    board: Board,
+    candidates: Vec<RankedCandidate>,
+    chosen: Vec<u64>,
+    limit: u64,
+) -> Vec<AlternativeSet> {
+    let alternatives: Vec<AlternativeSet> = []
+    if limit < 2 || candidates.len() < chosen.len() + 2 { return alternatives }
+    for broad_index in chosen {
+        let broad_task = board.tasks[broad_index]
+        let kept = [idx for idx in chosen if idx != broad_index]
+        let alt_chosen: Vec<u64> = []
+        let alt_selected: Vec<str> = []
+        let narrower: Vec<str> = []
+        let frees_count: u64 = 0
+        for cand in candidates {
+            if cand.index == broad_index || alt_chosen.len() == limit { continue }
+            if has_planning_conflict(board, cand.index, kept) { continue }
+            if has_planning_conflict(board, cand.index, alt_chosen) { continue }
+            let task = board.tasks[cand.index]
+            alt_chosen.push(cand.index)
+            alt_selected.push(task.id.clone())
+            frees_count += cand.frees.len()
+            if !planning_conflict(task, broad_task, "recommended").is_empty() {
+                narrower.push(task.id.clone())
+            }
+        }
+        if narrower.len() >= 2 {
+            let reason = "broad pick ${broad_task.id} crowds out ${narrower.len()} mutually compatible narrower tasks: ${std.text.join(narrower, ", ")}"
+            let next = "Claim from selected with --if-revision ${board.revision}, rerunning recommend before each next claim."
+            alternatives.push(AlternativeSet {
+                replaces: broad_task.id.clone(),
+                narrower,
+                selected: alt_selected,
+                frees_count,
+                reason,
+                next,
+            })
+        }
+    }
+    alternatives
+}
+
+priv fn max_alternative_count(rec: Recommendation) -> u64 {
+    let best: u64 = 0
+    for alt in rec.alternatives {
+        if alt.selected.len() > best { best = alt.selected.len() }
+    }
+    best
 }
 
 @derive(std.Json)
@@ -381,13 +458,23 @@ pub struct Refill {
     pub next: str
 }
 
-priv fn two_batches(writers: u64, compatible: u64) -> Option<Refill> {
+priv fn two_batches(writers: u64, compatible: u64, wider: u64 = 0) -> Option<Refill> {
     if writers == 0 || writers > std.u64.MAX / 2 { return .None }
     let target = 2 * writers
     let shortfall = target - std.num.min(target, compatible)
-    let next = if shortfall == 0 { "Two batches fit. Recheck before each claim." }
-        else if shortfall == 1 { "Unblock waiting work or review pending proposals for one more independent choice, then rerun health." }
-        else { "Unblock waiting work or review pending proposals for $shortfall more independent choices, then rerun health." }
+    let next = if shortfall == 0 {
+        "Two batches fit. Recheck before each claim."
+    } else if wider >= target {
+        "Greedy selection picks $compatible; recommend alternatives fit $wider compatible tasks without unblocking waiting work. Recheck before each claim."
+    } else if wider > compatible {
+        let remaining = target - wider
+        let more = if remaining == 1 { "one more independent choice" } else { "$remaining more independent choices" }
+        "Greedy selection picks $compatible ($wider compatible via recommend alternatives); check recommend and unblock waiting work or review pending proposals for $more, then rerun health."
+    } else if shortfall == 1 {
+        "Unblock waiting work or review pending proposals for one more independent choice, then rerun health."
+    } else {
+        "Unblock waiting work or review pending proposals for $shortfall more independent choices, then rerun health."
+    }
     .Some(Refill { writers, target, shortfall, next })
 }
 
@@ -601,7 +688,7 @@ priv fn build_resume_guidance(
     ResumeGuidance { status: "no_ready_work", options }
 }
 
-priv fn health_next(revision: u64, availability: str, has_claims_attention: bool, resume: ResumeGuidance) -> str {
+priv fn health_next(revision: u64, availability: str, has_claims_attention: bool, resume: ResumeGuidance, wider: u64 = 0) -> str {
     if availability == "empty" {
         return "Add or propose tasks to start."
     }
@@ -609,6 +696,12 @@ priv fn health_next(revision: u64, availability: str, has_claims_attention: bool
         return "All recorded tasks are closed; add or propose new work if needed."
     }
     if availability != "none_available" {
+        if wider > 0 {
+            if has_claims_attention {
+                return "Run recommend to compare wider compatible alternatives (up to $wider tasks), and inspect claims_needing_attention with show or active."
+            }
+            return "Run recommend to compare wider compatible alternatives (up to $wider tasks), then claim with --if-revision $revision."
+        }
         if has_claims_attention {
             return "Run recommend to claim available work, and inspect claims_needing_attention with show or active."
         }
@@ -657,7 +750,9 @@ priv fn attach_open_observations(mut h: Health, board: Board, as_of: str, stale_
     h.resume = build_resume_guidance(board, h.availability, h.handoff_check,
         h.outstanding_review, h.integration_candidates, h.pending_proposals,
         h.blocked_scopes, h.blocked_prerequisites)
-    h.next = health_next(h.revision, h.availability, !h.claims_needing_attention.is_empty(), h.resume)
+    if h.availability == "none_available" {
+        h.next = health_next(h.revision, h.availability, !h.claims_needing_attention.is_empty(), h.resume)
+    }
 }
 
 pub fn board_health(board: Board, writers: u64 = 0) -> Health {
@@ -755,6 +850,7 @@ pub fn board_health(board: Board, writers: u64 = 0) -> Health {
     }
     rebuild_handoff_items(mut handoff_check, board)
     let rec = recommend_candidates(board, board.tasks.len(), [])
+    let alt_best = max_alternative_count(rec)
     let conflicting: Vec<Attention> = []
     for item in rec.blocked {
         if unclaimed.contains(item.id) {
@@ -762,6 +858,7 @@ pub fn board_health(board: Board, writers: u64 = 0) -> Health {
         }
     }
     let independent = rec.selected
+    let wider = if alt_best > independent.len() { alt_best } else { 0 }
     let availability = if board.tasks.is_empty() {
         "empty"
     } else if !independent.is_empty() {
@@ -786,12 +883,17 @@ pub fn board_health(board: Board, writers: u64 = 0) -> Health {
         if !pending_proposals.is_empty() { parts.push("${pending_proposals.len()} pending proposals") }
         "No claimable work available: ${std.text.join(parts, ", ")}."
     } else {
-        "${independent.len()} independent claimable of ${unclaimed.len()} unclaimed choices (${conflicting.len()} conflicting, ${blocked_prereqs.len()} waiting on prerequisites, ${blocked_scopes.len()} blocked by held scopes, ${outstanding_review.len()} awaiting review)."
+        let base = "${independent.len()} independent claimable of ${unclaimed.len()} unclaimed choices (${conflicting.len()} conflicting, ${blocked_prereqs.len()} waiting on prerequisites, ${blocked_scopes.len()} blocked by held scopes, ${outstanding_review.len()} awaiting review)."
+        if wider > 0 {
+            "$base Deferring a broad choice in recommend allows up to $wider compatible tasks."
+        } else {
+            base
+        }
     }
     let resume = build_resume_guidance(board, availability, handoff_check,
         outstanding_review, integration_candidates, pending_proposals,
         blocked_scopes, blocked_prereqs)
-    let next = health_next(board.revision, availability, !claims_attention.is_empty(), resume)
+    let next = health_next(board.revision, availability, !claims_attention.is_empty(), resume, wider)
     let counts = HealthCounts {
         total: board.tasks.len(), unclaimed_choices: unclaimed.len(),
         independent_choices: independent.len(), conflicting_choices: conflicting.len(),
@@ -802,7 +904,7 @@ pub fn board_health(board: Board, writers: u64 = 0) -> Health {
     }
     Health {
         revision: board.revision, availability, summary, next, counts,
-        refill: two_batches(writers, independent.len()), integration_candidates,
+        refill: two_batches(writers, independent.len(), wider), integration_candidates,
         unclaimed_choices: unclaimed, independent_choices: independent,
         conflicting_choices: conflicting, blocked_prerequisites: blocked_prereqs,
         blocked_scopes, pending_proposals, outstanding_review, missing_handoffs,
