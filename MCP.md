@@ -38,7 +38,7 @@ full `structuredContent`. Writes and errors always retain their text.
 | --- | --- | --- |
 | `board_capabilities` | Optional `offset` from zero and `limit` from 1 to 25 (default 10) | Capability names, lane counts and evidence counts only |
 | `board_summary` | None | CLI summary with blocked reasons blanked |
-| `board_scope_check` | `id`, nonempty array `paths` of distinct nonblank label strings | `revision`, `id`, `lane`, `declared_scopes`, `has_handoff`, `within_scope`, `covered`, `uncovered`, `held_conflicts`, `ready_overlaps`, `recommended_scopes`, `next` |
+| `board_scope_check` | `id`, nonempty array `paths` of distinct nonblank label strings | `revision`, `id`, `lane`, `declared_scopes`, `has_handoff`, `within_scope`, `covered`, `uncovered`, `held_conflicts`, `ready_overlaps`, `recommended_scopes`, `next`, optional `possible_compound_scopes` |
 | `board_plan` | Positive integer `limit`, optional nonempty array `only` of IDs and optional `avoid_scopes` | CLI plan with selected IDs and first skip reasons |
 | `board_recommend` | Optional positive integer `limit`, optional nonempty arrays `only` and `inspect` of existing task IDs, and optional `avoid_scopes` | Compatible picks ranked by direct dependents freed, with `picks` reasons, `blocked` conflicts, `unblock_requirements`, advisory `doc_overlaps` and strictly wider safe `alternatives` (`replaces`, `narrower`, `selected`, `frees_count`, `reason`, `next`) keeping every other pick when a broad choice crowds out multiple compatible tasks below `limit` |
 | `board_health` | Optional positive integer `writers`, optional nonempty array `set_aside` of existing task IDs, optional pair `as_of` (UTC `YYYY-MM-DDTHH:MM:SSZ`) and positive integer `stale_after_seconds` | Availability, blockers, distinct session counts (`sessions`), `handoff_check` diagnostics, `resume` guidance, proposals, reviews and assignment IDs. Session names, aliases, handoff references, blocker notes and board paths are omitted |
@@ -212,11 +212,23 @@ actions. Integers must be unsigned 64-bit decimal; extra arguments fail.
 `--from` and adds no prerequisite. Check [journal compatibility](docs/proposals.md#journal-compatibility)
 before using it.
 
+Use one literal label per `scopes` entry for `board_propose`,
+`board_discover`, and `board_rescope`. For two labels, pass
+`["paper/red","ink"]`. The display summary is joined automatically.
+A string such as `"red, blue"` represents one literal label.
+
 Use `board_scope_check` with `{"id":"leaf","paths":["paper/red","ink"]}`
 to compare supplied labels. A parent covers a child in one direction only.
 `contract:` labels match exactly. Overlap lists give other IDs in either
 direction. Check authority before adopting any recommendation. Only a boolean
 reports handoff presence. Keep private paths out of planning labels.
+
+Before promoting, review `declared_scopes`. The optional advisory
+`possible_compound_scopes` lists comma-joined labels whose trimmed parts
+are all nonempty and separately declared. `recommended_scopes` keeps
+every declared label. If a pending proposal accidentally includes a
+display summary, prefer `board_decline` with the returned revision and
+then recreate the proposal with a fresh ID and individual labels.
 
 Upgrade every reader and writer before the first `board_rescope`. Older
 versions cannot replay the new decision. For example,

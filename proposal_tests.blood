@@ -1,5 +1,37 @@
 namespace board
 
+test "scope advisory requires every comma part to be a separate literal label" {
+    let cases: Vec<Vec<str>> = [
+        ["red, blue"],
+        ["red, blue", "red"],
+        ["craft/a.blood, craft/b.blood", "craft/b.blood"],
+        ["data/q1,q2.csv", "src/csv.blood"],
+        ["data", "data/q1,q2.csv"],
+        ["red, , blue", "red", "blue"],
+        ["craft, blue", "craft/leaf", "blue"],
+    ]
+    for i in 0..cases.len() {
+        let scopes = cases[i].clone()
+        let b = accepted(Board { revision: 0, tasks: [] }, planned("tile", scopes.clone(), []))
+        let .Some(report) = scope_check(b, "tile", scopes) else { assert false; return }
+        assert report.within_scope
+        assert report.possible_compound_scopes.is_empty()
+        assert report.declared_scopes == scopes && report.recommended_scopes == scopes
+        assert !std.json.encode(report).contains("possible_compound_scopes")
+    }
+
+    let declared: Vec<str> = ["red, blue", "red", "blue"]
+    let b = accepted(Board { revision: 0, tasks: [] }, planned("tile", declared.clone(), []))
+    let .Some(report) = scope_check(b, "tile", ["red, blue", "rim"]) else { assert false; return }
+    assert report.possible_compound_scopes == ["red, blue"]
+    assert report.declared_scopes == declared
+    assert report.covered == ["red, blue"] && report.uncovered == ["rim"]
+    assert report.recommended_scopes == ["red, blue", "red", "blue", "rim"]
+    b = accepted(b, request("claim", "tile", "wren", 0, ""))
+    b = accepted(b, add_task("gloss", "red, blue"))
+    assert decide_live(b, request("claim", "gloss", "teal", 0, ""), .None) is .Refused(_)
+}
+
 test "proposal promotion preserves eligibility and grants no assignment" {
     let b = accepted(Board { revision: 0, tasks: [] }, add_task("base", "paper"))
     let p = Command { action: "propose-plan", ..planned("kite", ["string", "ink"], ["base"]) }

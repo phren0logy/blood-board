@@ -26,14 +26,18 @@ journal deltas (`changes --since N`) over full dumps:
 
 ## Add tasks and scopes
 
-Use `add ID TITLE SCOPE` with optional, repeatable `--scope LABEL` and
-`--after ID` pairs. Each prerequisite must already be a task. Links are fixed
-at creation, so they cannot form a cycle. Duplicate labels or prerequisites
-within a task are refused.
+For `add`, `propose`, and `discover`, pass the first individual label as
+positional `SCOPE` and repeat `--scope LABEL` for each additional label.
+For example, `bboard DIR add kite "Fold kite" craft/frame --scope craft/tail`
+declares two labels. Each `--after ID` prerequisite must already be a task.
+Links are fixed at creation, so they cannot form a cycle. Duplicate labels
+or prerequisites within a task are refused.
 
-Compare the JSON `scopes` and `prerequisites` arrays for exact values; `scope`
-is for display. A quoted label like `"red, blue"` stays one label. Give
-overlapping paths or shared interfaces a common label, even across checkouts.
+Compare the JSON `scopes` and `prerequisites` arrays for exact values.
+BloodBoard joins the labels automatically in the display field `scope`.
+A quoted label like `"red, blue"` stays one label. With `--scope red`,
+the declaration is `["red, blue", "red"]`. Give overlapping paths or
+shared interfaces a common label, even across checkouts.
 
 ## Check and correct scopes
 
@@ -74,7 +78,7 @@ git diff -z --name-status origin/main...HEAD \
 ```
 
 The JSON gives `revision`, `id`, `lane`, `declared_scopes`, `has_handoff` and
-`next`. Check three parts of the result before acting.
+`next`. Review the result before acting.
 
 * `covered` and `uncovered` partition the input. `within_scope` means every
   label is covered. A declared `paint` covers `paint/red`. A declared
@@ -85,6 +89,14 @@ The JSON gives `revision`, `id`, `lane`, `declared_scopes`, `has_handoff` and
 * `recommended_scopes` keeps the original labels and adds uncovered ones.
   Check authority and the entire proposed set before using it. The report
   grants no permission. A conflict can still prevent a write.
+* `possible_compound_scopes` appears when a comma-joined label has every
+  trimmed part declared separately and no empty part. It is advisory.
+  Every declared label retains its literal meaning and stays in
+  `recommended_scopes`.
+
+Before promoting a proposal, check its intended paths and review
+`declared_scopes`. If you accidentally included the display summary as a label,
+prefer [declining and recreating the pending proposal](proposals.md#correct-an-unclaimed-declaration).
 
 Upgrade every reader and writer before using `rescope`. An older version
 cannot reopen the journal after the first correction. Never edit a decision

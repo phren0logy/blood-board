@@ -136,6 +136,65 @@ test "rescope shares CLI and MCP decisions without exposing private handoffs" {
     }
 }
 
+test "CLI and MCP report a possible compound scope before promotion" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let root = dir.path()
+        let paths: Vec<str> = ["craft/a.blood", "craft/b.blood", "craft/c.blood", "craft/d.blood", "craft/e.blood", "craft/f.blood", "craft/g.blood"]
+        let display = std.text.join(paths, ", ")
+        let declared: Vec<str> = [display.clone()]
+        let discovery: Vec<str> = [root.clone(), "discover", "bad_glaze", "Seal rim", display.clone(), "--from", "kiln"]
+        for path in paths {
+            declared.push(path.clone())
+            discovery.push("--scope")
+            discovery.push(path.clone())
+        }
+        let cli = ""
+        provide { std.sys.Stdio.Capture } {
+            assert run_cli([root.clone(), "add", "kiln", "Shape clay", "clay"])? == 0
+            assert run_cli(discovery)? == 0
+            let check: Vec<str> = [root.clone(), "scope-check", "bad_glaze"]
+            for path in paths { check.push(path.clone()) }
+            std.sys.Stdio.Capture.clear_stdout()
+            assert run_cli(check)? == 0
+            cli = std.sys.Stdio.Capture.stdout_text()?.trim()
+        }
+        let before = load_board(root)?
+        let read = call_frame("scope_check", "{\"id\":\"bad_glaze\",\"paths\":${std.json.encode(paths)}}")
+        let reply = exchange(root, read)?[0]
+        let result = std.json.Cursor.new(reply).field("result")?
+        assert result.field("content")?.index(0)?.field("text")?.as_str()? == cli
+        let report = std.json.decode<ScopeCheck>(cli)?
+        assert std.json.encode(result.field("structuredContent")?.decode<ScopeCheck>()?) == cli
+        assert report.within_scope && report.lane == "proposed" && report.revision == 2
+        assert report.possible_compound_scopes == [display.clone()]
+        assert report.declared_scopes == declared && report.recommended_scopes == declared
+        assert report.next.contains("literal reservations") && report.next.contains("fresh ID")
+        assert report.next.contains("decline ID REASON --if-revision N") && report.next.contains("every reader and writer")
+        assert load_board(root)? == before
+
+        let corrected: Vec<str> = [root.clone(), "discover", "glaze_v2", "Seal rim", paths[0].clone(), "--from", "kiln"]
+        for i in 1..paths.len() {
+            corrected.push("--scope")
+            corrected.push(paths[i].clone())
+        }
+        provide { std.sys.Stdio.Capture } {
+            assert run_cli([root.clone(), "decline", "bad_glaze", "Correct the declared labels", "--if-revision", "2"])? == 0
+            assert run_cli(corrected)? == 0
+        }
+        let reopened = load_board(root)?
+        assert reopened.revision == 4
+        assert reopened.tasks[1].scopes == declared && reopened.tasks[2].scopes == paths
+        let .Some(closed) = scope_check(reopened, "bad_glaze", paths) else { assert false; return }
+        assert closed.lane == "declined" && closed.possible_compound_scopes == [display.clone()]
+        assert closed.recommended_scopes == declared && !closed.next.contains("fresh ID")
+        let .Some(clean) = scope_check(reopened, "glaze_v2", paths) else { assert false; return }
+        assert clean.within_scope && clean.recommended_scopes == paths
+        assert !std.json.encode(clean).contains("possible_compound_scopes")
+    }
+}
+
 test "MCP refuses missing empty or damaged boards and fails closed on oversized frames" {
     provide { std.sys.Host } {
         let dir = std.r#test.TempDir.new()?

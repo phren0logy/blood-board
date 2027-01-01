@@ -2,13 +2,16 @@
 
 Use `propose` for an idea that still needs a decision, or `discover --from`
 when existing work uncovers a follow-up idea. Both accept the same title,
-`--scope` labels and `--after` prerequisites as `add`. On a fresh board:
+`--scope` labels and `--after` prerequisites as `add`. Pass the first
+individual label as positional `SCOPE` and each additional label with
+`--scope`. BloodBoard joins these for the display field `scope`. On a
+fresh board:
 
 ```sh
 ideas=$(mktemp -d)
 ./bboard "$ideas" add A "Mix ink" inks
 ./bboard "$ideas" propose B "Print a kite" paper --scope press --after A
-./bboard "$ideas" discover D "Trim kite tail" ribbon --from B --after A
+./bboard "$ideas" discover D "Trim kite tail" ribbon --from B --scope spool --after A
 ./bboard "$ideas" propose C "Fold a boat" paper
 ./bboard "$ideas" proposals
 ./bboard "$ideas" promote B "Use the new ink" --if-revision 4
@@ -42,11 +45,23 @@ ideas=$(mktemp -d)
 
 ## Correct an unclaimed declaration
 
-Use `scope-check ID LABEL [LABEL]...` to compare candidate labels with a
-proposal or ready task. At the returned revision, use
-`rescope ID SCOPE [--scope LABEL]... --if-revision REV` to replace all labels.
+Before promotion, use `scope-check ID LABEL [LABEL]...` with the intended
+paths and review `declared_scopes`. If all trimmed parts of a comma-joined
+label are nonempty and separately declared, the report lists that label
+under `possible_compound_scopes`. A partial declaration like
+`["red, blue", "red"]` leaves the field absent. Keep intentional labels.
+The report preserves all declared labels in `recommended_scopes`.
+
+If you accidentally used the display summary as a label, prefer
+`decline ID REASON --if-revision N` at the returned revision while the
+proposal is pending. Recreate it with a fresh ID, the first individual
+label as `SCOPE`, and `--scope` for each additional label.
+
+When every reader and writer is upgraded, use
+`rescope ID SCOPE [--scope LABEL]... --if-revision REV` to replace all labels
+on an unclaimed proposal or ready task at the revision from `scope-check`.
 For example, after the walkthrough above, `./bboard "$ideas" scope-check D ribbon scissors`
-reports revision 7. `./bboard "$ideas" rescope D ribbon --scope scissors --if-revision 7`
+reports revision 7. `./bboard "$ideas" rescope D ribbon --scope spool --scope scissors --if-revision 7`
 keeps D ready with its original discovery link and prerequisite. No session,
 assignment or handoff is allowed. Reread before promotion or claim.
 

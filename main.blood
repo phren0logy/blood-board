@@ -15,7 +15,7 @@ priv struct GuideTopic {
 priv fn guide_topics() -> Vec<GuideTopic> {
     [
         GuideTopic { name: "workflow", summary: "Multi-step coordinator loop, invented examples, and ./guide path escape" },
-        GuideTopic { name: "scopes", summary: "Slash hierarchy, piped scope-check, and rescope reader-upgrade limits" },
+        GuideTopic { name: "scopes", summary: "Scope intake, coverage checks, and rescope reader-upgrade limits" },
         GuideTopic { name: "recovery", summary: "Lost replies, stale views, watch --rebind, wake-ack, and private recovery" },
         GuideTopic { name: "trials", summary: "Closed trial value tables, trial-start/end/fixes, and enable-activity windows" },
         GuideTopic { name: "mcp", summary: "Stdio MCP framing ($LEGACY and $MODERN), tools, bounds, and error codes" },
@@ -28,6 +28,7 @@ priv const AVOID_LABEL_HELP: str = "Supply a nonblank single-line label without 
 priv const SHOW_USAGE: str = "show ID [--assignment N [--expect VALUE]]"
 priv const CHANGES_USAGE: str = "changes --since REV [--only ID]... [--assignment N [--expect VALUE]]"
 priv const EXPECT_HELP: str = "Use a positive assignment number and an optional nonblank single line of at most 512 bytes for exact comparison with the latest submission and landing."
+priv const SCOPE_INTAKE_HELP: str = "SCOPE is the first label in scopes. Repeat --scope for additional labels. The display scope is joined automatically."
 
 priv fn cli_commands() -> Vec<CliCommand> {
     [
@@ -53,9 +54,9 @@ priv fn cli_commands() -> Vec<CliCommand> {
         CliCommand { action: "show", section: "Planning & inspection", usage: SHOW_USAGE, summary: "JSON task with private assignment history and linked capability/evidence context. $EXPECT_HELP" },
         CliCommand { action: "json", section: "Planning & inspection", usage: "json", summary: "Full board with revision." },
 
-        CliCommand { action: "add", section: "Lifecycle & mutations", usage: "add ID TITLE SCOPE [--scope LABEL]... [--after ID]...", summary: "Add a ready task; every --after task must be done before claim." },
-        CliCommand { action: "propose", section: "Lifecycle & mutations", usage: "propose ID TITLE SCOPE [--scope LABEL]... [--after ID]...", summary: "Record an idea without assigning work or holding scopes." },
-        CliCommand { action: "discover", section: "Lifecycle & mutations", usage: "discover ID TITLE SCOPE --from EXISTING_ID [--scope LABEL]... [--after ID]...", summary: "Propose follow-up work with durable origin distinct from --after." },
+        CliCommand { action: "add", section: "Lifecycle & mutations", usage: "add ID TITLE SCOPE [--scope LABEL]... [--after ID]...", summary: "Add a ready task; every --after task must be done before claim. $SCOPE_INTAKE_HELP" },
+        CliCommand { action: "propose", section: "Lifecycle & mutations", usage: "propose ID TITLE SCOPE [--scope LABEL]... [--after ID]...", summary: "Record an idea without assigning work or holding scopes. $SCOPE_INTAKE_HELP" },
+        CliCommand { action: "discover", section: "Lifecycle & mutations", usage: "discover ID TITLE SCOPE --from EXISTING_ID [--scope LABEL]... [--after ID]...", summary: "Propose follow-up work with durable origin distinct from --after. $SCOPE_INTAKE_HELP" },
         CliCommand { action: "promote", section: "Lifecycle & mutations", usage: "promote ID REASON --if-revision N", summary: "Promote a pending proposal into Ready (use revision from proposals)." },
         CliCommand { action: "decline", section: "Lifecycle & mutations", usage: "decline ID REASON --if-revision N", summary: "Permanently decline a pending proposal (use revision from proposals)." },
         CliCommand { action: "claim", section: "Lifecycle & mutations", usage: "claim ID SESSION [--if-revision N]", summary: "Claim a ready task with slash-overlap checks and optional revision guard." },
@@ -183,7 +184,7 @@ Invented multi-step workflow:
   1. Add or propose tasks:
      bboard DIR add kite "Fold kite" craft/kite
      bboard DIR add tail "Tie tail" craft/tail --after kite
-     bboard DIR discover glaze "Seal edge" craft/glaze --from kite
+     bboard DIR discover glaze "Seal edge" craft/glaze --from kite --scope craft/brush
   2. Pick disjoint work (prefer bounded plan/recommend over full dumps):
      bboard DIR plan --limit 2
      bboard DIR recommend --limit 2 --inspect tail
@@ -217,6 +218,17 @@ Directory named "guide" (./guide path escape):
 """)
         "scopes" => .Some("""
 BloodBoard offline guide: scopes
+
+Declare individual labels with add, propose or discover.
+  - $SCOPE_INTAKE_HELP
+  - Commas within labels stay literal. "red, blue" is one label.
+    With --scope red, the declaration is ["red, blue", "red"].
+  - Before promoting, run scope-check with the intended paths and review declared_scopes.
+    possible_compound_scopes flags a comma-joined label only when every trimmed
+    part is also declared separately. All labels stay in recommended_scopes.
+  - Keep intentional labels. If you accidentally declared the display summary on a
+    pending proposal, use decline ID REASON --if-revision N with the returned
+    revision, then recreate with a fresh ID and individual labels.
 
 Scope matching rules:
   - Slash hierarchy is one-directional: declared `paint` covers `paint/red`, never the reverse.

@@ -192,6 +192,19 @@ priv struct ScopeCheck {
     pub ready_overlaps: Vec<str>
     pub recommended_scopes: Vec<str>
     pub next: str
+    @std.Json(omit_empty)
+    pub possible_compound_scopes: Vec<str> = []
+}
+
+priv fn is_possible_compound_scope(label: str, declared: Vec<str>) -> bool {
+    if declared.len() < 2 || !label.contains(",") { return false }
+    // A split part has no comma, so an exact match must be another label.
+    let parts = label.split(",")
+    for part in parts {
+        let trimmed = part.trim()
+        if trimmed.is_empty() || !declared.contains(trimmed) { return false }
+    }
+    true
 }
 
 // Coverage is directional. Conflict checks use both directions and only
@@ -231,10 +244,15 @@ priv fn scope_check(b: Board, id: str, paths: Vec<str>) -> Option<ScopeCheck> {
     }
     let recommended = declared.clone()
     for path in uncovered { recommended.push(path.clone()) }
+    let possible_compound_scopes = [label.clone() for label in declared if is_possible_compound_scope(label, declared)]
+    if !possible_compound_scopes.is_empty() && task.lane != "done" && task.lane != "declined" {
+        next.push(" All declared labels remain literal reservations. Keep them if intentional. If a comma-joined display summary was added by mistake, prefer declining the pending proposal (decline ID REASON --if-revision N) and recreating it with a fresh ID, the first individual label as positional SCOPE, and --scope for each additional label. Avoid live rescope unless every reader and writer is upgraded.")
+    }
     .Some(ScopeCheck {
         revision: b.revision, id: id.clone(), lane: task.lane.clone(), declared_scopes: declared,
         has_handoff: !task.handoff.is_empty(), within_scope: uncovered.is_empty(),
-        covered, uncovered, held_conflicts: held, ready_overlaps: ready, recommended_scopes: recommended, next
+        covered, uncovered, held_conflicts: held, ready_overlaps: ready, recommended_scopes: recommended, next,
+        possible_compound_scopes
     })
 }
 
