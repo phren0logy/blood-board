@@ -374,13 +374,11 @@ priv fn sole_blocker_buckets(
         let slot = first_slot[pos]
         if slot >= chosen.len() { continue }
         let task = board.tasks[candidates[pos].index]
-        let second = false
-        for other_slot in (slot + 1)..chosen.len() {
+        let second = for other_slot in (slot + 1)..chosen.len() {
             if !planning_conflict(task, board.tasks[chosen[other_slot]], "recommended").is_empty() {
-                second = true
-                break
+                break true
             }
-        }
+        } else { false }
         if !second {
             buckets[slot].push(pos)
             if buckets[slot].len() == 2 { has_active = true }
