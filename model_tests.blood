@@ -595,6 +595,40 @@ test "health resume distinguishes blocked claims, interrupted handoffs, and clea
     assert done_h.resume.options.len() == 1 && done_h.resume.options[0].kind == "add_work"
 }
 
+test "planning reports every overlapping scope pair with the blocker" {
+    let b = Board { revision: 0, tasks: [] }
+    b = accepted(b, planned("kiln", ["craft/docs/guide.md", "craft/main.blood", "craft/shapes"], []))
+    b = accepted(b, planned("glaze", ["craft/docs/guide.md", "craft/main.blood", "craft/shapes/bowl"], []))
+    let pairs = "scope craft/docs/guide.md overlaps craft/docs/guide.md on proposed task kiln; scope craft/main.blood overlaps craft/main.blood on proposed task kiln; scope craft/shapes/bowl overlaps craft/shapes on proposed task kiln"
+    let batch = plan_candidates(b, 2, [])
+    assert batch.selected == ["kiln"] && batch.skipped[0].reason == pairs
+    assert board_health(b).conflicting_choices[0].reason == pairs.replace("on proposed task", "on recommended task")
+    let reserved = lead_reserve(b, Lead { name: "clay", target: 2, status: "available", candidates: ["kiln", "glaze"] }, [])
+    assert reserved.selected == ["kiln"] && reserved.blockers[0].reason == pairs
+}
+
+test "recommend gives Markdown handoff guidance only for eligible overlaps" {
+    let b = Board { revision: 0, tasks: [] }
+    b = accepted(b, planned("kiln", ["craft/kiln.blood", "craft/docs/guide.md", "craft/main.blood", "contract:color.md"], []))
+    b = accepted(b, planned("loom", ["craft/loom.blood", "craft/loom_tests.blood", "craft/docs/guide.md"], []))
+    b = accepted(b, planned("glaze", ["craft/glaze.blood", "craft/docs/guide.md", "craft/main.blood"], []))
+    b = accepted(b, add_task("prose", "craft/docs/guide.md"))
+    b = accepted(b, planned("directory", ["craft/docs", "craft/paper.blood"], []))
+    b = accepted(b, planned("pigment", ["craft/pigment.blood", "contract:color.md"], []))
+    b = accepted(b, planned("wheel", ["craft/wheel.blood", "craft/docs/guide.md", "craft/docs/wheel.md"], []))
+    b = accepted(b, add_task("press", "craft/docs/wheel.md"))
+    b = accepted(b, request("claim", "press", "jay", 0, ""))
+
+    let recommendation = recommend_candidates(b, 2, [])
+    assert recommendation.selected == ["kiln"]
+    assert recommendation.blocked[0].reason == "scope craft/docs/guide.md overlaps craft/docs/guide.md on recommended task kiln"
+    assert recommendation.doc_overlaps.len() == 1
+    let advice = recommendation.doc_overlaps[0]
+    assert advice.id == "loom" && advice.blocking_pick == "kiln"
+    assert advice.shared_docs == ["craft/docs/guide.md"]
+    assert advice.disjoint_scopes == ["craft/loom.blood", "craft/loom_tests.blood"]
+}
+
 test "recommend and health surface strictly wider crowd-out alternatives while keeping other picks" {
     // Creation order: broad(lib), reader(lib/reader), index(lib/index), format(lib/format), unrelated(other).
     let b = Board { revision: 0, tasks: [] }

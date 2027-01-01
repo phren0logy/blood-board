@@ -620,17 +620,34 @@ priv fn merge_scope_labels(stream_paths: Vec<str>, prefix: str, positional: Vec<
     merged
 }
 
-priv fn planning_conflict(task: Task, other: Task, source: str) -> str {
+@derive(Eq)
+priv struct ScopeOverlap {
+    scope: str
+    other_scope: str
+}
+
+priv fn scope_overlaps(task: Task, other: Task) -> Vec<ScopeOverlap> {
+    let overlaps: Vec<ScopeOverlap> = []
     for i in 0..std.num.max(1, task.scopes.len()) {
         let a = planning_label(task, i)
         for j in 0..std.num.max(1, other.scopes.len()) {
             let b = planning_label(other, j)
             if covers(a, b) || covers(b, a) {
-                return "scope $a overlaps $b on $source task ${other.id}"
+                let pair = ScopeOverlap { scope: a.to_owned(), other_scope: b.to_owned() }
+                if !overlaps.contains(pair) { overlaps.push(pair) }
             }
         }
     }
-    ""
+    overlaps
+}
+
+priv fn planning_conflict(task: Task, other: Task, source: str) -> str {
+    let reason = ""
+    for pair in scope_overlaps(task, other) {
+        if !reason.is_empty() { reason.push("; ") }
+        reason.push("scope ${pair.scope} overlaps ${pair.other_scope} on $source task ${other.id}")
+    }
+    reason
 }
 
 priv struct Readiness {
@@ -731,12 +748,41 @@ pub struct AlternativeSet {
 }
 
 @derive(std.Json)
+pub struct DocOverlap {
+    pub id: str
+    pub blocking_pick: str
+    pub shared_docs: Vec<str>
+    pub disjoint_scopes: Vec<str>
+    pub next: str
+}
+
+@derive(std.Json)
 pub struct Recommendation {
     pub revision: u64
     pub selected: Vec<str> = []
     pub picks: Vec<Pick> = []
     pub blocked: Vec<Attention> = []
     pub alternatives: Vec<AlternativeSet> = []
+    pub doc_overlaps: Vec<DocOverlap> = []
+}
+
+priv fn is_markdown_scope(label: str) -> bool {
+    label.ends_with(".md") && !label.starts_with("contract:")
+}
+
+priv fn doc_overlap(task: Task, pick: Task, disjoint_scopes: Vec<str>) -> Option<DocOverlap> {
+    let shared_docs: Vec<str> = []
+    for pair in scope_overlaps(task, pick) {
+        // A slash overlap may reserve a directory or descendants, even when one label ends in .md.
+        if pair.scope != pair.other_scope || !is_markdown_scope(pair.scope) { return .None }
+        shared_docs.push(pair.scope.clone())
+    }
+    if shared_docs.is_empty() { return .None }
+    .Some(DocOverlap {
+        id: task.id.clone(), blocking_pick: pick.id.clone(), shared_docs,
+        disjoint_scopes: disjoint_scopes.clone(),
+        next: "Keep each shared Markdown reservation with one owner and pass proposed prose in the handoff. On an upgraded board, rescope to reflect that assignment, then replan before claiming.",
+    })
 }
 
 priv struct RankedCandidate {
@@ -853,6 +899,23 @@ pub fn recommend_candidates(board: Board, limit: u64, only: Vec<str>) -> Recomme
     for i in 0..board.tasks.len() {
         if !blocked_reasons[i].is_empty() {
             result.blocked.push(Attention { id: board.tasks[i].id.clone(), reason: blocked_reasons[i].clone() })
+        }
+    }
+    // Check the final batch. Later picks can share docs with a candidate already skipped.
+    for pos in 0..candidates.len() {
+        let slot = first_slot[pos]
+        if slot >= chosen.len() { continue }
+        let task = board.tasks[candidates[pos].index]
+        let disjoint_scopes: Vec<str> = []
+        for i in 0..std.num.max(1, task.scopes.len()) {
+            let label = planning_label(task, i)
+            if !is_markdown_scope(label) { disjoint_scopes.push(label.to_owned()) }
+        }
+        if disjoint_scopes.is_empty() { continue }
+        for pick_index in slot..chosen.len() {
+            if doc_overlap(task, board.tasks[chosen[pick_index]], disjoint_scopes) is .Some(advice) {
+                result.doc_overlaps.push(advice)
+            }
         }
     }
     result.alternatives = crowd_out_alternatives(board, candidates, chosen, chosen_pos, first_slot, blocked_count, limit)

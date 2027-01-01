@@ -717,6 +717,43 @@ test "MCP and CLI health expose no-ready-work resume guidance without leaking pr
     }
 }
 
+test "CLI and MCP expose Markdown overlap advice across reopen with guarded claims enforced" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let root = dir.join("clay-shop")?
+        let cli_json = provide { std.sys.Stdio.Capture } {
+            assert run_cli(["--help"])? == 0
+            assert std.sys.Stdio.Capture.stdout_text()?.contains("Advisory doc_overlaps")
+            assert run_cli([root.clone(), "add", "kiln", "Shape kiln", "craft/kiln.blood", "--scope", "craft/docs/guide.md", "--scope", "craft/main.blood"])? == 0
+            assert run_cli([root.clone(), "add", "loom", "Shape loom", "craft/loom.blood", "--scope", "craft/docs/guide.md"])? == 0
+            assert run_cli([root.clone(), "add", "glaze", "Mix glaze", "craft/glaze.blood", "--scope", "craft/docs/guide.md", "--scope", "craft/main.blood"])? == 0
+            std.sys.Stdio.Capture.clear_stdout()
+            assert run_cli([root.clone(), "recommend", "--limit", "2"])? == 0
+            std.sys.Stdio.Capture.stdout_text()?
+        }
+        let before = load_board(root)?
+        let input = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\",\"params\":{$META}}\n"
+        input.push(call_frame("recommend", r#"{"limit":2}"#))
+        let replies = exchange(root, input)?
+        assert replies[0].contains("Advisory doc_overlaps")
+        let mcp_rec = std.json.Cursor.new(replies[1]).field("result")?.field("structuredContent")?.decode<Recommendation>()?
+        let cli_rec = std.json.decode<Recommendation>(cli_json)?
+        assert std.json.encode(mcp_rec) == std.json.encode(cli_rec)
+        assert mcp_rec.selected == ["kiln"] && mcp_rec.doc_overlaps[0].id == "loom"
+        assert mcp_rec.blocked[1].reason.contains("craft/main.blood overlaps craft/main.blood")
+        assert load_board(root)? == before
+
+        provide { std.sys.Stdio.Capture } {
+            assert run_cli([root.clone(), "claim", "kiln", "jay", "--if-revision", "${before.revision}"])? == 0
+            let held = load_board(root)?
+            assert run_cli([root.clone(), "claim", "loom", "owl", "--if-revision", "${held.revision}"])? == 1
+            assert std.sys.Stdio.Capture.stderr_text()?.contains("working task kiln")
+            assert load_board(root)? == held
+        }
+    }
+}
+
 test "MCP and CLI recommend surface strictly wider crowd-out alternatives across reopen without private data" {
     provide { std.sys.Host } {
         let dir = std.r#test.TempDir.new()?

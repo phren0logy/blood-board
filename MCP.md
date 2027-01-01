@@ -39,7 +39,7 @@ full `structuredContent`. Writes and errors always retain their text.
 | `board_summary` | None | CLI summary with blocked reasons blanked |
 | `board_scope_check` | `id`, nonempty array `paths` of distinct nonblank label strings | `revision`, `id`, `lane`, `declared_scopes`, `has_handoff`, `within_scope`, `covered`, `uncovered`, `held_conflicts`, `ready_overlaps`, `recommended_scopes`, `next` |
 | `board_plan` | Positive integer `limit`, optional nonempty array `only` of IDs | CLI plan with selected IDs and first skip reasons |
-| `board_recommend` | Optional positive integer `limit` and optional nonempty array `only` of IDs | Compatible picks ranked by direct dependents freed, with `picks` reasons, `blocked` conflicts and strictly wider safe `alternatives` (`replaces`, `narrower`, `selected`, `frees_count`, `reason`, `next`) keeping every other pick when a broad choice crowds out multiple compatible tasks below `limit` |
+| `board_recommend` | Optional positive integer `limit` and optional nonempty array `only` of IDs | Compatible picks ranked by direct dependents freed, with `picks` reasons, `blocked` conflicts, advisory `doc_overlaps` and strictly wider safe `alternatives` (`replaces`, `narrower`, `selected`, `frees_count`, `reason`, `next`) keeping every other pick when a broad choice crowds out multiple compatible tasks below `limit` |
 | `board_health` | Optional positive integer `writers`, plus optional pair `as_of` (UTC `YYYY-MM-DDTHH:MM:SSZ`) and positive integer `stale_after_seconds` | Availability, blockers, distinct session counts (`sessions`), `handoff_check` (`missing_handoffs`, `shared_session_cards`, `returned_without_resubmission`, `old_open_observations`, `action_ids`, `items` with `severity` `info` vs `check_needed`), `resume` guidance (`status`, `options` distinguishing `outstanding_review`, `interrupted_handoffs`, `blocked_claims`, `pending_proposals`, `blocked_scopes`, `blocked_prerequisites`, and `active_work_in_progress` when no ready work is claimable), proposals and reviews. Informational `shared_session` items and named `held` leads never imply auto-dispatch, auto-retry, or claim release. Session names, aliases, handoffs, blocker notes and paths are omitted |
 | `board_changes` | Nonnegative integer `since` | Ordered transitions after `since`, with the current `revision`, each card's creation `intake` (`add`, `propose`, or `discover`), any `origin`, and no sessions or notes |
 | `board_proposals` | None | Pending IDs, titles, scopes, prerequisites and any `origin` in creation order |
@@ -64,6 +64,15 @@ short. Journal deltas omit context edits.
 
 Recommendations default to all compatible picks. Planning tools (`board_plan`,
 `board_recommend`, `board_reserve`) never claim work or save holds.
+Planning conflict reasons list all distinct overlapping label pairs with the
+reported blocker. Each `doc_overlaps` entry contains `id`, `blocking_pick`,
+`shared_docs`, `disjoint_scopes` and `next`. It flags a ready task with no held
+conflicts and at least one non-Markdown scope when its only collisions with
+that pick are exact shared `.md` labels outside the `contract:` namespace.
+Check the rest of the batch, keep each shared document with one owner and
+pass proposed prose in the handoff. On upgraded boards, use `board_rescope`
+to record the agreed assignment before replanning. `board_claim` still
+enforces Markdown overlaps.
 `board_reserve` follows [reserve rules](docs/reserve.md) without sample or trial
 inputs and never reads trial files (optional `trial-*` commands are CLI-only).
 Health reports worker capacity and agent liveness as unknown.

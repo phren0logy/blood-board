@@ -110,7 +110,8 @@ grant no claim. Done and declined tasks are closed. The equivalent
 * `plan --limit N [--only ID]...` adds an advisory slash-overlap check against
   working, blocked, review and already-selected tasks. JSON includes `revision`,
   `selected` IDs in creation order and `skipped` IDs with the first refusal
-  reason. A literal `paint` conflicts with `paint/red`, while `paint/red`,
+  reason. A scope refusal lists all distinct overlapping label pairs with the
+  first blocking task. A literal `paint` conflicts with `paint/red`, while `paint/red`,
   `paint/redder` and `paint/blue` can run together. Paths are never normalized.
   Labels starting with `contract:` match exactly, even with slashes (use one
   shared `contract:ink` label for shared interfaces). It takes no lock and saves
@@ -133,6 +134,15 @@ grant no claim. Done and declined tasks are closed. The equivalent
   `--limit`). Default `selected` ordering never changes automatically; claim
   from an alternative `selected` set one task at a time with `--if-revision`
   and rerun `recommend` before each next claim.
+  * `doc_overlaps` flags ready candidates with no held conflicts and at least
+    one non-Markdown scope. Each entry gives `id`, `blocking_pick`,
+    `shared_docs`, `disjoint_scopes` and `next`. For that pick, every overlap
+    must be an exact shared `.md` label outside the `contract:` namespace.
+    Check `blocked` and the rest of the batch before rescoping. For example,
+    if kiln and loom share only `craft/docs/guide.md`, give one writer that
+    reservation and pass the other writer's proposed prose in the handoff.
+    On an upgraded board, use `rescope` to record the agreed assignment,
+    then replan before claiming. Shared Markdown reservations still block claims.
 
 ## Claim, hand off and finish
 

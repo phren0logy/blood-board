@@ -34,6 +34,11 @@ Quick workflow (prefer bounded plan/recommend and changes --since N for routine 
                             Repeat --only to restrict candidates in creation order
   recommend [--limit N] [--only ID]...
                             Independent claimable tasks ranked by freed direct dependents
+                            Defaults to all compatible picks. Repeat --only to restrict candidates.
+                            JSON blocked reasons list all overlapping scope pairs with the blocker.
+                            Advisory doc_overlaps lists ready tasks with other scopes that share only exact .md labels with a pick.
+                            Keep shared docs with one owner and pass proposed prose in the handoff. Claims still enforce overlaps.
+                            Example: bboard DIR recommend --limit 2 --only kiln --only loom
                             Surfaces wider compatible alternatives keeping other picks when a broad choice leaves room below limit
   reserve --lead NAME TARGET available|held (--empty | --only ID [--only ID]...) [--sample ID]...
                             Repeat --lead for independent plans, disjoint joint and two-batch shortfall at one revision
