@@ -95,6 +95,22 @@ priv struct Batch {
     pub revision: u64
     pub selected: Vec<str> = []
     pub skipped: Vec<Attention> = []
+    @std.Json(omit_empty)
+    pub avoided_scopes: Option<Vec<str>> = .None
+    @std.Json(omit_empty)
+    pub avoided_collisions: Option<Vec<AvoidedCollision>> = .None
+}
+
+@derive(std.Json, Eq)
+pub struct AvoidedScopePair {
+    pub task_scope: str
+    pub avoided_scope: str
+}
+
+@derive(std.Json)
+pub struct AvoidedCollision {
+    pub id: str
+    pub colliding_scopes: Vec<AvoidedScopePair>
 }
 
 // Legacy tasks store a single literal scope. Borrow labels even in the
@@ -110,6 +126,49 @@ priv fn below(label: str, parent: str) -> bool {
 
 priv fn covers(scope: str, label: str) -> bool {
     scope == label || (!label.starts_with("contract:") && below(label, scope))
+}
+
+priv fn valid_avoided_scope(label: str) -> bool {
+    if label.contains("\0") || label.contains("\r") || label.contains("\n") { return false }
+    for c: u32 in label.chars() {
+        if !std.text.is_whitespace(std.text.Char(c)) { return true }
+    }
+    false
+}
+
+priv fn distinct_avoided_scopes(scopes: Vec<str>) -> Vec<str> {
+    let distinct: Vec<str> = []
+    for scope in scopes {
+        if !distinct.contains(scope) { distinct.push(scope.clone()) }
+    }
+    distinct
+}
+
+priv fn avoided_scope_pairs(task: Task, avoided_scopes: Vec<str>) -> Vec<AvoidedScopePair> {
+    let pairs: Vec<AvoidedScopePair> = []
+    if avoided_scopes.is_empty() { return pairs }
+    for i in 0..std.num.max(1, task.scopes.len()) {
+        let label = planning_label(task, i)
+        for avoided in avoided_scopes {
+            if covers(label, avoided) || covers(avoided, label) {
+                let pair = AvoidedScopePair { task_scope: label.to_owned(), avoided_scope: avoided.clone() }
+                if !pairs.contains(pair) { pairs.push(pair) }
+            }
+        }
+    }
+    pairs
+}
+
+priv fn add_avoidance(task: Task, pairs: Vec<AvoidedScopePair>, mut reason: str,
+    mut collisions: Vec<AvoidedCollision>) {
+    if pairs.is_empty() { return }
+    if reason.is_empty() {
+        collisions.push(AvoidedCollision { id: task.id.clone(), colliding_scopes: pairs.clone() })
+    }
+    for pair in pairs {
+        if !reason.is_empty() { reason.push("; ") }
+        reason.push("scope ${pair.task_scope} overlaps avoided scope ${pair.avoided_scope}")
+    }
 }
 
 priv fn is_covered(scopes: Vec<str>, label: str) -> bool {
@@ -694,6 +753,7 @@ priv const INTEGRATION_HELP: str = "integration_candidates lists tasks that coul
 priv const DOC_HELP: str = "Advisory doc_overlaps identifies exact .md conflicts with picks or holders by blocking_pick and blocking_lane."
 priv const DOC_RULE: str = "Requires a non-Markdown scope and no other conflicts. contract: labels never qualify as docs."
 priv const BOTTLENECK_HELP: str = "held_bottlenecks shows which extra tasks could fit alongside picks if one holder's scopes cleared."
+priv const AVOID_HELP: str = "Advisory only. Avoided scopes save no hold and do not change live claim checks."
 
 priv struct ScopeConflict {
     index: u64
@@ -728,6 +788,8 @@ pub struct UnblockRequirement {
     pub next: str = ""
     pub lane: str = "ready"
     pub conflicting_picks: Vec<ConflictingPick> = []
+    @std.Json(omit_empty)
+    pub colliding_avoided_scopes: Vec<str> = []
 }
 
 priv fn unfinished_prerequisites(board: Board, task: Task, except: str = "") -> Vec<UnfinishedPrerequisite> {
@@ -787,24 +849,31 @@ priv fn plan_batch(board: Board, limit: u64) -> Batch {
     plan_candidates(board, limit, [])
 }
 
-priv fn plan_candidates(board: Board, limit: u64, only: Vec<str>) -> Batch {
+priv fn plan_candidates(board: Board, limit: u64, only: Vec<str>, avoid_scopes: Vec<str> = []) -> Batch {
     let report = Readiness {}
-    scan_plan(board, limit, only, mut report, true)
+    scan_plan(board, limit, only, mut report, true, distinct_avoided_scopes(avoid_scopes))
 }
 
-priv fn scan_plan(board: Board, limit: u64, only: Vec<str>, mut report: Readiness, detail_holds: bool = false) -> Batch {
+priv fn scan_plan(board: Board, limit: u64, only: Vec<str>, mut report: Readiness,
+    detail_holds: bool = false, avoided_scopes: Vec<str> = []) -> Batch {
     let batch = Batch { revision: board.revision }
     let selected: Vec<u64> = []
+    let collisions: Vec<AvoidedCollision> = []
     for i in 0..board.tasks.len() {
-        if selected.len() == limit { break }
+        let full = selected.len() == limit
+        // Collisions describe the whole filter, even after the batch fills.
+        if full && avoided_scopes.is_empty() { break }
         let task = board.tasks[i]
         if !only.is_empty() && !only.contains(task.id) { continue }
+        let pairs = if task.lane == "ready" { avoided_scope_pairs(task, avoided_scopes) } else { [] }
+        if full && pairs.is_empty() { continue }
         let holders: Vec<ScopeConflict> = []
         let reason = if detail_holds && task.lane == "ready" {
             planning_wait(board, task, mut holders)
         } else { wait_reason(board, task) }
         report.reasons.push(reason.clone())
         if task.lane != "ready" { continue }
+        add_avoidance(task, pairs, mut reason, mut collisions)
         if reason.is_empty() {
             report.ready += 1
             if !detail_holds { reason = held_conflict(board, task) }
@@ -817,6 +886,10 @@ priv fn scan_plan(board: Board, limit: u64, only: Vec<str>, mut report: Readines
         } else {
             batch.skipped.push(Attention { id: task.id.clone(), reason })
         }
+    }
+    if !avoided_scopes.is_empty() {
+        batch.avoided_scopes = .Some(avoided_scopes.clone())
+        batch.avoided_collisions = .Some(move collisions)
     }
     batch
 }
@@ -869,6 +942,10 @@ pub struct Recommendation {
     pub doc_overlaps: Vec<DocOverlap> = []
     pub held_bottlenecks: Vec<HeldBottleneck> = []
     pub unblock_requirements: Vec<UnblockRequirement> = []
+    @std.Json(omit_empty)
+    pub avoided_scopes: Option<Vec<str>> = .None
+    @std.Json(omit_empty)
+    pub avoided_collisions: Option<Vec<AvoidedCollision>> = .None
 }
 
 priv fn add_other_labels(mut labels: Vec<str>, pairs: Vec<ScopeOverlap>) {
@@ -877,9 +954,16 @@ priv fn add_other_labels(mut labels: Vec<str>, pairs: Vec<ScopeOverlap>) {
     }
 }
 
-priv fn unblock_requirement(board: Board, task: Task, holders: Vec<ScopeConflict>, chosen: Vec<u64>) -> UnblockRequirement {
+priv fn unblock_requirement(board: Board, task: Task, holders: Vec<ScopeConflict>, chosen: Vec<u64>,
+    avoided_scopes: Vec<str>) -> UnblockRequirement {
     let row = UnblockRequirement {
         id: task.id.clone(), lane: task.lane.clone(), unfinished_prerequisites: [],
+    }
+    let pairs = avoided_scope_pairs(task, avoided_scopes)
+    for scope in avoided_scopes {
+        if (pairs.any { pair => pair.avoided_scope == scope }) {
+            row.colliding_avoided_scopes.push(scope.clone())
+        }
     }
     if task.lane != "ready" && task.lane != "proposed" {
         row.next = match task.lane {
@@ -889,6 +973,7 @@ priv fn unblock_requirement(board: Board, task: Task, holders: Vec<ScopeConflict
             _ => "Closed. No unblock needed."
         }
         if !chosen.is_empty() { row.next.push(" Independent selected picks can proceed.") }
+        if !row.colliding_avoided_scopes.is_empty() { row.next.push(" $AVOID_HELP") }
         return row
     }
     row.unfinished_prerequisites = unfinished_prerequisites(board, task)
@@ -926,13 +1011,15 @@ priv fn unblock_requirement(board: Board, task: Task, holders: Vec<ScopeConflict
         row.next = "Already selected at revision ${board.revision}. Claim with that revision and replan."
     } else if task.lane == "ready" && (task.assignment == std.u64.MAX || !request_error(board, task.id).is_empty()) {
         row.next = "Cannot claim. Check revision and assignment capacity with the coordinator."
-    } else if task.lane == "ready" && row.unfinished_prerequisites.is_empty() && row.other_scope_holders.is_empty() {
+    } else if task.lane == "ready" && row.unfinished_prerequisites.is_empty() && row.other_scope_holders.is_empty() &&
+        row.colliding_avoided_scopes.is_empty() {
         row.next = "Claimable now at revision ${board.revision}."
         if !row.conflicting_picks.is_empty() { row.next.push(" Defer the conflicting picks first.") }
         row.next.push(" Keep disjoint picks and replan after each claim.")
     } else {
         row.next = waiting_guidance(row, !chosen.is_empty())
     }
+    if !row.colliding_avoided_scopes.is_empty() { row.next.push(" $AVOID_HELP") }
     row
 }
 
@@ -956,6 +1043,9 @@ priv fn waiting_guidance(row: UnblockRequirement, has_picks: bool) -> str {
     }
     if !row.other_scope_holders.is_empty() {
         next.push("Before any rescope or board_rescope, upgrade all readers and writers and check actual paths with scope-check or board_scope_check. Keep all required reservations. ")
+    }
+    if !row.colliding_avoided_scopes.is_empty() {
+        next.push("Check the avoided scopes with the coordinator before considering this task. ")
     }
     next.push(if row.lane == "proposed" { "Replan after promotion." } else { "Then replan before claiming." })
     if has_picks {
@@ -1010,11 +1100,12 @@ priv struct RankedCandidate {
 
 // Only the bottleneck forecast discounts a holder. Its other prerequisites
 // and all other active reservations still apply to each direct dependent.
-priv fn freed_dependents(board: Board, id: str, ignored_holder: str) -> (Vec<str>, u64) {
+priv fn freed_dependents(board: Board, id: str, ignored_holder: str, avoided_scopes: Vec<str>) -> (Vec<str>, u64) {
     let frees: Vec<str> = []
     let still_blocked: u64 = 0
     for dep in board.tasks {
         if dep.lane != "ready" || !dep.prerequisites.contains(id) { continue }
+        if !avoided_scope_pairs(dep, avoided_scopes).is_empty() { continue }
         if unfinished_prerequisites(board, dep, id).is_empty() && held_conflict_except(board, dep, ignored_holder).is_empty() &&
             dep.assignment < std.u64.MAX && board.revision < std.u64.MAX {
             frees.push(dep.id.clone())
@@ -1042,10 +1133,10 @@ priv fn pick_reason(frees: Vec<str>, still_blocked: u64) -> str {
     "$base ($suffix)"
 }
 
-priv fn rank_claimable(board: Board, indices: Vec<u64>, ignored_holder: str = "") -> Vec<RankedCandidate> {
+priv fn rank_claimable(board: Board, indices: Vec<u64>, ignored_holder: str = "", avoided_scopes: Vec<str> = []) -> Vec<RankedCandidate> {
     let candidates: Vec<RankedCandidate> = []
     for i in indices {
-        let (frees, still_blocked) = freed_dependents(board, board.tasks[i].id, ignored_holder)
+        let (frees, still_blocked) = freed_dependents(board, board.tasks[i].id, ignored_holder, avoided_scopes)
         candidates.push(RankedCandidate { index: i, frees, still_blocked })
     }
     candidates.sort_by { a, b =>
@@ -1059,8 +1150,9 @@ priv fn rank_claimable(board: Board, indices: Vec<u64>, ignored_holder: str = ""
 }
 
 // Resolve inspection IDs separately so they never enter the candidate filter.
-priv fn requested_recommendation(board: Board, limit: u64, only: Vec<str>, inspect: Vec<str>) -> Option<Recommendation> {
-    if inspect.is_empty() { return .Some(recommend_candidates(board, limit, only)) }
+priv fn requested_recommendation(board: Board, limit: u64, only: Vec<str>, inspect: Vec<str>,
+    avoid_scopes: Vec<str> = []) -> Option<Recommendation> {
+    if inspect.is_empty() { return .Some(recommend_candidates(board, limit, only, avoid_scopes)) }
     let indices: Vec<u64> = []
     let seen: Set<str> = Set.new()
     for id in inspect {
@@ -1070,17 +1162,21 @@ priv fn requested_recommendation(board: Board, limit: u64, only: Vec<str>, inspe
         if index == board.tasks.len() { return .None }
         indices.push(index)
     }
-    .Some(ranked_recommendation(board, limit, only, indices))
+    .Some(ranked_recommendation(board, limit, only, indices, avoid_scopes))
 }
 
-pub fn recommend_candidates(board: Board, limit: u64, only: Vec<str>) -> Recommendation {
-    ranked_recommendation(board, limit, only, [])
+pub fn recommend_candidates(board: Board, limit: u64, only: Vec<str>, avoid_scopes: Vec<str> = []) -> Recommendation {
+    ranked_recommendation(board, limit, only, [], avoid_scopes)
 }
 
-priv fn ranked_recommendation(board: Board, limit: u64, only: Vec<str>, inspect: Vec<u64>) -> Recommendation {
+priv fn ranked_recommendation(board: Board, limit: u64, only: Vec<str>, inspect: Vec<u64>,
+    avoid_scopes: Vec<str>) -> Recommendation {
+    let avoided_scopes = distinct_avoided_scopes(avoid_scopes)
     let result = Recommendation { revision: board.revision }
     let held: Vec<Vec<ScopeConflict>> = Vec.filled(board.tasks.len(), [])
     let blocked_reasons = Vec.filled(board.tasks.len(), "")
+    let avoided = Vec.filled(board.tasks.len(), false)
+    let collisions: Vec<AvoidedCollision> = []
     let claimable_indices: Vec<u64> = []
     for i in 0..board.tasks.len() {
         let task = board.tasks[i]
@@ -1090,13 +1186,20 @@ priv fn ranked_recommendation(board: Board, limit: u64, only: Vec<str>, inspect:
             continue
         }
         let reason = planning_wait(board, task, mut held[i])
+        let pairs = avoided_scope_pairs(task, avoided_scopes)
+        avoided[i] = !pairs.is_empty()
+        add_avoidance(task, pairs, mut reason, mut collisions)
         if !reason.is_empty() {
             blocked_reasons[i] = move reason
         } else {
             claimable_indices.push(i)
         }
     }
-    let candidates = rank_claimable(board, claimable_indices)
+    if !avoided_scopes.is_empty() {
+        result.avoided_scopes = .Some(avoided_scopes.clone())
+        result.avoided_collisions = .Some(move collisions)
+    }
+    let candidates = rank_claimable(board, claimable_indices, "", avoided_scopes)
     let chosen: Vec<u64> = []
     let chosen_pos: Vec<u64> = []
     let first_slot = Vec.filled(candidates.len(), std.u64.MAX)
@@ -1126,7 +1229,7 @@ priv fn ranked_recommendation(board: Board, limit: u64, only: Vec<str>, inspect:
         }
     }
     for i in inspect {
-        result.unblock_requirements.push(unblock_requirement(board, board.tasks[i], held[i], chosen))
+        result.unblock_requirements.push(unblock_requirement(board, board.tasks[i], held[i], chosen, avoided_scopes))
     }
     for i in 0..board.tasks.len() {
         if !blocked_reasons[i].is_empty() {
@@ -1134,18 +1237,18 @@ priv fn ranked_recommendation(board: Board, limit: u64, only: Vec<str>, inspect:
             result.blocked.push(Attention { id: task.id.clone(), reason: blocked_reasons[i].clone() })
             if result.selected.is_empty() && task.lane == "ready" && task.assignment != std.u64.MAX &&
                 request_error(board, task.id).is_empty() && !inspect.contains(i) {
-                result.unblock_requirements.push(unblock_requirement(board, task, held[i], chosen))
+                result.unblock_requirements.push(unblock_requirement(board, task, held[i], chosen, avoided_scopes))
             }
         }
     }
-    result.held_bottlenecks = held_bottlenecks(board, held, chosen, limit)
+    result.held_bottlenecks = held_bottlenecks(board, held, chosen, limit, avoided_scopes)
     for pos in 0..candidates.len() {
         if first_slot[pos] < chosen.len() {
             collect_doc_overlaps(board, board.tasks[candidates[pos].index], [], chosen, mut result.doc_overlaps)
         }
     }
     for i in 0..held.len() {
-        if !held[i].is_empty() {
+        if !held[i].is_empty() && !avoided[i] {
             collect_doc_overlaps(board, board.tasks[i], std.mem.take(mut held[i]), chosen, mut result.doc_overlaps)
         }
     }
@@ -1166,7 +1269,8 @@ priv fn has_planning_conflict(board: Board, index: u64, against: Vec<u64>) -> bo
 
 // Consider one holder at a time. Never displace a real pick or combine
 // hypothetical sets from different holders.
-priv fn held_bottlenecks(board: Board, held: Vec<Vec<ScopeConflict>>, chosen: Vec<u64>, limit: u64) -> Vec<HeldBottleneck> {
+priv fn held_bottlenecks(board: Board, held: Vec<Vec<ScopeConflict>>, chosen: Vec<u64>, limit: u64,
+    avoided_scopes: Vec<str> = []) -> Vec<HeldBottleneck> {
     let groups: Vec<Vec<u64>> = Vec.filled(board.tasks.len(), [])
     for i in 0..held.len() {
         if held[i].len() == 1 { groups[held[i][0].index].push(i) }
@@ -1188,9 +1292,10 @@ priv fn held_bottlenecks(board: Board, held: Vec<Vec<ScopeConflict>>, chosen: Ve
         }
         if chosen.len() < limit {
             let added: Vec<u64> = []
-            for candidate in rank_claimable(board, groups[index], holder.id) {
+            for candidate in rank_claimable(board, groups[index], holder.id, avoided_scopes) {
                 if added.len() == limit - chosen.len() { break }
-                if has_planning_conflict(board, candidate.index, chosen) ||
+                if !avoided_scope_pairs(board.tasks[candidate.index], avoided_scopes).is_empty() ||
+                    has_planning_conflict(board, candidate.index, chosen) ||
                     has_planning_conflict(board, candidate.index, added) { continue }
                 added.push(candidate.index)
                 row.unblocks_compatible.push(board.tasks[candidate.index].id.clone())

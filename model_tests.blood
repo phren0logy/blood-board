@@ -337,6 +337,86 @@ test "candidate plan filters proposals but checks the whole board" {
     for skip in held.skipped { assert skip.reason.contains("working task wide") }
 }
 
+test "scope avoidance scans beyond the limit and reports distinct pairs for locally ready tasks" {
+    let b = Board { revision: 0, tasks: [] }
+    b = accepted(b, add_task("press", "shed/press"))
+    b = accepted(b, request("claim", "press", "robin", 0, ""))
+    b = accepted(b, add_task("ring", "shed/lathe2"))
+    b = accepted(b, add_task("blade", "shed/lathe/blade"))
+    b = accepted(b, planned("brush", ["shed/glaze", "contract:pigment"], []))
+    b = accepted(b, planned("coat", ["shed/lathe/coat"], ["press"]))
+    b = accepted(b, add_task("roof", "shed"))
+    b = accepted(b, add_task("swatch", "shed/glaze2"))
+    b = accepted(b, add_task("label", "contract:pigment/matte"))
+    let scopes: Vec<str> = ["shed/lathe/blade", "shed/glaze/oil", "contract:pigment", "shed/lathe", "shed/lathe/blade"]
+    let batch = plan_candidates(b, 1, [], scopes)
+    let rec = recommend_candidates(b, 1, [])
+    assert batch.selected == ["ring"]
+    assert batch.avoided_scopes == .Some(scopes.slice(0, 4))
+    let .Some(collisions) = batch.avoided_collisions else { assert false; return }
+    assert collisions.len() == 2 && collisions[0].id == "blade" && collisions[1].id == "brush"
+    assert collisions[0].colliding_scopes == [
+        AvoidedScopePair { task_scope: "shed/lathe/blade", avoided_scope: "shed/lathe/blade" },
+        AvoidedScopePair { task_scope: "shed/lathe/blade", avoided_scope: "shed/lathe" },
+    ]
+    assert collisions[1].colliding_scopes == [
+        AvoidedScopePair { task_scope: "shed/glaze", avoided_scope: "shed/glaze/oil" },
+        AvoidedScopePair { task_scope: "contract:pigment", avoided_scope: "contract:pigment" },
+    ]
+    assert batch.skipped[2].reason == "waiting for prerequisite press; scope shed/lathe/coat overlaps avoided scope shed/lathe"
+    assert batch.skipped[3].reason.starts_with("scope shed overlaps shed/press on working task press; scope shed overlaps avoided scope")
+    assert plan_candidates(b, 2, ["label", "swatch"], scopes).selected == ["swatch", "label"]
+    assert std.json.encode(plan_candidates(b, 2, ["label"], scopes)).contains("\"avoided_collisions\":[]")
+    let .Some(disjoint) = requested_recommendation(b, 2, ["label"], [], scopes) else { assert false; return }
+    assert std.json.encode(disjoint).contains("\"avoided_collisions\":[]")
+    assert !std.json.encode(plan_candidates(b, 1, [])).contains("avoided_")
+    assert !std.json.encode(rec).contains("avoided_")
+    assert decide_live(b, request("claim", "blade", "tern", 0, ""), .Some(b.revision)) is .Applied(_)
+    let blade = task_index(b, "blade")
+    b.tasks[blade].assignment = std.u64.MAX
+    let .Some(exhausted) = plan_candidates(b, 2, ["blade"], scopes).avoided_collisions else { assert false; return }
+    assert exhausted.is_empty()
+}
+
+test "scope avoidance removes candidates from recommendation forecasts and guidance" {
+    let b = Board { revision: 0, tasks: [] }
+    b = accepted(b, add_task("press", "shop/guide.md"))
+    b = accepted(b, request("claim", "press", "robin", 0, ""))
+    b = accepted(b, planned("stencil", ["shop/guide.md", "shop/stencil"], []))
+    b = accepted(b, planned("stand", ["shop/guide.md", "shop/stand"], []))
+    b = accepted(b, planned("check_stand", ["shop/stencil/caliper"], ["stand"]))
+    b = accepted(b, planned("check_stencil", ["shop/stencil/template"], ["stencil"]))
+    b = accepted(b, planned("label_stencil", ["shop/stencil/label"], ["stencil"]))
+    b = accepted(b, add_task("rack", "shop/rack"))
+    b = accepted(b, planned("shelf", ["shop/rack/shelf", "shop/parts/rail"], []))
+    b = accepted(b, add_task("bin", "shop/rack/bin"))
+    b = accepted(b, planned("check_rack", ["shop/stencil/gauge"], ["rack"]))
+    let normal = recommend_candidates(b, 3, [])
+    assert normal.picks[0].frees == ["check_rack"] && normal.alternatives.len() == 1
+    assert normal.held_bottlenecks[0].unblocks_compatible == ["stencil"]
+    assert normal.held_bottlenecks[0].frees_count == 2
+    assert normal.doc_overlaps.len() == 2
+    let scopes: Vec<str> = ["shop/stencil", "shop/parts/rail"]
+    let .Some(rec) = requested_recommendation(b, 3, [], ["shelf", "stencil"], scopes) else { assert false; return }
+    assert rec.selected == ["rack"] && rec.alternatives.is_empty()
+    assert rec.picks[0].frees.is_empty() && rec.picks[0].frees_count == 0
+    let .Some(collisions) = rec.avoided_collisions else { assert false; return }
+    assert collisions.len() == 1 && collisions[0].id == "shelf"
+    assert rec.doc_overlaps.len() == 1 && rec.doc_overlaps[0].id == "stand"
+    assert rec.held_bottlenecks.len() == 1 && rec.held_bottlenecks[0].holder == "press"
+    assert rec.held_bottlenecks[0].unblocks_compatible == ["stand"] && rec.held_bottlenecks[0].frees_count == 0
+    for i in 0..2 {
+        let row = rec.unblock_requirements[i]
+        assert row.colliding_avoided_scopes == [scopes[1 - i].clone()]
+        assert row.next.contains("save no hold") && !row.next.contains("Claimable now")
+    }
+    let fallback = requested_recommendation(b, 2, ["shelf"], ["stencil"], ["shop/rack/shelf/rail", "shop/stencil"]) ?? Recommendation { revision: 0 }
+    assert fallback.selected.is_empty() && fallback.unblock_requirements.len() == 2
+    assert fallback.unblock_requirements[0].id == "stencil" && fallback.unblock_requirements[0].other_scope_holders[0].holder == "press"
+    assert fallback.unblock_requirements[1].id == "shelf" && fallback.unblock_requirements[1].colliding_avoided_scopes == ["shop/rack/shelf/rail"]
+    assert !fallback.unblock_requirements[1].next.contains("Claimable now")
+}
+
 test "recommend ranks by direct dependents actually freed and breaks ties by creation order" {
     let b = Board { revision: 0, tasks: [] }
     b = accepted(b, add_task("wide", "paint"))

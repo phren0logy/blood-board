@@ -22,7 +22,9 @@ priv fn guide_topics() -> Vec<GuideTopic> {
     ]
 }
 
-priv const RECOMMEND_USAGE: str = "recommend [--limit N] [--only ID]... [--inspect ID]..."
+priv const PLAN_USAGE: str = "plan --limit N [--only ID]... [--avoid-scope LABEL]..."
+priv const RECOMMEND_USAGE: str = "recommend [--limit N] [--only ID]... [--inspect ID]... [--avoid-scope LABEL]..."
+priv const AVOID_LABEL_HELP: str = "Supply a nonblank single-line label without NUL, CR or LF after each --avoid-scope."
 priv const SHOW_USAGE: str = "show ID [--assignment N [--expect VALUE]]"
 priv const CHANGES_USAGE: str = "changes --since REV [--only ID]... [--assignment N [--expect VALUE]]"
 priv const EXPECT_HELP: str = "Use a positive assignment number and an optional nonblank single line of at most 512 bytes for exact comparison with the latest submission and landing."
@@ -33,8 +35,8 @@ priv fn cli_commands() -> Vec<CliCommand> {
         CliCommand { action: "ready", section: "Planning & inspection", usage: "ready", summary: "JSON tasks available to claim (excludes held slash overlaps)." },
         CliCommand { action: "scope-check", section: "Planning & inspection", usage: "scope-check ID [--prefix P] [--stdin|--stdin-nul|--patch] [LABEL]...", summary: "Compare labels or piped git diff (<=1 MiB) with scopes; never runs git or claims. See bboard guide scopes.\n    Example: git diff -z --name-status | bboard DIR scope-check kite --prefix workshop --stdin-nul" },
         CliCommand { action: "next", section: "Planning & inspection", usage: "next --limit N", summary: "Up to N disjoint ready tasks with slash overlap checks, oldest first (N > 0)." },
-        CliCommand { action: "plan", section: "Planning & inspection", usage: "plan --limit N [--only ID]...", summary: "Advisory JSON batch with slash overlap checks. $HELD_HELP" },
-        CliCommand { action: "recommend", section: "Planning & inspection", usage: RECOMMEND_USAGE, summary: "Rank all compatible picks by freed dependents. Surfaces wider compatible alternatives keeping other picks. Limit to N > 0 or filter with --only.\n    --inspect explains any existing ID, even outside --only, without changing picks. $UNBLOCK_HELP\n    $DOC_HELP $BOTTLENECK_HELP\n    Example: bboard DIR recommend --limit 2 --only kiln --only loom --inspect glaze" },
+        CliCommand { action: "plan", section: "Planning & inspection", usage: PLAN_USAGE, summary: "Advisory JSON batch with slash overlap checks and a positive limit. $HELD_HELP\n    Repeat --avoid-scope to skip overlapping tasks in plan or recommend. $AVOID_HELP" },
+        CliCommand { action: "recommend", section: "Planning & inspection", usage: RECOMMEND_USAGE, summary: "Rank all compatible picks by freed dependents. Surfaces wider compatible alternatives keeping other picks. Limit to N > 0 or filter with --only.\n    --inspect explains any existing ID, even outside --only, without changing picks. $UNBLOCK_HELP\n    $DOC_HELP $BOTTLENECK_HELP\n    Example: bboard DIR recommend --limit 2 --avoid-scope craft/paint --inspect glaze" },
         CliCommand { action: "reserve", section: "Planning & inspection", usage: "reserve --lead NAME TARGET available|held (--empty|--only ID...) [--sample ID]...", summary: "Independent lead plans, joint allocation and two-batch shortfall at one revision." },
         CliCommand { action: "summary", section: "Planning & inspection", usage: "summary", summary: "JSON counts, task IDs and reasons by status." },
         CliCommand { action: "health", section: "Planning & inspection", usage: HEALTH_USAGE, summary: "Availability, session counts, handoff checks, held_bottlenecks and resume guidance (read-only).\n    Repeat --set-aside with existing IDs. $SET_ASIDE_HELP\n    $INTEGRATION_HELP" },
@@ -187,6 +189,8 @@ Invented multi-step workflow:
      bboard DIR recommend --limit 2 --inspect tail
      Read unblock_requirements for tail while kite can proceed. Repeat --inspect for
      other IDs without changing picks. Every --after task must reach done.
+     When coordinating shared paths, repeat --avoid-scope LABEL on plan or recommend.
+     Read avoided_collisions for otherwise-ready tasks skipped by those labels. $AVOID_HELP
      Keep intentional holds until their reopen conditions clear. Check actual paths with
      scope-check before any rescope on an upgraded board, then replan.
   3. Claim with the returned revision guard (replan before each next claim):
@@ -219,6 +223,12 @@ Scope matching rules:
   - Siblings like `paint/red`, `paint/redder` and `paint/blue` are disjoint.
   - Labels starting with `contract:` match literally and exactly (even with slashes).
   - Paths are never normalized on claim; $DOC_RULE
+
+Avoid scopes in an advisory plan:
+  bboard DIR plan --limit 2 --avoid-scope craft/paint --avoid-scope contract:ink
+  - Use plan or recommend. Either direction of slash overlap excludes the task.
+  - $AVOID_LABEL_HELP Repeated labels are listed once, in request order.
+  - $AVOID_HELP
 
 Piped scope-check (reads journal and stdin only; never runs git, inspects files or grants a claim):
   bboard DIR scope-check ID [--prefix PREFIX] [--stdin | --stdin-nul | --patch] [LABEL]...
@@ -695,10 +705,17 @@ priv fn run_cli(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys
         let limit: Option<u64> = .None
         let only: Vec<str> = []
         let inspect: Vec<str> = []
+        let avoid_scopes: Vec<str> = []
         let i: u64 = 2
         while i < args.len() {
-            if i + 1 == args.len() { return reject("Invalid recommend arguments", usage) }
-            if args[i] == "--limit" && limit.is_none() {
+            if args[i] == "--avoid-scope" {
+                if i + 1 == args.len() || !valid_avoided_scope(args[i + 1]) {
+                    return reject("Invalid avoided scope", AVOID_LABEL_HELP)
+                }
+                avoid_scopes.push(args[i + 1].clone())
+            } else if i + 1 == args.len() {
+                return reject("Invalid recommend arguments", usage)
+            } else if args[i] == "--limit" && limit.is_none() {
                 if args[i + 1].starts_with("+") { return reject("Invalid limit", usage) }
                 let n = std.num.parse_u64(args[i + 1]) ?? 0
                 if n == 0 { return reject("Invalid limit", usage) }
@@ -721,7 +738,7 @@ priv fn run_cli(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys
                 return reject("Unknown task ID for --only", "Check the task IDs before recommending work.")
             }
         }
-        let .Some(report) = requested_recommendation(board, limit ?? board.tasks.len(), only, inspect) else {
+        let .Some(report) = requested_recommendation(board, limit ?? board.tasks.len(), only, inspect, avoid_scopes) else {
             return reject("Invalid or unknown task ID for --inspect", usage)
         }
         return output(std.json.encode(report))?
@@ -754,12 +771,19 @@ priv fn run_cli(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys
         let limit = std.num.parse_u64(args[3]) ?? 0
         if limit == 0 { return reject("Invalid limit", usage) }
         let only: Vec<str> = []
+        let avoid_scopes: Vec<str> = []
         let i: u64 = 4
         while i < args.len() {
-            if args[i] != "--only" || i + 1 == args.len() || !valid_token(args[i + 1]) {
+            if args[i] == "--avoid-scope" {
+                if i + 1 == args.len() || !valid_avoided_scope(args[i + 1]) {
+                    return reject("Invalid avoided scope", AVOID_LABEL_HELP)
+                }
+                avoid_scopes.push(args[i + 1].clone())
+            } else if args[i] == "--only" && i + 1 < args.len() && valid_token(args[i + 1]) {
+                only.push(args[i + 1].clone())
+            } else {
                 return reject("Expected --only followed by a valid task ID", "Use plan --limit N [--only ID]... with 1-64 ASCII letters, digits, dots, underscores or hyphens per ID.")
             }
-            only.push(args[i + 1].clone())
             i += 2
         }
         let board = load_board(args[0])?
@@ -769,7 +793,7 @@ priv fn run_cli(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys
                     return reject("Unknown task ID for --only: $id", "Check the task IDs before planning.")
                 }
             }
-            return output(std.json.encode(plan_candidates(board, limit, only)))?
+            return output(std.json.encode(plan_candidates(board, limit, only, avoid_scopes)))?
         }
         return output(std.json.encode(next_tasks(board, limit)))?
     }

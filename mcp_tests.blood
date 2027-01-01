@@ -972,6 +972,106 @@ test "CLI and MCP reject invalid recommend inspection without echoing caller inp
     }
 }
 
+test "CLI and MCP plan around avoided scopes across reopen" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let root = dir.join("bench")?
+        provide { std.sys.Stdio.Capture } {
+            assert run_cli([root.clone(), "add", "press", "Fit press", "workshop/press.blood"])? == 0
+            assert run_cli([root.clone(), "claim", "press", "wren"])? == 0
+            assert run_cli([root.clone(), "add", "kiln", "Dry clay", "workshop/kiln.blood"])? == 0
+            assert run_cli([root.clone(), "claim", "kiln", "tern"])? == 0
+            assert run_cli([root.clone(), "add", "chisel", "Hone edge", "workshop/lathe/blade.blood"])? == 0
+            assert run_cli([root.clone(), "add", "guard", "Fit guard", "workshop/guard.blood", "--after", "chisel"])? == 0
+            assert run_cli([root.clone(), "add", "collar", "Fit collar", "workshop/collar.blood", "--scope", "contract:spindle"])? == 0
+            assert run_cli([root.clone(), "add", "canopy", "Hang canopy", "workshop"])? == 0
+            assert run_cli([root.clone(), "add", "glaze", "Glaze bowl", "workshop/lathe/coat.blood", "--after", "kiln"])? == 0
+            assert run_cli([root.clone(), "add", "clamp", "Set clamp", "workshop/clamp.blood"])? == 0
+            assert run_cli([root.clone(), "add", "mallet", "Turn mallet", "workshop/mallet.blood"])? == 0
+        }
+        let before = load_board(root)?
+        for action in ["plan", "recommend"] {
+            let cli = provide { std.sys.Stdio.Capture } {
+                let args: Vec<str> = [root.clone(), action.clone(), "--limit", "2", "--avoid-scope", "workshop/lathe",
+                    "--avoid-scope", "contract:spindle", "--avoid-scope", "workshop/lathe"]
+                if action == "recommend" {
+                    args.push("--inspect")
+                    args.push("chisel")
+                }
+                assert run_cli(args)? == 0
+                std.sys.Stdio.Capture.stdout_text()?.trim()
+            }
+            let inspect = if action == "recommend" { r#","inspect":["chisel"]"# } else { "" }
+            let args = r#"{"limit":2,"avoid_scopes":["workshop/lathe","contract:spindle","workshop/lathe"]"#
+            let frame = call_frame(action, "$args$inspect}")
+            let compact_meta = r#""_meta":{"bloodboard/resultFormat":"structured","io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}"#
+            let replies = exchange(root, "$frame${frame.replace(META, compact_meta)}")?
+            assert replies.len() == 2
+            for reply in replies {
+                let report = std.json.Cursor.new(reply).field("result")?.field("structuredContent")?
+                assert std.json.encode(report.decode<std.json.Value>()?) == cli
+                assert report.field("revision")?.as_u64()? == before.revision
+                assert report.field("selected")?.decode<Vec<str>>()? == ["clamp", "mallet"]
+                assert report.field("avoided_scopes")?.decode<Vec<str>>()? == ["workshop/lathe", "contract:spindle"]
+                let collisions = report.field("avoided_collisions")?.decode<Vec<AvoidedCollision>>()?
+                assert collisions.len() == 2 && collisions[0].id == "chisel" && collisions[1].id == "collar"
+                assert collisions[0].colliding_scopes == [AvoidedScopePair { task_scope: "workshop/lathe/blade.blood", avoided_scope: "workshop/lathe" }]
+                assert collisions[1].colliding_scopes == [AvoidedScopePair { task_scope: "contract:spindle", avoided_scope: "contract:spindle" }]
+                if action == "recommend" {
+                    let rows = report.field("unblock_requirements")?.decode<Vec<UnblockRequirement>>()?
+                    assert rows.len() == 1 && rows[0].id == "chisel"
+                    assert rows[0].colliding_avoided_scopes == ["workshop/lathe"]
+                    assert rows[0].next.contains("save no hold") && !rows[0].next.contains("Claimable now")
+                    assert report.field("held_bottlenecks")?.decode<Vec<HeldBottleneck>>()?.is_empty()
+                }
+            }
+        }
+        assert load_board(root)? == before
+    }
+}
+
+test "CLI and MCP refuse invalid avoided scopes without echoing caller text" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let root = dir.path()
+        provide { std.sys.Stdio.Capture } {
+            assert run_cli([root.clone(), "add", "leaf", "Cut leaf", "paper"])? == 0
+        }
+        let before = load_board(root)?
+        for action in ["plan", "recommend"] {
+            provide { std.sys.Stdio.Capture } {
+                let args: Vec<str> = [root.clone(), action.clone(), "--limit", "1", "--avoid-scope"]
+                assert run_cli(args)? == 1
+                for invalid in ["", " \t", " ", "tin\0chip", "tin\rchip", "tin\nchip"] {
+                    let supplied = args.clone()
+                    supplied.push(invalid.clone())
+                    assert run_cli(supplied)? == 1
+                }
+                assert std.sys.Stdio.Capture.stdout_text()?.is_empty()
+                for line in std.sys.Stdio.Capture.stderr_text()?.trim().split("\n") {
+                    let refused = std.json.decode<CliError>(line)?
+                    assert refused.error == "Invalid avoided scope" && !line.contains("chip")
+                }
+            }
+            let calls = ""
+            for value in ["[]", "null", r#""chip""#, r#"["paper",1]"#, r#"[""]"#, r#"[" \t"]"#,
+                r#"["\u00a0"]"#, r#"["tin\u0000chip"]"#, r#"["tin\rchip"]"#, r#"["tin\nchip"]"#] {
+                calls.push(call_frame(action, "{\"limit\":1,\"avoid_scopes\":$value}"))
+            }
+            let replies = exchange(root, calls)?
+            assert replies.len() == 10
+            for reply in replies {
+                let failure = std.json.Cursor.new(reply).field("result")?
+                assert failure.field("isError")?.as_bool()? && !reply.contains("chip")
+                assert failure.field("structuredContent")?.field("code")?.as_str()? == "invalid_arguments"
+            }
+        }
+        assert load_board(root)? == before
+    }
+}
+
 test "CLI and MCP expose Markdown overlap advice across reopen with guarded claims enforced" {
     provide { std.sys.Host } {
         let dir = std.r#test.TempDir.new()?

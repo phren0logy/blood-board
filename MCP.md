@@ -39,8 +39,8 @@ full `structuredContent`. Writes and errors always retain their text.
 | `board_capabilities` | Optional `offset` from zero and `limit` from 1 to 25 (default 10) | Capability names, lane counts and evidence counts only |
 | `board_summary` | None | CLI summary with blocked reasons blanked |
 | `board_scope_check` | `id`, nonempty array `paths` of distinct nonblank label strings | `revision`, `id`, `lane`, `declared_scopes`, `has_handoff`, `within_scope`, `covered`, `uncovered`, `held_conflicts`, `ready_overlaps`, `recommended_scopes`, `next` |
-| `board_plan` | Positive integer `limit`, optional nonempty array `only` of IDs | CLI plan with selected IDs and first skip reasons |
-| `board_recommend` | Optional positive integer `limit` and optional nonempty arrays `only` and `inspect` of existing task IDs | Compatible picks ranked by direct dependents freed, with `picks` reasons, `blocked` conflicts, `unblock_requirements`, advisory `doc_overlaps` and strictly wider safe `alternatives` (`replaces`, `narrower`, `selected`, `frees_count`, `reason`, `next`) keeping every other pick when a broad choice crowds out multiple compatible tasks below `limit` |
+| `board_plan` | Positive integer `limit`, optional nonempty array `only` of IDs and optional `avoid_scopes` | CLI plan with selected IDs and first skip reasons |
+| `board_recommend` | Optional positive integer `limit`, optional nonempty arrays `only` and `inspect` of existing task IDs, and optional `avoid_scopes` | Compatible picks ranked by direct dependents freed, with `picks` reasons, `blocked` conflicts, `unblock_requirements`, advisory `doc_overlaps` and strictly wider safe `alternatives` (`replaces`, `narrower`, `selected`, `frees_count`, `reason`, `next`) keeping every other pick when a broad choice crowds out multiple compatible tasks below `limit` |
 | `board_health` | Optional positive integer `writers`, optional nonempty array `set_aside` of existing task IDs, optional pair `as_of` (UTC `YYYY-MM-DDTHH:MM:SSZ`) and positive integer `stale_after_seconds` | Availability, blockers, distinct session counts (`sessions`), `handoff_check` diagnostics, `resume` guidance, proposals, reviews and assignment IDs. Session names, aliases, handoff references, blocker notes and board paths are omitted |
 | `board_changes` | Nonnegative integer `since`, optional nonempty array `only` of existing IDs, optional positive integer `assignment` requiring `only`, optional string `expect` requiring `assignment` | Ordered transitions after `since`, current `revision` and, when requested, full-journal `assignment_checks` |
 | `board_proposals` | None | Pending IDs, titles, scopes, prerequisites and any `origin` in creation order |
@@ -69,6 +69,24 @@ These tools and `board_health` list all unfinished prerequisites in declaration
 order, then every overlapping label pair with each holder's lane and ID,
 including holders that are also prerequisites. Conflicts within a batch
 name the first conflicting pick.
+
+To fill a batch around shared scopes, pass
+`{"limit":2,"avoid_scopes":["craft/lathe","contract:ink"]}` to `board_plan`
+or `board_recommend`. The array must be nonempty and contain only nonblank
+single-line strings without NUL, CR or LF. Invalid values return
+`invalid_arguments` without echoing the labels. Path overlap is checked
+in both directions and `contract:` labels match exactly.
+
+With this option the result includes the distinct `avoided_scopes` in
+request order and `avoided_collisions`, which may be empty. Each collision
+lists the `id` of an otherwise-ready candidate within `only` in journal
+order and distinct `colliding_scopes` pairs with `task_scope` and
+`avoided_scope`. Recommendation picks and forecasts exclude overlapping
+tasks and discount overlapping direct dependents. When an inspected or
+empty-batch row overlaps, `unblock_requirements` reports its
+`colliding_avoided_scopes` and advises checking them before considering the
+task. The option is advisory and saves no hold. Live claims still check the
+journal at the supplied revision.
 
 For example, call `board_recommend` with
 `{"only":["oar","sail"],"inspect":["glaze"]}` to explain glaze alongside

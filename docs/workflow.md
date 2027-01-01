@@ -115,7 +115,7 @@ grant no claim. Done and declined tasks are closed. The equivalent
   original tasks in creation order using the same held-scope and slash-overlap
   rules as live claims. It is maximal up to `N`—an older task can exclude newer
   ones—and saves nothing. Claim each task before launching work.
-* `plan --limit N [--only ID]...` adds an advisory slash-overlap check against
+* `plan --limit N [--only ID]... [--avoid-scope LABEL]...` adds an advisory slash-overlap check against
   working, blocked, review and already-selected tasks. JSON includes `revision`,
   `selected` IDs in creation order and `skipped` IDs with reasons.
   `plan`, `recommend`, `health` and both [reserve plans](reserve.md) list
@@ -134,7 +134,7 @@ grant no claim. Done and declined tasks are closed. The equivalent
   * To check a minimum of `N` workers, compare `selected.len()` with `N`. This
     greedy size is a lower bound because an older `paint` task can exclude both
     `paint/red` and `paint/blue`.
-* `recommend [--limit N] [--only ID]... [--inspect ID]...` applies the same prerequisite,
+* `recommend [--limit N] [--only ID]... [--inspect ID]... [--avoid-scope LABEL]...` applies the same prerequisite,
   held-scope and slash-overlap checks as `plan`, ranking independent claimable
   tasks by how many direct `ready` dependents completing each task would make
   claimable right now. Creation order breaks ties. JSON includes `revision`,
@@ -175,6 +175,29 @@ grant no claim. Done and declined tasks are closed. The equivalent
     `craft/docs/guide.md`, keep one owner for that file and pass the other
     writer's proposed prose in the handoff. The advice remains after kiln
     claims the guide. The reservation still blocks loom.
+
+### Plan around shared scopes
+
+Repeat `--avoid-scope LABEL` on `plan` or `recommend` to fill a batch with
+work that avoids the supplied paths and contracts. For example, run
+`bboard DIR recommend --limit 2 --avoid-scope craft/lathe --avoid-scope contract:ink --inspect chisel`.
+Use nonblank single-line labels without NUL, CR or LF. Either direction
+of slash overlap excludes a task. Labels starting with `contract:` match
+exactly.
+
+`avoided_scopes` lists each supplied label once, in request order.
+`avoided_collisions` lists otherwise-ready tasks within the `--only` filter
+in journal order, even after the batch fills. Each entry includes the task
+`id` and its distinct `colliding_scopes` pairs (`task_scope` and
+`avoided_scope`). The list can be empty. Skip and block reasons append
+avoided overlaps after any prerequisite or local holder reasons.
+Inspection and empty-batch guidance report `colliding_avoided_scopes` on
+affected tasks. Recommendation forecasts exclude overlapping tasks and
+discount overlapping direct dependents.
+
+Only requests with avoided scopes include these details. The labels are
+advisory and save no hold. Check the shared scopes again before claiming
+with the current revision. Live claim checks use the journal.
 
 ### Check what a holder blocks
 
