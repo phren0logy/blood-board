@@ -26,7 +26,7 @@ repositories. Leave secrets and private conversations out of it.
 
 ## Try it
 
-With Blood 0.0.29 and Clang 16+ installed, run these commands from the
+With Blood 0.0.30 and Clang 16+ installed, run these commands from the
 checkout. The example uses invented tasks and a fresh temporary directory.
 
 ```sh
