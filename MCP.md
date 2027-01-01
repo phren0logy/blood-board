@@ -40,7 +40,7 @@ full `structuredContent`. Writes and errors always retain their text.
 | `board_summary` | None | CLI summary with blocked reasons blanked |
 | `board_scope_check` | `id`, nonempty array `paths` of distinct nonblank label strings | `revision`, `id`, `lane`, `declared_scopes`, `has_handoff`, `within_scope`, `covered`, `uncovered`, `held_conflicts`, `ready_overlaps`, `recommended_scopes`, `next` |
 | `board_plan` | Positive integer `limit`, optional nonempty array `only` of IDs | CLI plan with selected IDs and first skip reasons |
-| `board_recommend` | Optional positive integer `limit` and optional nonempty array `only` of IDs | Compatible picks ranked by direct dependents freed, with `picks` reasons, `blocked` conflicts, advisory `doc_overlaps` and strictly wider safe `alternatives` (`replaces`, `narrower`, `selected`, `frees_count`, `reason`, `next`) keeping every other pick when a broad choice crowds out multiple compatible tasks below `limit` |
+| `board_recommend` | Optional positive integer `limit` and optional nonempty arrays `only` and `inspect` of existing task IDs | Compatible picks ranked by direct dependents freed, with `picks` reasons, `blocked` conflicts, `unblock_requirements`, advisory `doc_overlaps` and strictly wider safe `alternatives` (`replaces`, `narrower`, `selected`, `frees_count`, `reason`, `next`) keeping every other pick when a broad choice crowds out multiple compatible tasks below `limit` |
 | `board_health` | Optional positive integer `writers`, plus optional pair `as_of` (UTC `YYYY-MM-DDTHH:MM:SSZ`) and positive integer `stale_after_seconds` | Availability, blockers, distinct session counts (`sessions`), `handoff_check` (`missing_handoffs`, `shared_session_cards`, `returned_without_resubmission`, `old_open_observations`, `action_ids`, `items` with `severity` `info` vs `check_needed`), `resume` guidance (`status`, `options` distinguishing `outstanding_review`, `interrupted_handoffs`, `blocked_claims`, `pending_proposals`, `blocked_scopes`, `blocked_prerequisites`, and `active_work_in_progress` when no ready work is claimable), proposals and reviews. Informational `shared_session` items and named `held` leads never imply auto-dispatch, auto-retry, or claim release. Session names, aliases, handoffs, blocker notes and paths are omitted |
 | `board_changes` | Nonnegative integer `since` | Ordered transitions after `since`, with the current `revision`, each card's creation `intake` (`add`, `propose`, or `discover`), any `origin`, and no sessions or notes |
 | `board_proposals` | None | Pending IDs, titles, scopes, prerequisites and any `origin` in creation order |
@@ -70,14 +70,23 @@ order, then every overlapping label pair with each holder's lane and ID,
 including holders that are also prerequisites. Conflicts within a batch
 name the first conflicting pick.
 
-When `selected` is empty, `board_recommend` returns one `unblock_requirements`
-row per ready candidate in `only` (all by default) waiting on prerequisites
-or scopes. Each row gives `id`, `unfinished_prerequisites` (by `id`),
-`other_scope_holders` (by `holder`) and `next`. Both lists include `lane`
-and distinct `colliding_held_scopes`. A prerequisite appears only in the
-first list, even if it holds scopes. Every prerequisite must reach `done`.
-`board_rescope` cannot clear a prerequisite. Resolve any remaining overlaps
-and replan. When any pick fits, `unblock_requirements` is empty.
+For example, call `board_recommend` with
+`{"only":["oar","sail"],"inspect":["glaze"]}` to explain glaze alongside
+the same picks. Only `unblock_requirements` changes. It lists inspected
+tasks in request order, once each, even outside `only`. When `selected`
+is empty, it also lists any remaining ready candidates in the filter
+waiting on prerequisites or scopes. With picks and no `inspect` it is empty.
+Invalid or unknown inspection IDs fail the whole call without echoing them.
+
+Each row gives `id`, `lane` and `next`. For ready and proposed tasks,
+`unfinished_prerequisites` (by `id`) and `other_scope_holders` (by `holder`)
+include lanes and distinct `colliding_held_scopes`. The `conflicting_picks`
+array gives every overlapping `pick` in selection order and its distinct
+`colliding_pick_scopes`. A prerequisite appears only in the first list,
+even when selected or holding scopes. Every prerequisite must reach `done`.
+`board_rescope` cannot clear one. If only picks conflict, defer those picks
+to claim the inspected ready task with the current revision. Replan after
+each claim.
 
 `board_health` keeps tasks with both kinds of blocker in `blocked_prerequisites`
 and adds `held_scope_overlap` to that resume option's evidence.

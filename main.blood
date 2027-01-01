@@ -22,6 +22,8 @@ priv fn guide_topics() -> Vec<GuideTopic> {
     ]
 }
 
+priv const RECOMMEND_USAGE: str = "recommend [--limit N] [--only ID]... [--inspect ID]..."
+
 priv fn cli_commands() -> Vec<CliCommand> {
     [
         CliCommand { action: "mcp", section: "Planning & inspection", usage: "mcp [--write]", summary: "Serve one existing board on stdio (read-only by default; needs saved CLI decision). See bboard guide mcp." },
@@ -29,7 +31,7 @@ priv fn cli_commands() -> Vec<CliCommand> {
         CliCommand { action: "scope-check", section: "Planning & inspection", usage: "scope-check ID [--prefix P] [--stdin|--stdin-nul|--patch] [LABEL]...", summary: "Compare labels or piped git diff (<=1 MiB) with scopes; never runs git or claims. See bboard guide scopes.\n    Example: git diff -z --name-status | bboard DIR scope-check kite --prefix workshop --stdin-nul" },
         CliCommand { action: "next", section: "Planning & inspection", usage: "next --limit N", summary: "Up to N disjoint ready tasks with slash overlap checks, oldest first (N > 0)." },
         CliCommand { action: "plan", section: "Planning & inspection", usage: "plan --limit N [--only ID]...", summary: "Advisory JSON batch with slash overlap checks. $HELD_HELP" },
-        CliCommand { action: "recommend", section: "Planning & inspection", usage: "recommend [--limit N] [--only ID]...", summary: "Rank claimable tasks by freed dependents. Surfaces wider compatible alternatives keeping other picks.\n    $UNBLOCK_HELP\n    $DOC_HELP $BOTTLENECK_HELP\n    Example: bboard DIR recommend --limit 2 --only kiln --only loom" },
+        CliCommand { action: "recommend", section: "Planning & inspection", usage: RECOMMEND_USAGE, summary: "Rank all compatible picks by freed dependents. Surfaces wider compatible alternatives keeping other picks. Limit to N > 0 or filter with --only.\n    --inspect explains any existing ID, even outside --only, without changing picks. $UNBLOCK_HELP\n    $DOC_HELP $BOTTLENECK_HELP\n    Example: bboard DIR recommend --limit 2 --only kiln --only loom --inspect glaze" },
         CliCommand { action: "reserve", section: "Planning & inspection", usage: "reserve --lead NAME TARGET available|held (--empty|--only ID...) [--sample ID]...", summary: "Independent lead plans, joint allocation and two-batch shortfall at one revision." },
         CliCommand { action: "summary", section: "Planning & inspection", usage: "summary", summary: "JSON counts, task IDs and reasons by status." },
         CliCommand { action: "health", section: "Planning & inspection", usage: "health [--writers N] [--as-of UTC --stale-after S]", summary: "Availability, session counts, handoff checks, held_bottlenecks and resume guidance (read-only).\n    $INTEGRATION_HELP" },
@@ -177,8 +179,9 @@ Invented multi-step workflow:
      bboard DIR discover glaze "Seal edge" craft/glaze --from kite
   2. Pick disjoint work (prefer bounded plan/recommend over full dumps):
      bboard DIR plan --limit 2
-     bboard DIR recommend --limit 2
-     If no picks fit, read unblock_requirements. Every --after task must reach done.
+     bboard DIR recommend --limit 2 --inspect tail
+     Read unblock_requirements for tail while kite can proceed. Repeat --inspect for
+     other IDs without changing picks. Every --after task must reach done.
      Keep intentional holds until their reopen conditions clear. Check actual paths with
      scope-check before any rescope on an upgraded board, then replan.
   3. Claim with the returned revision guard (replan before each next claim):
@@ -617,10 +620,11 @@ priv fn run_cli(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys
         }
     }
     if args.len() >= 2 && args[1] == "recommend" {
-        let usage = "Use recommend [--limit N] [--only ID]... with a positive integer N and valid task IDs."
+        let usage = "Use $RECOMMEND_USAGE with a positive integer N and existing task IDs."
         if args[0].is_empty() { return reject("Invalid recommend arguments", usage) }
         let limit: Option<u64> = .None
         let only: Vec<str> = []
+        let inspect: Vec<str> = []
         let i: u64 = 2
         while i < args.len() {
             if i + 1 == args.len() { return reject("Invalid recommend arguments", usage) }
@@ -629,6 +633,8 @@ priv fn run_cli(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys
                 let n = std.num.parse_u64(args[i + 1]) ?? 0
                 if n == 0 { return reject("Invalid limit", usage) }
                 limit = .Some(n)
+            } else if args[i] == "--inspect" {
+                inspect.push(args[i + 1].clone())
             } else if args[i] == "--only" {
                 if !valid_token(args[i + 1]) {
                     return reject("Expected --only followed by a valid task ID", usage)
@@ -642,10 +648,13 @@ priv fn run_cli(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys
         let board = load_board(args[0])?
         for id in only {
             if task_index(board, id) == board.tasks.len() {
-                return reject("Unknown task ID for --only: $id", "Run bboard DIRECTORY json to check task IDs.")
+                return reject("Unknown task ID for --only", "Check the task IDs before recommending work.")
             }
         }
-        return output(std.json.encode(recommend_candidates(board, limit ?? board.tasks.len(), only)))?
+        let .Some(report) = requested_recommendation(board, limit ?? board.tasks.len(), only, inspect) else {
+            return reject("Invalid or unknown task ID for --inspect", usage)
+        }
+        return output(std.json.encode(report))?
     }
     if args.len() >= 2 && args[1] == "changes" {
         let usage = "Use changes --since REVISION with an unsigned decimal board revision."

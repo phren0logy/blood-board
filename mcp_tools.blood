@@ -18,7 +18,7 @@ priv fn board_tools(write: bool) -> Vec<BoardTool> {
         BoardTool { action: "summary", description: "Counts, IDs and readiness at one revision. Block notes omitted." },
         BoardTool { action: "plan", description: "Plan up to limit compatible tasks, optionally restricted to only these IDs. $HELD_HELP Does not claim.", fields: ["limit", "only"] },
         BoardTool { action: "proposals", description: "Pending IDs, titles, scopes, prerequisites and any origin at one revision." },
-        BoardTool { action: "recommend", description: "Rank compatible tasks by direct dependents freed. Defaults to all compatible picks. Optionally restrict IDs or limit picks. $HELD_HELP $UNBLOCK_HELP Every prerequisite must reach done. $DOC_HELP $DOC_RULE Keep each shared document with one owner and pass proposed prose in the handoff. $BOTTLENECK_HELP These forecasts respect the limit. Preserve intentional holds. Check actual paths with board_scope_check before any board_rescope on an upgraded board, then replan. When a broad pick leaves room below limit by crowding out multiple compatible narrower tasks, alternatives lists strictly wider safe sets that keep the other picks. No claims or releases.", fields: ["limit", "only"] },
+        BoardTool { action: "recommend", description: "Rank compatible tasks by direct dependents freed. Defaults to all compatible picks. Filter with only or limit picks. Pass inspect as a nonempty array of existing IDs, even outside only, without changing picks. $HELD_HELP $UNBLOCK_HELP Every prerequisite must reach done. $DOC_HELP $DOC_RULE Keep each shared document with one owner and pass proposed prose in the handoff. $BOTTLENECK_HELP These forecasts respect the limit. Preserve intentional holds. Check actual paths with board_scope_check before any board_rescope on an upgraded board, then replan. When a broad pick leaves room below limit by crowding out multiple compatible narrower tasks, alternatives lists strictly wider safe sets that keep the other picks. No claims or releases.", fields: ["limit", "only", "inspect"] },
         BoardTool { action: "health", description: "Show available work, blockers, distinct session counts and handoff checks. $HELD_HELP $INTEGRATION_HELP $BOTTLENECK_HELP When no ready work is claimable, resume guidance lists interrupted handoffs, blocked claims and active work alongside reviews, proposals and waiting tasks. Inspect blockers privately and preserve intentional holds until their reopen condition clears. Supply writers for two-batch shortfall, and as_of (UTC) with stale_after_seconds to flag old open activity observations. Guidance is read-only and does not infer liveness.", fields: ["writers", "as_of", "stale_after_seconds"] },
         BoardTool { action: "changes", description: "Return ordered transitions after since and the current revision, including each card's creation intake (add, propose, or discover) and any origin, without sessions or notes. Use zero for all transitions.", fields: ["since"] },
         BoardTool { action: "reserve", description: "Compare lead candidate lists, cross-lead conflicts, one disjoint joint allocation and per-lead two-batch shortfall at one revision. $HELD_HELP Held leads select nothing. Does not claim or read trial files.", fields: ["leads"] },
@@ -50,7 +50,7 @@ priv fn board_tools(write: bool) -> Vec<BoardTool> {
 
 priv fn optional_field(tool: BoardTool, key: str) -> bool {
     (tool.action == "rescope" && (key == "session" || key == "assignment")) ||
-        key == "only" || key == "prerequisites" || key == "writers" || key == "offset" ||
+        key == "only" || key == "inspect" || key == "prerequisites" || key == "writers" || key == "offset" ||
         key == "as_of" || key == "stale_after_seconds" ||
         ((tool.action == "recommend" || tool.action == "capabilities") && key == "limit")
 }
@@ -64,7 +64,7 @@ priv fn tool_schema(tool: BoardTool) -> str {
             "limit" if tool.action == "capabilities" => r#"{"type":"integer","minimum":1,"maximum":25}"#
             "revision" | "assignment" | "limit" | "stale_after_seconds" => r#"{"type":"integer","minimum":1}"#
             "since" | "offset" => r#"{"type":"integer","minimum":0}"#
-            "only" | "prerequisites" => r#"{"type":"array","items":{"type":"string"},"minItems":1}"#
+            "only" | "inspect" | "prerequisites" => r#"{"type":"array","items":{"type":"string"},"minItems":1}"#
             "paths" | "scopes" => r#"{"type":"array","items":{"type":"string","minLength":1},"minItems":1,"uniqueItems":true}"#
             "leads" => r#"{"type":"array","minItems":1,"items":{"type":"object","properties":{"name":{"type":"string"},"target":{"type":"integer","minimum":1},"status":{"type":"string","enum":["available","held"]},"candidates":{"type":"array","items":{"type":"string"}}},"required":["name","target","status","candidates"],"additionalProperties":false}}"#
             _ => r#"{"type":"string"}"#
@@ -102,7 +102,7 @@ priv fn valid_arguments(tool: BoardTool, args: std.json.DocNode) -> bool {
                 let .Some(text) = value.as_str() else { return false }
                 if utc_seconds(text).is_none() { return false }
             }
-            "only" | "prerequisites" | "scopes" | "paths" => {
+            "only" | "inspect" | "prerequisites" | "scopes" | "paths" => {
                 if !value.is_array() || value.len() == 0 { return false }
                 let items = value.elems()
                 while items.next(value) is .Some(item) {
@@ -330,7 +330,12 @@ priv fn planning_read(b: Board, action: str, args: std.json.DocNode, compact: bo
                 if task_index(b, id) == b.tasks.len() { return tool_failure("unknown_task", "check_ids", "Unknown task ID in only. Check IDs with board_summary.") }
             }
             let limit = if args.get("limit").is_some() { rpc_number(args, "limit") } else { b.tasks.len() }
-            if action == "recommend" { return tool_result(std.json.encode(recommend_candidates(b, limit, only)), compact) }
+            if action == "recommend" {
+                let .Some(report) = requested_recommendation(b, limit, only, rpc_strings(args, "inspect")) else {
+                    return tool_failure("unknown_task", "check_ids", "Invalid or unknown task ID in inspect. Check IDs with the coordinator.")
+                }
+                return tool_result(std.json.encode(report), compact)
+            }
             tool_result(std.json.encode(plan_candidates(b, limit, only)), compact)
         }
         "reserve" => {

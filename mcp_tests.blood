@@ -733,7 +733,7 @@ test "CLI and MCP explain compound blockers privately and forecast only after th
             assert run_cli([root.clone(), "claim", "press", "private-owl"])? == 0
             assert run_cli([root.clone(), "handoff", "press", "private-owl", "1", "private-brief"])? == 0
             assert run_cli([root.clone(), "block", "press", "private-owl", "1", "private-drying"])? == 0
-            assert run_cli([root.clone(), "add", "glaze", "Glaze plate", "craft/glaze.blood", "--scope", "craft/press/plate.blood", "--after", "kiln"])? == 0
+            assert run_cli([root.clone(), "add", "glaze", "Glaze plate", "craft/glaze.blood", "--scope", "craft/press/plate.blood", "--scope", "craft/shared.blood", "--after", "kiln"])? == 0
             let before = load_board(root)?
             let input = call_frame("recommend", "{}")
             input.push(call_frame("health", "{}"))
@@ -763,6 +763,24 @@ test "CLI and MCP explain compound blockers privately and forecast only after th
             let options = [o.clone() for o in h.resume.options if o.kind == "blocked_prerequisites"]
             assert options[0].evidence.contains("held_scope_overlap") && options[0].next.contains("overlapping held scopes")
             assert load_board(root)? == before
+
+            assert run_cli([root.clone(), "add", "oar", "Carve oar", "craft/oar.blood", "--scope", "craft/shared.blood"])? == 0
+            assert run_cli([root.clone(), "add", "sail", "Trim sail", "craft/sail.blood"])? == 0
+            let mixed = load_board(root)?
+            std.sys.Stdio.Capture.clear_stdout()
+            assert run_cli([root.clone(), "recommend", "--inspect", "glaze", "--limit", "2", "--only", "oar", "--only", "sail", "--inspect", "glaze"])? == 0
+            let inspected = std.sys.Stdio.Capture.stdout_text()?
+            let reply = exchange(root, call_frame("recommend", r#"{"inspect":["glaze"],"only":["oar","sail"],"limit":2}"#))?[0]
+            let report = std.json.Cursor.new(reply).field("result")?.field("structuredContent")?.decode<Recommendation>()?
+            assert std.json.encode(report) == inspected.trim() && report.selected == ["oar", "sail"] && report.blocked.is_empty()
+            assert report.unblock_requirements.len() == 1
+            let detail = report.unblock_requirements[0]
+            assert detail.id == "glaze" && detail.lane == "ready"
+            assert std.json.encode(detail.unfinished_prerequisites) == std.json.encode(row.unfinished_prerequisites)
+            assert std.json.encode(detail.other_scope_holders) == std.json.encode(row.other_scope_holders)
+            assert std.json.encode(detail.conflicting_picks) == r#"[{"pick":"oar","colliding_pick_scopes":["craft/shared.blood"]}]"#
+            assert detail.next.contains("--after") && detail.next.contains("reopen") && detail.next.contains("Independent selected picks")
+            assert !reply.contains("private-") && !reply.contains(root) && load_board(root)? == mixed
             assert run_cli([root.clone(), "resume", "press", "private-owl", "1"])? == 0
             assert board_health(load_board(root)?).integration_candidates.is_empty()
             assert run_cli([root.clone(), "submit", "press", "private-owl", "1", "draft"])? == 0
@@ -770,6 +788,33 @@ test "CLI and MCP explain compound blockers privately and forecast only after th
             let after = exchange(root, call_frame("health", "{}"))?[0]
             let candidate = std.json.Cursor.new(after).field("result")?.field("structuredContent")?.field("integration_candidates")?.index(0)?.decode<IntegrationCandidate>()?
             assert candidate.id == "glaze" && candidate.awaiting_review == ["kiln"]
+        }
+    }
+}
+
+test "CLI and MCP reject invalid recommend inspection without echoing caller input" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let root = dir.path()
+        provide { std.sys.Stdio.Capture } {
+            assert run_cli([root.clone(), "add", "leaf", "Cut leaf", "paper"])? == 0
+            std.sys.Stdio.Capture.clear_stdout()
+            let input = ""
+            for id in ["private/label", "private-missing"] {
+                assert run_cli([root.clone(), "recommend", "--inspect", "leaf", "--inspect", id.clone()])? == 1
+                input.push(call_frame("recommend", "{\"inspect\":[\"leaf\",\"$id\"]}"))
+            }
+            assert run_cli([root.clone(), "recommend", "--inspect"])? == 1
+            assert std.sys.Stdio.Capture.stdout_text()?.is_empty() && !std.sys.Stdio.Capture.stderr_text()?.contains("private")
+            for value in ["[]", "[1]", r#""private""#, "null"] {
+                input.push(call_frame("recommend", "{\"inspect\":$value}"))
+            }
+            let replies = exchange(root, input)?
+            assert replies.len() == 6
+            for reply in replies {
+                assert std.json.Cursor.new(reply).field("result")?.field("isError")?.as_bool()? && !reply.contains("private")
+            }
         }
     }
 }
@@ -1038,6 +1083,7 @@ test "shared CLI, guide, and MCP metadata stay concise and free of drift" {
     assert !help.contains("See MCP.md") && help.contains("bboard guide mcp")
     assert help.contains("./guide") && help.contains("bboard guide list") && help.contains("bboard guide <topic>")
     assert help.contains(TRIAL_MODELS) && help.contains(TRIAL_EFFORTS)
+    assert help.contains("--inspect ID") && help.contains("conflicting_picks")
     for cmd in cmds {
         assert seen_actions.insert(cmd.action.clone())
         assert expected_actions.contains(cmd.action)
@@ -1088,6 +1134,12 @@ test "shared CLI, guide, and MCP metadata stay concise and free of drift" {
             assert seen_tools.insert(expected_name.clone())
             assert listed.index(i)?.field("name")?.as_str()? == expected_name
             assert mcp_guide.contains("  $expected_name — ")
+            if expected_name == "board_recommend" {
+                let schema = listed.index(i)?.field("inputSchema")?
+                let inspect = schema.field("properties")?.field("inspect")?
+                assert inspect.field("minItems")?.as_u64()? == 1 && inspect.field("items")?.field("type")?.as_str()? == "string"
+                assert !schema.field("required")?.decode<Vec<str>>()?.contains("inspect")
+            }
         }
     }
 }

@@ -439,6 +439,65 @@ test "empty recommendations distinguish ordered prerequisites from other scope h
     assert recommend_candidates(b, 1, only).unblock_requirements.is_empty()
 }
 
+test "recommend inspection keeps ranked picks and separates every collision from prerequisites" {
+    let b = Board { revision: 0, tasks: [] }
+    b = accepted(b, planned("arch", ["frame", "arch.md"], []))
+    b = accepted(b, add_task("post", "frame/post"))
+    b = accepted(b, add_task("beam", "frame/beam"))
+    b = accepted(b, planned("notes", ["arch.md", "notes"], []))
+    b = accepted(b, add_task("gear", "wheel/gear"))
+    b = accepted(b, add_task("ink", "dye"))
+    b = accepted(b, request("claim", "ink", "rook", 0, ""))
+    b = accepted(b, add_task("tint", "dye/red"))
+    b = accepted(b, planned("bridge", ["frame/top", "frame/base", "arch.md", "wheel"], []))
+    b = accepted(b, planned("gate", ["frame", "wheel"], ["arch"]))
+    let base = recommend_candidates(b, 4, [])
+    assert base.selected == ["arch", "gear"] && !base.alternatives.is_empty()
+    assert !base.doc_overlaps.is_empty() && !base.held_bottlenecks.is_empty()
+    let .Some(report) = requested_recommendation(b, 4, [], ["bridge", "gate", "bridge", "gear"]) else { assert false; return }
+    let rows = std.mem.take(mut report.unblock_requirements)
+    assert std.json.encode(report) == std.json.encode(base)
+    assert [r.id.clone() for r in rows] == ["bridge", "gate", "gear"]
+    let collisions = rows[0].conflicting_picks
+    assert collisions.len() == 2 && collisions[0].pick == "arch" && collisions[0].colliding_pick_scopes == ["frame", "arch.md"]
+    assert collisions[1].pick == "gear" && collisions[1].colliding_pick_scopes == ["wheel/gear"]
+    assert rows[0].next.contains("Claimable now at revision ${b.revision}") && rows[0].next.contains("Defer") && rows[0].next.contains("replan")
+    assert rows[1].unfinished_prerequisites[0].id == "arch" && rows[1].conflicting_picks.len() == 1 && rows[1].conflicting_picks[0].pick == "gear"
+    assert rows[2].conflicting_picks.is_empty() && rows[2].next.contains("selected at revision ${b.revision}")
+
+    let .Some(limited) = requested_recommendation(b, 1, ["arch", "gear"], ["gear", "post"]) else { assert false; return }
+    assert limited.selected == ["arch"] && limited.unblock_requirements[0].next.contains("Claimable now")
+    assert limited.unblock_requirements[1].conflicting_picks[0].pick == "arch"
+    let .Some(empty) = requested_recommendation(b, 1, ["gate", "tint"], ["gate", "beam", "gate"]) else { assert false; return }
+    assert [r.id.clone() for r in empty.unblock_requirements] == ["gate", "beam", "tint"]
+}
+
+test "recommend inspection distinguishes proposal constraints, active reservations and closed work" {
+    let b = Board { revision: 0, tasks: [] }
+    for id in ["string", "ribbon", "dowel", "paper"] {
+        b = accepted(b, add_task(id, id))
+        b = accepted(b, request("claim", id, "private-jay", 0, ""))
+    }
+    b = accepted(b, request("block", "ribbon", "private-jay", 1, "private-note"))
+    b = accepted(b, request("submit", "dowel", "private-jay", 1, "private-patch"))
+    b = accepted(b, request("submit", "paper", "private-jay", 1, "private-fold"))
+    b = accepted(b, request("done", "paper", "private-jay", 1, "private-landing"))
+    b = accepted(b, add_task("tail", "tassel"))
+    b = accepted(b, Command { action: "propose-plan", ..planned("kite", ["ribbon", "string", "tassel"], ["ribbon"]) })
+    b = accepted(b, Command { action: "propose-plan", ..planned("bell", ["metal"], []) })
+    b = accepted(b, request("decline", "bell", "", 0, "private-reason"))
+    let ids: Vec<str> = ["kite", "string", "ribbon", "dowel", "paper", "bell"]
+    let .Some(report) = requested_recommendation(b, 1, ["tail"], ids) else { assert false; return }
+    assert !std.json.encode(report).contains("private-")
+    let rows = report.unblock_requirements
+    assert [r.lane.clone() for r in rows] == ["proposed", "working", "blocked", "review", "done", "declined"]
+    assert rows[0].unfinished_prerequisites[0].colliding_held_scopes == ["ribbon"] && rows[0].other_scope_holders[0].holder == "string"
+    assert rows[0].conflicting_picks[0].pick == "tail" && rows[0].next.contains("promote or decline")
+    assert rows[1].next.contains("scope-check") && rows[2].next.contains("reopen")
+    assert rows[3].next.contains("land") && rows[3].next.contains("return keeps")
+    assert rows[4].next.contains("No unblock") && rows[5].next.contains("No unblock")
+}
+
 test "integration forecasts exclude outside holders but allow a review prerequisite to hold its own scope" {
     let b = Board { revision: 0, tasks: [] }
     for id in ["frame", "hinge"] {

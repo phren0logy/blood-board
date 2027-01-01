@@ -134,7 +134,7 @@ grant no claim. Done and declined tasks are closed. The equivalent
   * To check a minimum of `N` workers, compare `selected.len()` with `N`. This
     greedy size is a lower bound because an older `paint` task can exclude both
     `paint/red` and `paint/blue`.
-* `recommend [--limit N] [--only ID]...` applies the same prerequisite,
+* `recommend [--limit N] [--only ID]... [--inspect ID]...` applies the same prerequisite,
   held-scope and slash-overlap checks as `plan`, ranking independent claimable
   tasks by how many direct `ready` dependents completing each task would make
   claimable right now. Creation order breaks ties. JSON includes `revision`,
@@ -146,18 +146,26 @@ grant no claim. Done and declined tasks are closed. The equivalent
   `--limit`). Default `selected` ordering never changes automatically; claim
   from an alternative `selected` set one task at a time with `--if-revision`
   and rerun `recommend` before each next claim.
-  * When `selected` is empty, read `unblock_requirements` for each ready
-    candidate blocked by prerequisites or held scopes within the filter.
-    Each row gives the task `id`, its `unfinished_prerequisites` (by `id`),
-    `other_scope_holders` (by `holder`) and `next`. Both lists give the
-    current `lane` and distinct `colliding_held_scopes` for each task.
-    A prerequisite appears only in the first list, even when it also holds
-    a conflicting scope. Any pick leaves `unblock_requirements` empty.
+  * Use `--inspect ID` to explain an existing task alongside the picks.
+    It changes only `unblock_requirements`, even outside `--only`. Repeated
+    IDs count once in request order. If no picks fit, the remaining ready
+    candidates waiting on prerequisites or held scopes within the filter
+    follow in creation order. Without inspection a batch with picks has no rows.
+  * Each row gives `id`, `lane` and `next`. For ready tasks and proposals,
+    `unfinished_prerequisites` (by `id`) and `other_scope_holders` (by
+    `holder`) include each task's lane and distinct `colliding_held_scopes`.
+    `conflicting_picks` lists every overlapping pick in selection order by
+    `pick` and its distinct `colliding_pick_scopes`. A prerequisite appears
+    only in the first list, even if selected or holding an overlapping scope.
 
-    For example, glaze needs kiln to land and must edit a file under
-    `craft/press`, held by blocked task press. Kiln must reach `done` because
-    `rescope` cannot remove `--after`. Keep the press reservation until its
-    reopen condition clears. Resolve the overlap and replan before claiming.
+    For example, `bboard DIR recommend --inspect glaze` can still select
+    oar and sail. Suppose glaze needs kiln to land, needs a file under
+    `craft/press` held by blocked task press, and shares `craft/shared.blood`
+    with oar. Kiln must reach `done` because `rescope` cannot remove
+    `--after`. Preserve the press reservation until its reopen condition
+    clears. Sail can proceed independently. If only the overlap with oar
+    remains, you can defer oar, claim glaze with the current revision and
+    replan. Inspection never reserves a scope or changes a claim.
   * `doc_overlaps` flags ready tasks with completed prerequisites and at least
     one non-Markdown scope. Every collision across all holders and selected
     picks must be an exact shared `.md` label outside `contract:`. Each entry
