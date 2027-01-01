@@ -29,7 +29,7 @@ priv const SHOW_USAGE: str = "show ID [--assignment N [--expect VALUE]]"
 priv const CHANGES_USAGE: str = "changes --since REV [--only ID]... [--assignment N [--expect VALUE]]"
 priv const EXPECT_HELP: str = "Use a positive assignment number and an optional nonblank single line of at most 512 bytes for exact comparison with the latest submission and landing."
 priv const TAG_HELP: str = "Use distinct slash-separated tags with 1-64 ASCII letters, digits, dots, underscores or hyphens per part. Tags never hold scopes."
-priv const HISTORY_USAGE: str = "history [--search TERM] [--tag TAG] [--page N]"
+priv const HISTORY_USAGE: str = "history [--search TERM] [--tag TAG]... [--page N]"
 priv const SCOPE_INTAKE_HELP: str = "SCOPE is the first label in scopes. Repeat --scope for additional labels. The display scope is joined automatically."
 
 priv fn cli_commands() -> Vec<CliCommand> {
@@ -50,11 +50,11 @@ priv fn cli_commands() -> Vec<CliCommand> {
         CliCommand { action: "proposals", section: "Planning & inspection", usage: "proposals [--tag TAG]", summary: "JSON revision and pending tasks in creation order." },
         CliCommand { action: "capabilities", section: "Planning & inspection", usage: "capabilities [--capability NAME]", summary: "Group cards by optional capability with evidence levels and limitations.\n    NAME uses 1-64 ASCII letters, digits, dots, underscores or hyphens (e.g. echo-map)." },
         CliCommand { action: "context", section: "Planning & inspection", usage: "context ID [--capability NAME] [--evidence-level LEVEL] [--evidence TEXT] [--limitation TEXT]", summary: "Append card context to .board-context.jsonl without changing journal revision." },
-        CliCommand { action: "history", section: "Planning & inspection", usage: HISTORY_USAGE, summary: "Done and declined tasks with creation intake, newest first, 25/page. Filter by exact tag or search ID, title, scope, origin, landing or decline reason." },
+        CliCommand { action: "history", section: "Planning & inspection", usage: HISTORY_USAGE, summary: "Done and declined tasks with creation intake, newest first, 25/page. Repeat --tag to match any exact tag. Search ID, title, scope, origin, landing or decline reason." },
         CliCommand { action: "active", section: "Planning & inspection", usage: "active [--tag TAG]", summary: "Unfinished JSON tasks with private handoffs, claimable and waiting_on." },
         CliCommand { action: "list", section: "Planning & inspection", usage: "list [--tag TAG]", summary: "Unfinished tasks. Waiting includes all prerequisites still open and held overlaps." },
         CliCommand { action: "show", section: "Planning & inspection", usage: SHOW_USAGE, summary: "JSON task with stored lane, claimable, waiting_on, private assignment history and capability context. $EXPECT_HELP" },
-        CliCommand { action: "json", section: "Planning & inspection", usage: "json [--tag TAG]", summary: "Board with revision, stored lanes, claimable and waiting_on. All --tag filters match one exact, case-sensitive tag." },
+        CliCommand { action: "json", section: "Planning & inspection", usage: "json [--tag TAG]", summary: "Board with revision, stored lanes, claimable and waiting_on. --tag matches exact, case-sensitive tags. Only history accepts several." },
 
         CliCommand { action: "decisions", section: "Decisions", usage: "decisions [--tag TAG] [--search TEXT] [--page N]", summary: "Open and asked questions. Check before asking." },
         CliCommand { action: "decision-history", section: "Decisions", usage: "decision-history [--tag TAG] [--search TEXT] [--page N]", summary: "Answered, withdrawn and superseded questions." },
@@ -238,7 +238,9 @@ Invented multi-step workflow:
      bboard DIR add spool "Wind cord" craft/cord --tag kit/kite --tag team/blue
      bboard DIR active --tag team/blue
      bboard DIR history --tag kit/kite
-     Each filter matches an exact tag. Shared tags never block claims.
+     bboard DIR history --tag kit/kite --tag team/blue
+     Each filter matches an exact tag. Only history repeats --tag, matching any of them.
+     Shared tags never block claims.
      Run bboard DIR enable-view for a board with the latest five landings and
      linked history pages. History includes declined proposals and done tasks.
 

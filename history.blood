@@ -5,14 +5,15 @@ priv const HISTORY_SIZE: u64 = 25
 priv struct HistoryQuery {
     pub page: u64
     pub search: str
-    pub tag: str = ""
+    // History matches any of these. Decision lists take at most one.
+    pub tags: Vec<str> = []
 }
 
 priv fn history_query(args: Vec<str>) -> Option<HistoryQuery> {
     if args[0].is_empty() { return .None }
     let page: u64 = 0
     let search = ""
-    let tag = ""
+    let tags: Vec<str> = []
     let i: u64 = 2
     while i < args.len() {
         if i + 1 == args.len() { return .None }
@@ -20,15 +21,16 @@ priv fn history_query(args: Vec<str>) -> Option<HistoryQuery> {
         if args[i] == "--page" && page == 0 && !value.starts_with("+") {
             page = std.num.parse_u64(value) ?? 0
             if page == 0 { return .None }
-        } else if args[i] == "--tag" && tag.is_empty() && valid_tag(value) {
-            tag = value.clone()
+        } else if args[i] == "--tag" && (tags.is_empty() || args[1] == "history") &&
+            !tags.contains(value) && valid_tag(value) {
+            tags.push(value)
         } else if args[i] == "--search" && search.is_empty() && !value.trim_view().is_empty() {
             search = std.text.ascii_lower_str(value)
         } else { return .None }
         i += 2
     }
     if page == 0 { page = 1 }
-    .Some(HistoryQuery { page, search, tag })
+    .Some(HistoryQuery { page, search, tags })
 }
 
 @derive(std.Json)
@@ -83,7 +85,7 @@ priv fn history_page(board: Board, closed: Vec<u64>, query: HistoryQuery, intake
     for offset in 0..closed.len() {
         let i = closed[closed.len() - 1 - offset]
         let t = board.tasks[i]
-        if !matches_tag(t, query.tag) { continue }
+        if !query.tags.is_empty() && !query.tags.any({ tag => t.tags.contains(tag) }) { continue }
         let reason = if t.lane == "declined" { t.note.clone() } else { "" }
         if !query.search.is_empty() && !std.text.ascii_lower_str(t.id).contains(query.search)
             && !std.text.ascii_lower_str(t.title).contains(query.search)

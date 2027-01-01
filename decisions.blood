@@ -139,7 +139,7 @@ priv fn decision_page(b: Board, history: bool, query: HistoryQuery) -> DecisionP
     let result = DecisionPage { revision: b.revision, page: query.page, total: 0 }
     for i in 0..b.questions.len() {
         let q = b.questions[if history { b.questions.len() - 1 - i } else { i }]
-        if pending_question(q) == history || (!query.tag.is_empty() && !q.tags.contains(query.tag)) { continue }
+        if pending_question(q) == history || (!query.tags.is_empty() && !query.tags.any({ tag => q.tags.contains(tag) })) { continue }
         if !question_matches(q, query.search) { continue }
         if result.total / HISTORY_SIZE + 1 == query.page { result.decisions.push(q.clone()) }
         result.total += 1

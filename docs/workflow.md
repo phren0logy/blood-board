@@ -55,8 +55,10 @@ scopes when claimed. Tags stay fixed through promotion, replacement and
 scope changes. Use distinct tags. Each slash-separated part takes 1–64
 ASCII letters, digits, dots, underscores or hyphens.
 
-Use one exact, case-sensitive `--tag` with `active`, `list`, `ready`, `proposals`,
+Filter with an exact, case-sensitive `--tag` on `active`, `list`, `ready`, `proposals`,
 `json` or `history`. A prefix like `repo/acme` matches neither tag above.
+Only `history` accepts several distinct `--tag` options. It returns records
+carrying any of them, each once. Other commands take one.
 `ready` still checks all holders and prerequisites. Untagged tasks stay
 untagged even if their scopes look like tags.
 
@@ -466,11 +468,14 @@ The following `code` and `next_action` pairs also work over [MCP](../MCP.md#conc
   (`add`, `propose` or `discover`), `lane`, any `tags` and `origin`, and the
   `reason` for a decline. It omits handoffs and blanks matching submissions.
   `--search` matches a literal substring of ID, title, scope, origin, landing
-  or decline reason, ignoring ASCII case. Search and exact tag filtering
+  or decline reason, ignoring ASCII case. Repeat `--tag` to match any of
+  several exact tags; a record matching more than one counts once. Search and
+  tag filtering
   apply together before pagination. Pages past the end return an empty list.
 
 ```sh
 ./bboard "$root" history
 ./bboard "$root" history --search paper --page 2
 ./bboard "$root" history --tag repo/acme/store --search bridge
+./bboard "$root" history --tag repo/acme/reader --tag repo/acme/store
 ```

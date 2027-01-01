@@ -444,7 +444,9 @@ priv fn board_call(server: BoardServer, tool: BoardTool, args: std.json.DocNode,
     let b = replay(server.root, mut closed)?
     if b.revision == 0 { return tool_failure("missing_journal", "stop", "Existing journal required. Stop and check the board directory.") }
     if tool.action == "decisions" || tool.action == "decision_history" {
-        let query = HistoryQuery { page: std.num.max(1, rpc_number(args, "page")), tag: rpc_text(args, "tag"),
+        let tag = rpc_text(args, "tag")
+        let tags: Vec<str> = if tag.is_empty() { [] } else { [tag] }
+        let query = HistoryQuery { page: std.num.max(1, rpc_number(args, "page")), tags,
             search: std.text.ascii_lower_str(rpc_text(args, "search")) }
         return tool_result(std.json.encode(decision_page(b, tool.action == "decision_history", query)), compact)
     }

@@ -69,7 +69,7 @@ test "withdrawals and replacements retain previous answers and reject invalid li
         assert b.questions[0].answer == "White" && b.questions[0].superseded_by == "B"
         assert b.questions[2].withdrawal == "Cancelled"
         assert decide_live(b, request("answer", "C", "owl", 0, "Square"), .Some(6)) is .Refused(_)
-        let history = decision_page(b, true, HistoryQuery { page: 1, search: "white", tag: "repo/one" })
+        let history = decision_page(b, true, HistoryQuery { page: 1, search: "white", tags: ["repo/one"] })
         assert history.total == 1 && history.decisions[0].status == "superseded"
     }
 }

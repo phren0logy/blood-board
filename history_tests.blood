@@ -77,7 +77,7 @@ test "history pages hundreds and searches before slicing" {
     let .Some(query) = history_query(["root", "history", "--search", "AMBER", "--page", "2"]) else { assert false; return }
     let matches = history_page(board, completed, query)
     assert matches.total == 101 && matches.count == 25 && matches.tasks[0].id == "fold-150"
-    let filtered = history_page(board, completed, HistoryQuery { page: 2, search: "", tag: "team/wax" })
+    let filtered = history_page(board, completed, HistoryQuery { page: 2, search: "", tags: ["team/wax"] })
     assert filtered.total == 101 && filtered.count == 25 && filtered.tasks[0].id == "fold-150"
     for term in ["fold-200", "paper", "seal-200"] {
         let result = history_page(board, completed, HistoryQuery { page: 1, search: term.clone() })
@@ -94,7 +94,12 @@ test "history refuses invalid or repeated options" {
     assert history_query(["root", "history", "--search", " "]) is .None
     assert history_query(["root", "history", "--search"]) is .None
     assert history_query(["root", "history", "--tag", "kit//blue"]) is .None
-    assert history_query(["root", "history", "--tag", "kit", "--tag", "blue"]) is .None
+    assert history_query(["root", "history", "--tag", "kit", "--tag", "kit"]) is .None
+    for bad in ["kit//blue", ""] {
+        assert history_query(["root", "history", "--tag", "kit", "--tag", bad.clone()]) is .None
+    }
+    assert history_query(["root", "decisions", "--tag", "kit", "--tag", "blue"]) is .None
+    assert history_query(["root", "decision-history", "--tag", "kit", "--tag", "blue"]) is .None
     assert history_query(["root", "history", "--other", "1"]) is .None
 }
 
@@ -222,9 +227,9 @@ test "two repository tags follow one assignment without changing scope or legacy
                 let page = std.json.decode<HistoryPage>(std.sys.Stdio.Capture.stdout_text()?)?
                 assert page.total == 1 && page.tasks[0].id == "link"
             }
-            let declines = load_history(root, HistoryQuery { page: 1, search: "trim", tag: reader })?
+            let declines = load_history(root, HistoryQuery { page: 1, search: "trim", tags: [reader] })?
             assert declines.total == 1 && declines.tasks[0].id == "cap"
-            assert load_history(root, HistoryQuery { page: 1, search: "", tag: "repo/acme" })?.total == 0
+            assert load_history(root, HistoryQuery { page: 1, search: "", tags: ["repo/acme"] })?.total == 0
         }
     }
 }
@@ -235,4 +240,29 @@ test "reject duplicate tags or malformed parts before changing a board" {
         let .Some(cmd) = parse_command(["root", "add", "t", "Tie", "cord", "--tag", "kit/blue", "--tag", tag.clone()]) else { assert false; return }
         assert decide(b, cmd) is .Refused(_)
     }
+}
+
+test "history matches any repeated tag once, before totals and pages" {
+    // 60 closed cards cycle through: first tag, second tag, both, neither.
+    let board = Board { revision: 240, tasks: [] }
+    let completed: Vec<u64> = []
+    for i in 0..60 {
+        let tags: Vec<str> = match i % 4 {
+            0 => ["kit/fern"], 1 => ["kit/moss"], 2 => ["kit/fern", "kit/moss"], _ => ["kit/reed"]
+        }
+        let title = if i < 8 { "Early" } else { "Later" }
+        board.tasks.push(Task { title, tags, ..view_example("leaf-$i", "done") })
+        completed.push(i)
+    }
+    let .Some(first_query) = history_query(["root", "history", "--tag", "kit/fern", "--tag", "kit/moss"]) else { assert false; return }
+    let first = history_page(board, completed, first_query)
+    assert first.total == 45 && first.count == 25
+    assert first.tasks[0].id == "leaf-58" && first.tasks[1].id == "leaf-57" && first.tasks[24].id == "leaf-26"
+    let second = history_page(board, completed, HistoryQuery { page: 2, search: "", tags: ["kit/moss", "kit/fern"] })
+    assert second.total == 45 && second.count == 20
+    assert second.tasks[0].id == "leaf-25" && second.tasks[19].id == "leaf-0"
+    let .Some(searched) = history_query(["root", "history", "--tag", "kit/fern", "--search", "early", "--tag", "kit/moss"]) else { assert false; return }
+    let early = history_page(board, completed, searched)
+    assert early.total == 6 && [t.id.clone() for t in early.tasks] == ["leaf-6", "leaf-5", "leaf-4", "leaf-2", "leaf-1", "leaf-0"]
+    assert history_page(board, completed, HistoryQuery { page: 1, search: "", tags: ["kit", "kit/Fern"] }).total == 0
 }
