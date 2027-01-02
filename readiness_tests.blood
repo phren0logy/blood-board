@@ -136,3 +136,134 @@ test "specific refusal codes match without disclosing the owner or saving a deci
         assert load_board(root)? == before
     }
 }
+
+test "recommend and health agree on disjoint invented scopes and preserve order and exclusions" {
+    let b = Board { revision: 0, tasks: [] }
+    b = accepted(b, add_task("loom", "loom/warp"))
+    b = accepted(b, add_task("kiln", "kiln/glaze"))
+    b = accepted(b, add_task("dyer", "dyer/vat"))
+    b = accepted(b, add_task("press", "press/type"))
+    b = accepted(b, planned("bowl", ["shelf/bowl"], ["kiln"]))
+    b = accepted(b, planned("mug", ["shelf/mug"], ["kiln"]))
+    b = accepted(b, planned("yarn", ["shelf/yarn"], ["dyer"]))
+    b = accepted(b, add_task("bench", "bench"))
+    b = accepted(b, request("claim", "bench", "fox", 0, ""))
+    b = accepted(b, add_task("vise", "bench/vise"))
+    b = accepted(b, Command { scope: "draft/idea", ..request("propose", "idea", "", 0, "Idea") })
+
+    let rec_full = recommend_candidates(b, b.tasks.len(), [])
+    let h = board_health(b, 3)
+    assert rec_full.selected == ["kiln", "dyer", "loom", "press"]
+    assert h.independent_choices == rec_full.selected
+    assert h.unclaimed_choices == ["loom", "kiln", "dyer", "press"]
+    assert h.conflicting_choices.is_empty()
+    assert h.counts.unclaimed_choices == 4 && h.counts.independent_choices == 4 && h.counts.conflicting_choices == 0
+    assert h.counts.blocked_prerequisites == 3 && h.counts.blocked_scopes == 1 && h.counts.proposed == 1
+    assert rec_full.alternatives.is_empty()
+    assert !h.summary.contains("Deferring") && !h.next.contains("wider compatible alternatives")
+    assert h.refill is .Some(refill) && refill.target == 6 && refill.shortfall == 2 && !refill.next.contains("recommend alternatives")
+
+    assert rec_full.blocked.len() == 4
+    let waiting_ids = [item.id.clone() for item in rec_full.blocked]
+    assert waiting_ids == ["bowl", "mug", "yarn", "vise"]
+    for i in 0..3 {
+        assert h.blocked_prerequisites[i].id == rec_full.blocked[i].id
+        assert h.blocked_prerequisites[i].reason == rec_full.blocked[i].reason
+    }
+    assert h.blocked_scopes.len() == 1 && h.blocked_scopes[0].id == rec_full.blocked[3].id
+    assert h.blocked_scopes[0].reason == rec_full.blocked[3].reason
+
+    // Bounded and zero limits omit surplus compatible tasks without turning them into conflicts.
+    let rec_two = recommend_candidates(b, 2, [])
+    assert rec_two.selected == ["kiln", "dyer"] && rec_two.alternatives.is_empty()
+    assert [item.id.clone() for item in rec_two.blocked] == waiting_ids
+    let rec_zero = recommend_candidates(b, 0, [])
+    assert rec_zero.selected.is_empty() && rec_zero.picks.is_empty() && rec_zero.alternatives.is_empty()
+    assert [item.id.clone() for item in rec_zero.blocked] == waiting_ids
+}
+
+test "recommend and health agree on overlapping invented scopes, conflicts, and sole-blocker packing" {
+    let b = Board { revision: 0, tasks: [] }
+    b = accepted(b, add_task("mill_east", "mill/east"))
+    b = accepted(b, add_task("mill_east_trim", "mill/east/trim"))
+    b = accepted(b, add_task("mill_west", "mill/west"))
+    b = accepted(b, add_task("mill_north", "mill/north"))
+    b = accepted(b, planned("bridge", ["mill/bridge", "kiln/bridge"], []))
+    b = accepted(b, add_task("kiln_one", "kiln/shelf"))
+    b = accepted(b, add_task("kiln_two", "kiln/shelf/top"))
+    b = accepted(b, planned("broad_mill", ["mill", "silo"], []))
+    b = accepted(b, planned("mill_pair", ["mill/east/chute", "silo/top"], []))
+    b = accepted(b, add_task("broad_kiln", "kiln"))
+    b = accepted(b, add_task("solo", "press"))
+    b = accepted(b, planned("flour", ["store/flour"], ["mill_east"]))
+    b = accepted(b, planned("sack_a", ["store/a"], ["broad_mill"]))
+    b = accepted(b, planned("sack_b", ["store/b"], ["broad_mill"]))
+    b = accepted(b, planned("tile", ["store/tile"], ["broad_kiln"]))
+    b = accepted(b, add_task("oven", "oven"))
+    b = accepted(b, request("claim", "oven", "fox", 0, ""))
+    b = accepted(b, add_task("oven_door", "oven/door"))
+
+    let rec_full = recommend_candidates(b, b.tasks.len(), [])
+    let h3 = board_health(b, 3)
+    assert rec_full.selected == ["broad_mill", "broad_kiln", "solo"]
+    assert h3.independent_choices == rec_full.selected
+    assert h3.counts.unclaimed_choices == 11
+    assert h3.counts.independent_choices == 3 && h3.counts.conflicting_choices == 8
+    assert h3.counts.blocked_prerequisites == 4 && h3.counts.blocked_scopes == 1
+
+    // Conflict recording preserves creation order, first-blocker precedence, and multi-pair reasons.
+    let expected_conflict_ids = [
+        "mill_east", "mill_east_trim", "mill_west", "mill_north",
+        "bridge", "kiln_one", "kiln_two", "mill_pair",
+    ]
+    assert [item.id.clone() for item in h3.conflicting_choices] == expected_conflict_ids
+    assert h3.conflicting_choices[4].reason == "scope mill/bridge overlaps mill on recommended task broad_mill"
+    assert h3.conflicting_choices[7].reason ==
+        "scope mill/east/chute overlaps mill on recommended task broad_mill; scope silo/top overlaps silo on recommended task broad_mill"
+    assert rec_full.blocked.len() == 13
+    for i in 0..expected_conflict_ids.len() {
+        assert rec_full.blocked[i].id == h3.conflicting_choices[i].id
+        assert rec_full.blocked[i].reason == h3.conflicting_choices[i].reason
+    }
+
+    // Sole-blocker packing skips multi-blockers (bridge) and internal overlaps (mill_east_trim, mill_pair, kiln_two).
+    assert rec_full.alternatives.len() == 1
+    let alt = rec_full.alternatives[0].clone()
+    assert alt.replaces == "broad_mill"
+    assert alt.narrower == ["mill_east", "mill_west", "mill_north"]
+    assert alt.selected == ["mill_east", "broad_kiln", "mill_west", "mill_north", "solo"]
+    assert alt.frees_count == 2
+    assert h3.summary.contains("Deferring a broad choice in recommend allows more compatible tasks.")
+    assert h3.next.contains("wider compatible alternatives")
+    assert h3.refill is .Some(r3) && r3.target == 6 && r3.shortfall == 3 &&
+        r3.next.contains("Greedy selection picks 3 (5 compatible via recommend alternatives)")
+
+    let rec_four = recommend_candidates(b, 4, [])
+    let h2 = board_health(b, 2)
+    assert rec_four.alternatives.len() == 1
+    assert rec_four.alternatives[0].narrower == ["mill_east", "mill_west"]
+    assert rec_four.alternatives[0].selected == ["mill_east", "broad_kiln", "mill_west", "solo"]
+    assert h2.refill is .Some(r2) && r2.target == 4 && r2.shortfall == 1 &&
+        r2.next.contains("Greedy selection picks 3; recommend alternatives fit 4 compatible tasks")
+
+    // Limit=1 still records conflicts against the chosen pick while excluding unselected compatible tasks.
+    let rec_one = recommend_candidates(b, 1, [])
+    assert rec_one.selected == ["broad_mill"] && rec_one.alternatives.is_empty()
+    assert [item.id.clone() for item in rec_one.blocked] == [
+        "mill_east", "mill_east_trim", "mill_west", "mill_north",
+        "bridge", "mill_pair", "flour", "sack_a", "sack_b", "tile", "oven_door",
+    ]
+
+    // A sole-blocker bucket of mutually overlapping tasks packs to 1 and never triggers wider alternatives.
+    let sub = Board { revision: 0, tasks: [] }
+    sub = accepted(sub, add_task("kiln_one", "kiln/shelf"))
+    sub = accepted(sub, add_task("kiln_two", "kiln/shelf/top"))
+    sub = accepted(sub, add_task("broad_kiln", "kiln"))
+    sub = accepted(sub, planned("tile", ["store/tile"], ["broad_kiln"]))
+    let sub_rec = recommend_candidates(sub, sub.tasks.len(), [])
+    let sub_h = board_health(sub, 2)
+    assert sub_rec.selected == ["broad_kiln"] && sub_h.independent_choices == ["broad_kiln"]
+    assert sub_h.conflicting_choices.len() == 2 && sub_rec.alternatives.is_empty()
+    assert !sub_h.summary.contains("Deferring")
+    assert sub_h.refill is .Some(rs) && rs.shortfall == 3 && !rs.next.contains("recommend alternatives")
+}
