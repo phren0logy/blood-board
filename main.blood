@@ -17,7 +17,6 @@ priv fn guide_topics() -> Vec<GuideTopic> {
         GuideTopic { name: "workflow", summary: "Multi-step coordinator loop, invented examples, and ./guide path escape" },
         GuideTopic { name: "scopes", summary: "Scope intake, coverage checks, and rescope reader-upgrade limits" },
         GuideTopic { name: "recovery", summary: "Lost replies, stale views, watch --rebind, wake-ack, and private recovery" },
-        GuideTopic { name: "trials", summary: "Closed trial value tables, trial-start/end/fixes, and enable-activity windows" },
         GuideTopic { name: "mcp", summary: "Stdio MCP framing ($LEGACY and $MODERN), tools, bounds, and error codes" },
     ]
 }
@@ -40,7 +39,7 @@ priv fn cli_commands() -> Vec<CliCommand> {
         CliCommand { action: "next", section: "Planning & inspection", usage: "next --limit N", summary: "Up to N disjoint ready tasks with slash overlap checks, oldest first (N > 0)." },
         CliCommand { action: "plan", section: "Planning & inspection", usage: PLAN_USAGE, summary: "Advisory JSON batch with slash overlap checks and a positive limit. $SELECTED_HELP $HELD_HELP\n    Repeat --avoid-scope to skip overlapping tasks in plan or recommend. $AVOID_HELP" },
         CliCommand { action: "recommend", section: "Planning & inspection", usage: RECOMMEND_USAGE, summary: "Rank all compatible picks by freed dependents. $SELECTED_HELP Surfaces wider compatible alternatives keeping other picks. Limit to N > 0 or filter with --only.\n    --inspect explains any existing ID, even outside --only, without changing picks. $UNBLOCK_HELP\n    $DOC_HELP $BOTTLENECK_HELP\n    Example: bboard DIR recommend --limit 2 --avoid-scope craft/paint --inspect glaze" },
-        CliCommand { action: "reserve", section: "Planning & inspection", usage: "reserve --lead NAME TARGET available|held (--empty|--only ID...) [--sample ID]...", summary: "Independent lead plans, joint allocation and two-batch shortfall at one revision. $SELECTED_HELP" },
+        CliCommand { action: "reserve", section: "Planning & inspection", usage: "reserve --lead NAME TARGET available|held (--empty|--only ID...)", summary: "Independent lead plans, joint allocation and two-batch shortfall at one revision. $SELECTED_HELP" },
         CliCommand { action: "summary", section: "Planning & inspection", usage: "summary", summary: "Ready IDs are individually claimable. ready_alternatives lists those overlapping a planned pick. $HELD_HELP" },
         CliCommand { action: "health", section: "Planning & inspection", usage: HEALTH_USAGE, summary: "Availability, session counts, handoff checks, held_bottlenecks and resume guidance (read-only).\n    Repeat --set-aside with existing IDs. $SET_ASIDE_HELP\n    $INTEGRATION_HELP" },
         CliCommand { action: "changes", section: "Planning & inspection", usage: CHANGES_USAGE, summary: "Ordered transitions after REV (0 for all), creation intake and current cursor. Assignment checks require --only and cover the full journal." },
@@ -78,16 +77,12 @@ priv fn cli_commands() -> Vec<CliCommand> {
         CliCommand { action: "return", section: "Lifecycle & mutations", usage: "return ID SESSION N REASON", summary: "Return reviewed work for correction." },
         CliCommand { action: "done", section: "Lifecycle & mutations", usage: "done ID SESSION N EVIDENCE", summary: "Close reviewed work with independently verified landing evidence." },
 
-        CliCommand { action: "html", section: "Views, activity & trials", usage: "html", summary: "Read-only attention links, current work and up to five recent landings." },
-        CliCommand { action: "markdown", section: "Views, activity & trials", usage: "markdown", summary: "Print the same board as Markdown." },
-        CliCommand { action: "enable-view", section: "Views, activity & trials", usage: "enable-view", summary: "Publish bboard.html and separate history pages. Refresh on saves." },
-        CliCommand { action: "enable-activity", section: "Views, activity & trials", usage: "enable-activity", summary: "Start optional local activity capture (run before dispatch for trial windows)." },
-        CliCommand { action: "observe", section: "Views, activity & trials", usage: "observe ALIAS ID PHASE", summary: "Append an activity observation without changing the board." },
-        CliCommand { action: "activity", section: "Views, activity & trials", usage: "activity [--since UTC] [--until UTC]", summary: "Handoffs and open counts by observed agent and job phase (UTC seconds)." },
-        CliCommand { action: "trial-start", section: "Views, activity & trials", usage: "trial-start ID SESSION N utc=UTC component=C kind=K pred=P size=S arm=A model=M effort=E [risk=R] [why=W]", summary: "Record launch once while working, before first submit (sidecar only; see bboard guide trials).\n    Example: bboard DIR trial-start kite lark 1 utc=2030-01-01T00:00:00Z component=board kind=test pred=1 size=S arm=light model=sol effort=low" },
-        CliCommand { action: "trial-end", section: "Views, activity & trials", usage: "trial-end ID SESSION N observed=D actual_size=S actual=M/E[+...] escalated=yes|no|unknown failed=yes|no|unknown [...]", summary: "Record outcome (after done: failed=no|unknown; before replace: failed=yes; see bboard guide trials).\n    model: $TRIAL_MODELS\n    effort: $TRIAL_EFFORTS" },
-        CliCommand { action: "trial-fixes", section: "Views, activity & trials", usage: "trial-fixes ID SESSION N COUNT", summary: "Update cumulative fixes after done and trial-end." },
-        CliCommand { action: "trial-report", section: "Views, activity & trials", usage: "trial-report [--since UTC] [--until UTC]", summary: "Closed assignment windows from dispatch to first stop (see bboard guide trials)." },
+        CliCommand { action: "html", section: "Views & activity", usage: "html", summary: "Read-only attention links, current work and up to five recent landings." },
+        CliCommand { action: "markdown", section: "Views & activity", usage: "markdown", summary: "Print the same board as Markdown." },
+        CliCommand { action: "enable-view", section: "Views & activity", usage: "enable-view", summary: "Publish bboard.html and separate history pages. Refresh on saves." },
+        CliCommand { action: "enable-activity", section: "Views & activity", usage: "enable-activity", summary: "Start optional local activity capture." },
+        CliCommand { action: "observe", section: "Views & activity", usage: "observe ALIAS ID PHASE", summary: "Append an activity observation without changing the board." },
+        CliCommand { action: "activity", section: "Views & activity", usage: "activity [--since UTC] [--until UTC]", summary: "Handoffs and open counts by observed agent and job phase (UTC seconds)." },
     ]
 }
 
@@ -340,41 +335,6 @@ Launcher wake, watch --rebind and wake-ack recovery:
     acknowledges one delivered key. The first `wake-ack` or `--rebind` binds the state file to the exact `--only` set.
   - Changing the `--only` set requires `--rebind` with the complete replacement set; acknowledgements for retained
     IDs are kept and removed IDs are dropped. Stop any running watcher before rebinding a state file.
-""")
-        "trials" => .Some("""
-BloodBoard offline guide: trials
-
-Optional assignment trial records live in `.board-trials-v1.json` (sidecar only; never changes journal revision).
-
-Activity window rules:
-  - Run `bboard DIR enable-activity` BEFORE dispatch so stop timestamps are captured in `.board-activity.tsv`.
-  - `trial-report` counts only closed assignment windows (from dispatch to first stop).
-  - Closing a window needs a stop timestamp even when `trial-end` was saved; a terminal failure (`failed=yes`)
-    can use measured `elapsed_s` if no earlier stop exists.
-  - Both `activity` and `trial-report` include `--since` and exclude `--until` (UTC seconds `YYYY-MM-DDTHH:MM:SSZ`).
-
-Lifecycle:
-  1. Record once while working, before first submit:
-     bboard DIR trial-start kite lark 1 utc=2030-01-01T00:00:00Z component=board kind=test pred=1 size=S arm=light model=sol effort=low risk=ordinary why=known-pattern
-  2. Record outcome after done (`failed=no` or `failed=unknown`) or before replace (`failed=yes`):
-     bboard DIR trial-end kite lark 1 observed=1 actual_size=S actual=sol/low escalated=no failed=no fixes=0 elapsed_s=120
-  3. Update cumulative fixes after done and trial-end:
-     bboard DIR trial-fixes kite lark 1 1
-
-Accepted closed values (give each field once; optional fields default to unknown):
-  utc          YYYY-MM-DDTHH:MM:SSZ (whole UTC seconds from 1970 onward)
-  component    $COMPONENTS
-  kind         $TRIAL_KINDS
-  pred, observed       $TRIAL_GRADES
-  size, actual_size    $TRIAL_SIZES
-  arm          $TRIAL_ARMS
-  model        $TRIAL_MODELS (use `other` for unlisted models)
-  effort       $TRIAL_EFFORTS
-  risk         $TRIAL_RISKS
-  why, cause, surprise $TRIAL_REASONS
-  escalated, failed    $TRIAL_INDICATORS
-  actual       unknown or up to 8 confirmed model/effort pairs joined by + (e.g. sol/low+astra/high)
-  fixes, elapsed_s, tokens   unknown or whole decimal count 0..1000000000000 without leading zeroes
 """)
         "mcp" => .Some(guide_mcp_text())
         _ => .None
@@ -747,11 +707,8 @@ priv fn run_cli(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys
             }
             return output(std.json.encode(h))?
         }
-        if args[1] == "trial-start" || args[1] == "trial-end" || args[1] == "trial-fixes" {
-            return trial_cli(args, ActivityWindow {})
-        }
-        if args[1] == "activity" || args[1] == "trial-report" {
-            let usage = "Use ${args[1]} [--since UTC] [--until UTC] with YYYY-MM-DDTHH:MM:SSZ."
+        if args[1] == "activity" {
+            let usage = "Use activity [--since UTC] [--until UTC] with YYYY-MM-DDTHH:MM:SSZ."
             let since: Option<u64> = .None
             let until: Option<u64> = .None
             let i: u64 = 2
@@ -765,15 +722,14 @@ priv fn run_cli(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys
                 } else if args[i] == "--until" && until.is_none() {
                     until = .Some(at)
                 } else {
-                    return reject("Unknown or repeated ${args[1]} option", usage)
+                    return reject("Unknown or repeated activity option", usage)
                 }
                 i += 2
             }
             let window = ActivityWindow { since: since ?? 0, until: until ?? std.u64.MAX }
             if window.since >= window.until {
-                return reject("Empty ${args[1]} window", "Choose an end after the start.")
+                return reject("Empty activity window", "Choose an end after the start.")
             }
-            if args[1] == "trial-report" { return trial_cli(args, window) }
             return output(std.json.encode(read_window(args[0], window)))?
         }
         if args.len() == 2 && args[1] == "enable-activity" {

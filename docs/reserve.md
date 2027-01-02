@@ -34,7 +34,7 @@ These fields are visible over MCP. Private notes stay off the report.
   `available` or `held`. A held lead selects nothing until cleared in a new
   query.
 * Supply `--empty` or repeat `--only ID` per group. Duplicate IDs count once per
-  group. Unknown candidate or sample IDs reject the whole query.
+  group. Unknown candidate IDs reject the whole query.
 * In `leads`, each available group runs the same greedy scan as `plan` across
   its full list, even beyond its target, at the shared top-level revision.
   The independent `shortfall` counts missing choices down to zero.
@@ -84,21 +84,3 @@ reports `status` (`ready`, `low`, `empty`, or `held`), `selected`, `shortfall`,
 blocked by prerequisites, held scopes, or non-ready lanes), and `next`. Held
 leads stay `held` with zero shortfall. Rebalance shared work, unblock waiting
 work, or hold a lead rather than inventing filler tasks.
-
-## Optional estimates
-
-Estimates apply only to the independent results in `leads`.
-Repeat `--sample ID` inside a group only for completed tasks you judge
-comparable to **all** its choices. The board cannot verify that judgment. The
-query reads the optional trial file only when `--sample` is given, as a separate
-snapshot outside the journal revision. Missing evidence leaves the estimate
-unknown. A malformed trial file fails the read.
-
-For an available lead with choices, estimates require at least three distinct
-samples in one fully specified launch cohort (no `unknown` or `other` fields),
-where every final landed assignment has a finished trial with `failed=no` and
-positive measured `elapsed_s`. For one serial worker, coverage in seconds is
-`selected * mean(elapsed_s)` and estimated refill demand in tasks per hour is
-`3600 / mean(elapsed_s)`. This estimates continuous-work consumption. It
-excludes observed arrivals, agent activity, time from claims, submission
-delays and open activity intervals. No logging is required.

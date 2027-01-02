@@ -8,7 +8,7 @@ and private conversations out of the board.
 ## First-use workflow
 
 For concise CLI reference run `bboard --help`. For offline multi-step
-walkthroughs (`workflow`, `scopes`, `recovery`, `trials`, `mcp`) without the
+walkthroughs (`workflow`, `scopes`, `recovery`, `mcp`) without the
 repository, run `bboard guide list` or `bboard guide <topic>` (or `--guide`).
 Bare `guide` and `--guide` are reserved for offline help and never read disk;
 to open a board directory named `guide`, include a directory separator such as
@@ -135,8 +135,8 @@ together with `bboard DIR rescope kite lark 1 paint --scope paper --handoff brie
 Omit `--handoff` to keep the existing reference. Use the revision guard to
 reject intervening decisions. Reread after any conflict.
 
-The same assignment keeps its lane, note, submission, prerequisites, origin
-and trial timing, including after a return. A correction adds one revision
+The same assignment keeps its lane, note, submission, prerequisites
+and origin, including after a return. A correction adds one revision
 and does not resubmit work. Check `show ID` and replan before dispatch.
 For proposed or ready tasks use
 `rescope ID SCOPE [--scope LABEL]... --if-revision REV`. These declarations

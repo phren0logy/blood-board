@@ -86,7 +86,7 @@ Creation plans can carry [tags](docs/workflow.md#filter-by-tag). They are
 immutable and play no part in ownership. `rescope` stores a canonical `Plan`
 in `Command.scope` with empty prerequisites, no tags and no origin. `value` holds the optional private handoff. Only the scope list,
 display string and explicit handoff can change. The assignment, lane, evidence,
-links, creation intake and trial window survive. Replay checks exact conflicts
+links and creation intake survive. Replay checks exact conflicts
 with other active claims. Live writes also check slash hierarchy and any
 revision guard. This keeps older journals with historical slash overlaps
 readable. Upgrade every reader and writer before the first `rescope` decision.
