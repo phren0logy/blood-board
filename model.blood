@@ -361,6 +361,17 @@ priv fn rescope(board: Board, mut task: Task, c: Command) -> str {
     ""
 }
 
+priv fn start_assignment(mut task: Task, session: str, lane: Lane) {
+    task.session = session.clone()
+    task.assignment += 1
+    task.lane = lane
+    task.return_reason = ""
+    task.note = ""
+    task.submission = ""
+    task.landing = ""
+    task.handoff = ""
+}
+
 priv fn apply_to_task(board: Board, mut task: Task, c: Command) -> str {
     let parsed = parse_task_action(c.action)
     if parsed == .Some(.Rescope) {
@@ -408,14 +419,7 @@ priv fn apply_to_task(board: Board, mut task: Task, c: Command) -> str {
             }
         }
         if task.assignment == std.u64.MAX { return "assignment number exhausted" }
-        task.session = c.session.clone()
-        task.assignment += 1
-        task.lane = next_lane
-        task.return_reason = ""
-        task.note = ""
-        task.submission = ""
-        task.landing = ""
-        task.handoff = ""
+        start_assignment(mut task, c.session, next_lane)
         return ""
     }
     if !holds_scope(task) { return "task has no active assignment" }
@@ -432,14 +436,7 @@ priv fn apply_to_task(board: Board, mut task: Task, c: Command) -> str {
             if task.assignment == std.u64.MAX { return "assignment number exhausted" }
             if !valid_token(c.value) { return "invalid replacement session" }
             if c.value == task.session { return "replacement requires a different session" }
-            task.session = c.value.clone()
-            task.assignment += 1
-            task.lane = next_lane
-            task.return_reason = ""
-            task.note = ""
-            task.submission = ""
-            task.landing = ""
-            task.handoff = ""
+            start_assignment(mut task, c.value, next_lane)
         },
         .Handoff => return set_handoff(mut task, c.value),
         .Rescope => return rescope(board, mut task, c),

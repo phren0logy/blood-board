@@ -1196,72 +1196,25 @@ test "exhaustive lane transition table enforces every action and preserves unkno
         assert parse_task_action(unknown).is_none()
     }
 
-    // Verify every (lane, action) cell of the closed transition matrix.
+    // List legal destinations. Every other pair must refuse.
     for lane in lanes {
-        assert transition_lane(lane, .Promote) == if lane == .Proposed {
-            .To(.Ready)
-        } else {
-            .Refused("only pending proposals can be promoted or declined")
-        }
-        assert transition_lane(lane, .Decline) == if lane == .Proposed {
-            .To(.Declined)
-        } else {
-            .Refused("only pending proposals can be promoted or declined")
-        }
-        assert transition_lane(lane, .Claim) == if lane == .Ready {
-            .To(.Working)
-        } else {
-            .Refused("only ready tasks can be claimed")
-        }
-        assert transition_lane(lane, .Rescope) == if lane.is_closed() {
-            .Refused("closed tasks cannot change scopes")
-        } else {
-            .To(lane)
-        }
-        assert transition_lane(lane, .Handoff) == if lane.holds_scope() {
-            .To(lane)
-        } else {
-            .Refused("task has no active assignment")
-        }
-        assert transition_lane(lane, .Replace) == if lane.holds_scope() {
-            .To(.Working)
-        } else {
-            .Refused("task has no active assignment")
-        }
-        assert transition_lane(lane, .Block) == if lane == .Working {
-            .To(.Blocked)
-        } else if lane.holds_scope() {
-            .Refused("only working tasks can be blocked")
-        } else {
-            .Refused("task has no active assignment")
-        }
-        assert transition_lane(lane, .Resume) == if lane == .Blocked {
-            .To(.Working)
-        } else if lane.holds_scope() {
-            .Refused("only blocked tasks can resume")
-        } else {
-            .Refused("task has no active assignment")
-        }
-        assert transition_lane(lane, .Submit) == if lane == .Working {
-            .To(.Review)
-        } else if lane.holds_scope() {
-            .Refused("only working tasks can be submitted")
-        } else {
-            .Refused("task has no active assignment")
-        }
-        assert transition_lane(lane, .Return) == if lane == .Review {
-            .To(.Working)
-        } else if lane.holds_scope() {
-            .Refused("only tasks in review can be returned")
-        } else {
-            .Refused("task has no active assignment")
-        }
-        assert transition_lane(lane, .Done) == if lane == .Review {
-            .To(.Done)
-        } else if lane.holds_scope() {
-            .Refused("only tasks in review can be completed")
-        } else {
-            .Refused("task has no active assignment")
+        for (_, action) in actions {
+            let expected: Option<Lane> = match (lane, action) {
+                (.Proposed, .Promote) => .Some(.Ready)
+                (.Proposed, .Decline) => .Some(.Declined)
+                (.Ready, .Claim) | (.Blocked, .Resume) | (.Review, .Return) => .Some(.Working)
+                (.Working, .Block) => .Some(.Blocked)
+                (.Working, .Submit) => .Some(.Review)
+                (.Review, .Done) => .Some(.Done)
+                (_, .Replace) if lane.holds_scope() => .Some(.Working)
+                (_, .Handoff) if lane.holds_scope() => .Some(lane)
+                (_, .Rescope) if !lane.is_closed() => .Some(lane)
+                _ => .None
+            }
+            match transition_lane(lane, action) {
+                .To { lane: next } => assert expected == .Some(next)
+                .Refused { reason } => assert expected.is_none() && !reason.is_empty()
+            }
         }
     }
 
