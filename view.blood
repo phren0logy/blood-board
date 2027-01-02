@@ -52,7 +52,7 @@ priv fn view_index(board: Board, closed: Vec<u64>, linked: bool) -> ViewIndex {
     for i in 0..board.tasks.len() {
         let task = board.tasks[i]
         index.positions.insert(task.id.clone(), i)
-        if closed.is_empty() && (task.lane == "done" || task.lane == "declined") { index.pages.insert(i, 1) }
+        if closed.is_empty() && task.lane.is_closed() { index.pages.insert(i, 1) }
     }
     for offset in 0..closed.len() {
         index.pages.insert(closed[closed.len() - 1 - offset], offset / HISTORY_SIZE + 1)
@@ -78,11 +78,11 @@ priv fn related(mut out: str, label: str, ids: Vec<str>, index: ViewIndex, page:
 priv fn route(board: Board, positions: Map<str, u64>) -> str {
     for i in 0..board.tasks.len() {
         let task = board.tasks[i]
-        if task.lane != "ready" { continue }
+        if task.lane != .Ready { continue }
         for id in task.prerequisites {
             let .Some(j) = positions.get_cloned(id) else { continue }
             let source = board.tasks[j]
-            if source.lane == "done" { continue }
+            if source.lane == .Done { continue }
             let out = "<div class='route'><a href='#task-$i'><small>Waiting / ${view_text(task.id, true)}</small><bdi>${view_text(task.title, true)}</bdi></a>"
             out.push("<a href='#task-$j'><small>Requires / ${view_text(id, true)}</small><bdi>${view_text(source.title, true)}</bdi></a></div>")
             return out
@@ -107,9 +107,9 @@ priv fn attention_html(board: Board) -> str {
         for i in 0..board.tasks.len() {
             let task = board.tasks[i]
             let include = match label {
-                "Awaiting review" => task.lane == "review"
+                "Awaiting review" => task.lane == .Review
                 "Returned for changes" => !task.return_reason.is_empty()
-                _ => task.lane == "blocked" && block_label(task) == label
+                _ => task.lane == .Blocked && block_label(task) == label
             }
             if include { links.push("<a href='#task-$i'>${view_text(task.id, true)}</a>") }
         }
@@ -130,7 +130,7 @@ priv fn view_card(mut out: str, task: Task, waiting: str, html: bool, links: Vie
     let index = links.positions.get(task.id) ?? 0
     let id = view_text(task.id, html)
     let title = view_text(task.title, html)
-    let done = task.lane == "done"
+    let done = task.lane == .Done
     // Keep every landing above its disclosure.
     if done {
         let landing = view_text(task.landing, html)
@@ -144,13 +144,13 @@ priv fn view_card(mut out: str, task: Task, waiting: str, html: bool, links: Vie
     } else {
         out.push("\n### $id · $title\n\n")
     }
-    if task.lane == "proposed" {
+    if task.lane == .Proposed {
         view_field(mut out, "Next", "Promote or decline this proposal.", html)
-    } else if task.lane == "declined" {
+    } else if task.lane == .Declined {
         if html { out.push("<strong>Declined</strong>") }
         view_field(mut out, "Reason", task.note, html)
     } else if task.session.is_empty() {
-        if waiting.is_empty() && task.lane == "ready" {
+        if waiting.is_empty() && task.lane == .Ready {
             if conflict.is_empty() {
                 out.push(if html { "<strong class='pick'>In this plan</strong> · Unassigned" } else { "**In this plan** · Unassigned\n\n" })
             } else { view_field(mut out, "Ready alternative", conflict, html) }
@@ -182,8 +182,8 @@ priv fn view_card(mut out: str, task: Task, waiting: str, html: bool, links: Vie
         return
     }
     view_field(mut out, "Reason", waiting, html)
-    let reason = if task.lane == "blocked" { "Blocker" } else { "Note" }
-    if task.lane == "blocked" || (task.lane != "declined" && task.return_reason.is_empty()) {
+    let reason = if task.lane == .Blocked { "Blocker" } else { "Note" }
+    if task.lane == .Blocked || (task.lane != .Declined && task.return_reason.is_empty()) {
         view_field(mut out, reason, task.note, html)
     }
     if !task.return_reason.is_empty() {
@@ -200,10 +200,13 @@ priv fn view_card(mut out: str, task: Task, waiting: str, html: bool, links: Vie
         view_field(mut out, "Prerequisites", prerequisites, false)
         view_field(mut out, "Origin", task.origin, false)
     }
-    if task.lane == "blocked" && task.return_reason.is_empty() {
-        view_field(mut out, "Next", "Keep the hold until its condition clears, then resume.", html)
+    match task.lane {
+        .Blocked => if task.return_reason.is_empty() {
+            view_field(mut out, "Next", "Keep the hold until its condition clears, then resume.", html)
+        }
+        .Review => view_field(mut out, "Next", "Verify the submission, then record a landing or return for changes.", html)
+        .Ready | .Working | .Done | .Proposed | .Declined => ()
     }
-    if task.lane == "review" { view_field(mut out, "Next", "Verify the submission, then record a landing or return for changes.", html) }
     if html { out.push(if done { "</details>" } else { "</article>" }) }
 }
 
@@ -216,7 +219,7 @@ priv fn recent_landings(board: Board, closed: Vec<u64>) -> Vec<u64> {
     let count = if closed.is_empty() { board.tasks.len() } else { closed.len() }
     for offset in 0..count {
         let i = if closed.is_empty() { offset } else { closed[count - 1 - offset] }
-        if board.tasks[i].lane == "done" { recent.push(i) }
+        if board.tasks[i].lane == .Done { recent.push(i) }
         if recent.len() == RECENT_LIMIT { break }
     }
     recent
@@ -298,6 +301,54 @@ priv fn resume_html(board: Board, is_empty: bool) -> str {
     out
 }
 
+@derive(Copy, Eq)
+priv enum ViewGroup {
+    Working
+    Blocked
+    Review
+    Ready
+    Waiting
+    Proposed
+    Done
+}
+
+priv fn view_group_slug(group: ViewGroup) -> str {
+    match group {
+        .Working => Lane.Working.to_str()
+        .Blocked => Lane.Blocked.to_str()
+        .Review => Lane.Review.to_str()
+        .Ready => Lane.Ready.to_str()
+        .Waiting => "waiting"
+        .Proposed => Lane.Proposed.to_str()
+        .Done => Lane.Done.to_str()
+    }
+}
+
+priv fn view_group_title(group: ViewGroup) -> str {
+    match group {
+        .Ready => "Ready"
+        .Waiting => "Waiting"
+        .Working => "In progress"
+        .Blocked => "Blocked"
+        .Review => "Awaiting review"
+        .Proposed => "Proposals"
+        .Done => "Done"
+    }
+}
+
+priv fn task_view_group(lane: Lane, has_wait_reason: bool) -> Option<ViewGroup> {
+    if has_wait_reason { return .Some(.Waiting) }
+    match lane {
+        .Working => .Some(.Working)
+        .Blocked => .Some(.Blocked)
+        .Review => .Some(.Review)
+        .Ready => .Some(.Ready)
+        .Proposed => .Some(.Proposed)
+        .Done => .Some(.Done)
+        .Declined => .None
+    }
+}
+
 priv fn snapshot_with_extras(board: Board, html: bool, closed: Vec<u64>, activity: str, capabilities: str, linked: bool = false) -> str {
     let revision = board.revision
     let total = board.tasks.len()
@@ -315,35 +366,29 @@ priv fn snapshot_with_extras(board: Board, html: bool, closed: Vec<u64>, activit
     } else if !html && total == 0 {
         body.push("\nNo tasks yet. New tasks will appear in Ready.\n")
     }
-    for lane in ["working", "blocked", "review", "ready", "waiting", "proposed", "done"] {
-        let name = match lane {
-            "ready" => "Ready"
-            "waiting" => "Waiting"
-            "working" => "In progress"
-            "blocked" => "Blocked"
-            "review" => "Awaiting review"
-            "proposed" => "Proposals"
-            _ => "Done"
-        }
+    for section in [ViewGroup.Working, .Blocked, .Review, .Ready, .Waiting, .Proposed, .Done] {
+        let name = view_group_title(section)
+        let slug = view_group_slug(section)
         let cards: Vec<u64> = []
         for i in 0..total {
-            let group = if report.reasons[i].is_empty() { board.tasks[i].lane } else { "waiting" }
-            if group == lane { cards.push(i) }
+            if task_view_group(board.tasks[i].lane, !report.reasons[i].is_empty()) == .Some(section) {
+                cards.push(i)
+            }
         }
         let count = cards.len()
-        if count == 0 && (lane == "waiting" || lane == "proposed") { continue }
+        if count == 0 && (section == .Waiting || section == .Proposed) { continue }
         if !html {
             counts.push("$name $count")
             body.push("\n## $name ($count)\n")
         } else {
-            if lane == "done" && !capabilities.is_empty() {
+            if section == .Done && !capabilities.is_empty() {
                 counts.push("<a class='capabilities' href='#capabilities'>Capabilities</a>")
                 body.push(capabilities)
             }
-            counts.push("<a class='$lane' href='#$lane'><strong>$count</strong> $name</a>")
-            body.push("<section id='$lane' class='$lane' tabindex='-1'><h2>$name <span>$count</span></h2>")
+            counts.push("<a class='$slug' href='#$slug'><strong>$count</strong> $name</a>")
+            body.push("<section id='$slug' class='$slug' tabindex='-1'><h2>$name <span>$count</span></h2>")
         }
-        if lane == "done" {
+        if section == .Done {
             let total_closed = index.pages.len()
             if total_closed > 0 {
                 if html && linked { counts.push("<a href='${history_file(1)}'>History</a>") }
@@ -359,7 +404,7 @@ priv fn snapshot_with_extras(board: Board, html: bool, closed: Vec<u64>, activit
         } else {
             for i in cards {
                 let waiting = report.reasons[i].clone()
-                if lane == "waiting" {
+                if section == .Waiting {
                     let reviews = pending_reviews(board, board.tasks[i])
                     if !reviews.is_empty() {
                         waiting.push(". Integration candidate. Review and land ${std.text.join(reviews, ", ")} before claiming.")

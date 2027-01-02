@@ -8,7 +8,7 @@ pub fn next_tasks(board: Board, limit: u64) -> Vec<Task> {
     let simulation = board.clone()
     for task in board.tasks {
         if selected.len() == limit { break }
-        if task.lane != "ready" { continue }
+        if task.lane != .Ready { continue }
         if preview_claim(simulation, task) is .Applied(after) {
             selected.push(task.clone())
             simulation = after
@@ -65,18 +65,17 @@ pub fn coordinator_summary(board: Board) -> Summary {
     for i in 0..board.tasks.len() {
         let task = board.tasks[i]
         match task.lane {
-            "ready" => {
+            .Ready => {
                 let reason = report.reasons[i]
                 if reason.is_empty() { ready.push(task.id.clone()) }
                 else { waiting.push(Attention { id: task.id.clone(), reason: reason.clone() }) }
             }
-            "working" => active.push(task.id.clone())
-            "blocked" => blocked.push(Attention { id: task.id.clone(), reason: task.note.clone() })
-            "review" => review.push(task.id.clone())
-            "done" => done += 1
-            "proposed" => proposed += 1
-            "declined" => declined += 1
-            _ => ()
+            .Working => active.push(task.id.clone())
+            .Blocked => blocked.push(Attention { id: task.id.clone(), reason: task.note.clone() })
+            .Review => review.push(task.id.clone())
+            .Done => done += 1
+            .Proposed => proposed += 1
+            .Declined => declined += 1
         }
     }
     let counts = Counts {
@@ -199,7 +198,7 @@ priv fn is_covered(scopes: Vec<str>, label: str) -> bool {
 priv struct ScopeCheck {
     pub revision: u64
     pub id: str
-    pub lane: str
+    pub lane: Lane
     pub declared_scopes: Vec<str>
     pub has_handoff: bool
     pub within_scope: bool
@@ -244,8 +243,8 @@ priv fn scope_check(b: Board, id: str, paths: Vec<str>) -> Option<ScopeCheck> {
     if !paths.is_empty() {
         let candidate = Task { scopes: paths.clone(), ..task.clone() }
         for other in b.tasks {
-            if other.id == id || (!holds_scope(other) && other.lane != "ready") { continue }
-            if planning_conflict(candidate, other, other.lane).is_empty() { continue }
+            if other.id == id || (!holds_scope(other) && other.lane != .Ready) { continue }
+            if planning_conflict(candidate, other, other.lane.to_str()).is_empty() { continue }
             if holds_scope(other) { held.push(other.id.clone()) }
             else if claimable(b, other) { ready.push(other.id.clone()) }
             else { waiting.push(other.id.clone()) }
@@ -253,7 +252,7 @@ priv fn scope_check(b: Board, id: str, paths: Vec<str>) -> Option<ScopeCheck> {
     }
     let next = if !held.is_empty() {
         "Leave occupied scopes with their owners. Coordinate or wait, then check again."
-    } else if task.lane == "done" || task.lane == "declined" {
+    } else if task.lane.is_closed() {
         "Closed tasks cannot change scopes. Review any follow-up separately."
     } else if !uncovered.is_empty() {
         "Check authority and ready overlaps before rescope. Supply the complete set at this revision."
@@ -265,11 +264,11 @@ priv fn scope_check(b: Board, id: str, paths: Vec<str>) -> Option<ScopeCheck> {
     let recommended = declared.clone()
     for path in uncovered { recommended.push(path.clone()) }
     let possible_compound_scopes = [label.clone() for label in declared if is_possible_compound_scope(label, declared)]
-    if !possible_compound_scopes.is_empty() && task.lane != "done" && task.lane != "declined" {
+    if !possible_compound_scopes.is_empty() && !task.lane.is_closed() {
         next.push(" All declared labels remain literal reservations. Keep them if intentional. If a comma-joined display summary was added by mistake, prefer declining the pending proposal (decline ID REASON --if-revision N) and recreating it with a fresh ID, the first individual label as positional SCOPE, and --scope for each additional label. Avoid live rescope unless every reader and writer is upgraded.")
     }
     .Some(ScopeCheck {
-        revision: b.revision, id: id.clone(), lane: task.lane.clone(), declared_scopes: declared,
+        revision: b.revision, id: id.clone(), lane: task.lane, declared_scopes: declared,
         has_handoff: !task.handoff.is_empty(), within_scope: uncovered.is_empty(),
         covered, uncovered, held_conflicts: held, ready_overlaps: ready, waiting_overlaps: waiting, recommended_scopes: recommended, next,
         possible_compound_scopes
@@ -779,7 +778,7 @@ priv fn held_conflict(board: Board, task: Task) -> str {
 priv fn held_conflict_except(board: Board, task: Task, excluded_id: str) -> str {
     for other in board.tasks {
         if !holds_scope(other) || other.id == excluded_id { continue }
-        let conflict = planning_conflict(task, other, other.lane)
+        let conflict = planning_conflict(task, other, other.lane.to_str())
         if !conflict.is_empty() { return conflict }
     }
     ""
@@ -808,7 +807,7 @@ pub struct UnfinishedPrerequisite {
 @derive(std.Json)
 pub struct OtherScopeHolder {
     pub holder: str
-    pub lane: str
+    pub lane: Lane
     pub colliding_held_scopes: Vec<str>
 }
 
@@ -824,7 +823,7 @@ pub struct UnblockRequirement {
     pub unfinished_prerequisites: Vec<UnfinishedPrerequisite>
     pub other_scope_holders: Vec<OtherScopeHolder> = []
     pub next: str = ""
-    pub lane: str = "ready"
+    pub lane: Lane = .Ready
     pub conflicting_picks: Vec<ConflictingPick> = []
     @std.Json(omit_empty)
     pub colliding_avoided_scopes: Vec<str> = []
@@ -835,9 +834,9 @@ priv fn unfinished_prerequisites(board: Board, task: Task, except: str = "") -> 
     for id in task.prerequisites {
         if id == except { continue }
         let i = task_index(board, id)
-        let lane = if i == board.tasks.len() { "unknown" } else { board.tasks[i].lane.clone() }
-        if lane != "done" {
-            unfinished.push(UnfinishedPrerequisite { id: id.clone(), lane })
+        let lane: Option<Lane> = if i == board.tasks.len() { .None } else { .Some(board.tasks[i].lane) }
+        if lane != .Some(.Done) {
+            unfinished.push(UnfinishedPrerequisite { id: id.clone(), lane: lane_or(lane, "unknown") })
         }
     }
     unfinished
@@ -861,13 +860,13 @@ priv struct ClaimWait {
 }
 
 priv fn claimable(board: Board, task: Task) -> bool {
-    task.lane == "ready" && claim_wait(board, task).reasons.is_empty()
+    task.lane == .Ready && claim_wait(board, task).reasons.is_empty()
 }
 
 // Individual availability at this revision, before advisory filters or
 // choices within a batch. Historical journal decisions use their own rules.
 priv fn claim_wait(board: Board, task: Task) -> ClaimWait {
-    if task.lane != "ready" { return ClaimWait {} }
+    if task.lane != .Ready { return ClaimWait {} }
     let error = request_error(board, task.id)
     if !error.is_empty() { return ClaimWait { reasons: [error] } }
     if task.assignment == std.u64.MAX { return ClaimWait { reasons: ["assignment number exhausted"] } }
@@ -876,7 +875,7 @@ priv fn claim_wait(board: Board, task: Task) -> ClaimWait {
     let conflicts = held_overlaps(board, task)
     for conflict in conflicts {
         let other = board.tasks[conflict.index]
-        reasons.push(conflict_reason(conflict.pairs, other, other.lane))
+        reasons.push(conflict_reason(conflict.pairs, other, other.lane.to_str()))
     }
     ClaimWait { reasons, holders: move conflicts, has_unfinished_prerequisites: !unfinished.is_empty() }
 }
@@ -919,13 +918,13 @@ priv fn scan_plan(board: Board, limit: u64, only: Vec<str>, mut report: Readines
         if full && avoided_scopes.is_empty() { break }
         let task = board.tasks[i]
         if !only.is_empty() && !only.contains(task.id) { continue }
-        let pairs = if task.lane == "ready" { avoided_scope_pairs(task, avoided_scopes) } else { [] }
+        let pairs = if task.lane == .Ready { avoided_scope_pairs(task, avoided_scopes) } else { [] }
         if full && pairs.is_empty() { continue }
         let wait = claim_wait(board, task)
         let reason = std.text.join(wait.reasons, "; ")
         if !wait.holders.is_empty() { report.occupied += 1 }
         report.reasons.push(reason.clone())
-        if task.lane != "ready" { continue }
+        if task.lane != .Ready { continue }
         add_avoidance(task, pairs, mut reason, mut collisions)
         if reason.is_empty() {
             report.ready += 1
@@ -977,7 +976,7 @@ pub struct DocOverlap {
 @derive(std.Json)
 pub struct HeldBottleneck {
     pub holder: str
-    pub lane: str
+    pub lane: Lane
     pub colliding_held_scopes: Vec<str> = []
     pub unblocks_compatible: Vec<str> = []
     pub frees_count: u64 = 0
@@ -1010,7 +1009,7 @@ priv fn add_other_labels(mut labels: Vec<str>, pairs: Vec<ScopeOverlap>) {
 priv fn unblock_requirement(board: Board, task: Task, holders: Vec<ScopeConflict>, chosen: Vec<u64>,
     avoided_scopes: Vec<str>) -> UnblockRequirement {
     let row = UnblockRequirement {
-        id: task.id.clone(), lane: task.lane.clone(), unfinished_prerequisites: [],
+        id: task.id.clone(), lane: task.lane, unfinished_prerequisites: [],
     }
     let pairs = avoided_scope_pairs(task, avoided_scopes)
     for scope in avoided_scopes {
@@ -1018,13 +1017,15 @@ priv fn unblock_requirement(board: Board, task: Task, holders: Vec<ScopeConflict
             row.colliding_avoided_scopes.push(scope.clone())
         }
     }
-    if task.lane != "ready" && task.lane != "proposed" {
-        row.next = match task.lane {
-            "working" => "Wait for the current owner. Check actual paths with scope-check or board_scope_check before changing scopes."
-            "blocked" => "Preserve the hold until its reopen condition clears."
-            "review" => "Verify and land before marking done, or return for corrections. A return keeps the scopes held."
-            _ => "Closed. No unblock needed."
-        }
+    let non_queue_next: Option<str> = match task.lane {
+        .Ready | .Proposed => .None
+        .Working => .Some("Wait for the current owner. Check actual paths with scope-check or board_scope_check before changing scopes.")
+        .Blocked => .Some("Preserve the hold until its reopen condition clears.")
+        .Review => .Some("Verify and land before marking done, or return for corrections. A return keeps the scopes held.")
+        .Done | .Declined => .Some("Closed. No unblock needed.")
+    }
+    if non_queue_next is .Some(next) {
+        row.next = next
         if !chosen.is_empty() { row.next.push(" Independent selected picks can proceed.") }
         if !row.colliding_avoided_scopes.is_empty() { row.next.push(" $AVOID_HELP") }
         return row
@@ -1042,7 +1043,7 @@ priv fn unblock_requirement(board: Board, task: Task, holders: Vec<ScopeConflict
             let labels: Vec<str> = []
             add_other_labels(mut labels, conflict.pairs)
             row.other_scope_holders.push(OtherScopeHolder {
-                holder: other.id.clone(), lane: other.lane.clone(), colliding_held_scopes: labels,
+                holder: other.id.clone(), lane: other.lane, colliding_held_scopes: labels,
             })
         }
     }
@@ -1062,9 +1063,9 @@ priv fn unblock_requirement(board: Board, task: Task, holders: Vec<ScopeConflict
     }
     if selected {
         row.next = "Already selected at revision ${board.revision}. Claim with that revision and replan."
-    } else if task.lane == "ready" && (task.assignment == std.u64.MAX || !request_error(board, task.id).is_empty()) {
+    } else if task.lane == .Ready && (task.assignment == std.u64.MAX || !request_error(board, task.id).is_empty()) {
         row.next = "Cannot claim. Check revision and assignment capacity with the coordinator."
-    } else if task.lane == "ready" && row.unfinished_prerequisites.is_empty() && row.other_scope_holders.is_empty() &&
+    } else if task.lane == .Ready && row.unfinished_prerequisites.is_empty() && row.other_scope_holders.is_empty() &&
         row.colliding_avoided_scopes.is_empty() {
         row.next = "Claimable now at revision ${board.revision}."
         if !row.conflicting_picks.is_empty() { row.next.push(" Defer the conflicting picks first.") }
@@ -1078,11 +1079,11 @@ priv fn unblock_requirement(board: Board, task: Task, holders: Vec<ScopeConflict
 
 priv fn waiting_guidance(row: UnblockRequirement, has_picks: bool) -> str {
     let next = ""
-    if row.lane == "proposed" {
+    if row.lane == .Proposed {
         next.push("Review the proposal and promote or decline it with the current revision. ")
     }
-    let blocked_holder = row.other_scope_holders.any { h => h.lane == "blocked" }
-    if blocked_holder || (row.unfinished_prerequisites.any { p => p.lane == "blocked" }) {
+    let blocked_holder = row.other_scope_holders.any { h => h.lane == .Blocked }
+    if blocked_holder || (row.unfinished_prerequisites.any { p => Lane.from_str(p.lane) == .Some(.Blocked) }) {
         next.push("Preserve each intentional blocked hold until its reopen condition clears. ")
     }
     if !row.unfinished_prerequisites.is_empty() {
@@ -1091,7 +1092,7 @@ priv fn waiting_guidance(row: UnblockRequirement, has_picks: bool) -> str {
     if blocked_holder {
         next.push("After reopening, wait for blocked holders to reach done or resolve their overlaps. ")
     }
-    if (row.other_scope_holders.any { h => h.lane != "blocked" }) {
+    if (row.other_scope_holders.any { h => h.lane != .Blocked }) {
         next.push("Wait for other working or review holders to reach done or resolve their overlaps. ")
     }
     if !row.other_scope_holders.is_empty() {
@@ -1100,7 +1101,7 @@ priv fn waiting_guidance(row: UnblockRequirement, has_picks: bool) -> str {
     if !row.colliding_avoided_scopes.is_empty() {
         next.push("Check the avoided scopes with the coordinator before considering this task. ")
     }
-    next.push(if row.lane == "proposed" { "Replan after promotion." } else { "Then replan before claiming." })
+    next.push(if row.lane == .Proposed { "Replan after promotion." } else { "Then replan before claiming." })
     if has_picks {
         if row.conflicting_picks.is_empty() {
             next.push(" Selected picks can proceed.")
@@ -1137,7 +1138,7 @@ priv fn collect_doc_overlaps(board: Board, task: Task, move conflicts: Vec<Scope
         let other = board.tasks[conflict.index]
         advice.push(DocOverlap {
             id: task.id.clone(), blocking_pick: other.id.clone(),
-            blocking_lane: if holds_scope(other) { other.lane.clone() } else { "recommended" },
+            blocking_lane: lane_or(if holds_scope(other) { .Some(other.lane) } else { .None }, "recommended"),
             shared_docs: [pair.scope.clone() for pair in conflict.pairs],
             disjoint_scopes: disjoint.clone(),
             next: "Keep each shared Markdown reservation with one owner and pass proposed prose in the handoff. Preserve intentional holds. Check actual paths with scope-check before any rescope on an upgraded board, then replan before claiming.",
@@ -1157,7 +1158,7 @@ priv fn freed_dependents(board: Board, id: str, ignored_holder: str, avoided_sco
     let frees: Vec<str> = []
     let still_blocked: u64 = 0
     for dep in board.tasks {
-        if dep.lane != "ready" || !dep.prerequisites.contains(id) { continue }
+        if dep.lane != .Ready || !dep.prerequisites.contains(id) { continue }
         if !avoided_scope_pairs(dep, avoided_scopes).is_empty() { continue }
         if unfinished_prerequisites(board, dep, id).is_empty() && held_conflict_except(board, dep, ignored_holder).is_empty() &&
             dep.assignment < std.u64.MAX && board.revision < std.u64.MAX {
@@ -1275,7 +1276,7 @@ priv fn ranked_recommendation(board: Board, limit: u64, only: Vec<str>, inspect:
     for i in 0..board.tasks.len() {
         let task = board.tasks[i]
         if !only.is_empty() && !only.contains(task.id) { continue }
-        if task.lane != "ready" {
+        if task.lane != .Ready {
             if !only.is_empty() { blocked_reasons[i] = "lane ${task.lane}" }
             continue
         }
@@ -1312,7 +1313,7 @@ priv fn ranked_recommendation(board: Board, limit: u64, only: Vec<str>, inspect:
         if !blocked_reasons[i].is_empty() {
             let task = board.tasks[i]
             result.blocked.push(Attention { id: task.id.clone(), reason: blocked_reasons[i].clone() })
-            if result.selected.is_empty() && task.lane == "ready" && task.assignment != std.u64.MAX &&
+            if result.selected.is_empty() && task.lane == .Ready && task.assignment != std.u64.MAX &&
                 request_error(board, task.id).is_empty() && !inspect.contains(i) {
                 result.unblock_requirements.push(unblock_requirement(board, task, held[i], selection.chosen, avoided_scopes))
             }
@@ -1357,11 +1358,11 @@ priv fn held_bottlenecks(board: Board, held: Vec<Vec<ScopeConflict>>, chosen: Ve
         if groups[index].is_empty() { continue }
         let holder = board.tasks[index]
         let row = HeldBottleneck {
-            holder: holder.id.clone(), lane: holder.lane.clone(),
-            next: if holder.lane == "blocked" {
-                "Preserve the hold until its reopen condition clears. Check the blocker privately, then replan."
-            } else {
-                "Check actual paths with scope-check before any rescope on an upgraded board. Keep all required reservations and replan before claiming."
+            holder: holder.id.clone(), lane: holder.lane,
+            next: match holder.lane {
+                .Blocked => "Preserve the hold until its reopen condition clears. Check the blocker privately, then replan."
+                .Working | .Review | .Ready | .Done | .Proposed | .Declined =>
+                    "Check actual paths with scope-check before any rescope on an upgraded board. Keep all required reservations and replan before claiming."
             },
         }
         for i in groups[index] {
@@ -1525,7 +1526,7 @@ priv fn health_wider_count(
 @derive(std.Json)
 pub struct ClaimAttention {
     pub id: str
-    pub lane: str
+    pub lane: Lane
     // Keep the CLI field for existing readers. Inspect ownership privately with show.
     pub session: str = ""
     pub assignment: u64
@@ -1567,7 +1568,7 @@ pub struct HealthCounts {
 @derive(Eq, std.Json)
 pub struct SetAsideTask {
     pub id: str
-    pub lane: str
+    pub lane: Lane
 }
 
 // Callers validate token syntax before loading the journal.
@@ -1577,7 +1578,7 @@ priv fn resolve_set_aside(board: Board, ids: Vec<str>) -> Option<Vec<SetAsideTas
         if (tasks.any { task => task.id == id }) { continue }
         let i = task_index(board, id)
         if i == board.tasks.len() { return .None }
-        tasks.push(SetAsideTask { id: id.clone(), lane: board.tasks[i].lane.clone() })
+        tasks.push(SetAsideTask { id: id.clone(), lane: board.tasks[i].lane })
     }
     .Some(tasks)
 }
@@ -1595,9 +1596,9 @@ priv fn pending_reviews(board: Board, task: Task) -> Vec<str> {
         let i = task_index(board, id)
         if i == board.tasks.len() { return [] }
         match board.tasks[i].lane {
-            "review" => pending.push(id.clone())
-            "done" => ()
-            _ => return []
+            .Review => pending.push(id.clone())
+            .Done => ()
+            .Ready | .Working | .Blocked | .Proposed | .Declined => return []
         }
     }
     if pending.is_empty() { return [] }
@@ -1656,7 +1657,7 @@ pub struct OldOpenObservation {
 @derive(Eq, std.Json)
 pub struct HandoffAction {
     pub id: str
-    pub lane: str
+    pub lane: Lane
     pub severity: str = "check_needed"
     pub reasons: Vec<str> = []
     pub next: str = ""
@@ -1710,13 +1711,16 @@ priv fn rebuild_handoff_items(mut check: HandoffCheck, board: Board) {
         if check.shared_session_cards.contains(task.id) { reasons.push("shared_session") }
         if check.returned_without_resubmission.contains(task.id) { reasons.push("returned_without_resubmission") }
         if overdue.contains(task.id) { reasons.push("overdue_observation") }
-        if task.lane == "review" { reasons.push("pending_review") }
-        if task.lane == "blocked" { reasons.push("blocked_claim") }
+        match task.lane {
+            .Review => reasons.push("pending_review")
+            .Blocked => reasons.push("blocked_claim")
+            .Working | .Ready | .Done | .Proposed | .Declined => ()
+        }
         if !reasons.is_empty() {
             let severity = if reasons.len() == 1 && reasons[0] == "shared_session" { "info" } else { "check_needed" }
             check.action_ids.push(task.id.clone())
             let next = handoff_action_next(reasons)
-            check.items.push(HandoffAction { id: task.id.clone(), lane: task.lane.clone(), severity, reasons, next })
+            check.items.push(HandoffAction { id: task.id.clone(), lane: task.lane, severity, reasons, next })
         }
     }
 }
@@ -1864,7 +1868,7 @@ priv fn build_resume_guidance(
         })
     }
     if availability == "none_available" && options.is_empty() {
-        let ids = [task.id.clone() for task in set_aside if task.lane == "working"]
+        let ids = [task.id.clone() for task in set_aside if task.lane == .Working]
         if !ids.is_empty() {
             options.push(ResumeOption {
                 kind: "only_set_aside_working",
@@ -1946,7 +1950,7 @@ priv fn attach_open_observations(mut h: Health, board: Board, as_of: str, stale_
     let remaining_working = if h.remaining_working is .Some(ids) {
         ids.clone()
     } else {
-        [task.id.clone() for task in board.tasks if task.lane == "working"]
+        [task.id.clone() for task in board.tasks if task.lane == .Working]
     }
     h.resume = build_resume_guidance(board, h.availability, h.handoff_check,
         h.outstanding_review, h.integration_candidates, h.pending_proposals,
@@ -1988,7 +1992,7 @@ pub fn board_health(board: Board, writers: u64 = 0, set_aside: Vec<SetAsideTask>
     for i in 0..board.tasks.len() {
         let task = board.tasks[i]
         match task.lane {
-            "ready" => {
+            .Ready => {
                 let reason = planning_wait(board, task, mut held[i])
                 if reason.is_empty() {
                     unclaimed.push(task.id.clone())
@@ -2003,9 +2007,9 @@ pub fn board_health(board: Board, writers: u64 = 0, set_aside: Vec<SetAsideTask>
                     blocked_scopes.push(Attention { id: task.id.clone(), reason })
                 }
             }
-            "working" | "blocked" | "review" => {
+            .Working | .Blocked | .Review => {
                 let reasons: Vec<str> = []
-                if task.lane == "working" {
+                if task.lane == .Working {
                     working += 1
                     if !(set_aside.any { entry => entry.id == task.id }) {
                         remaining_working.push(task.id.clone())
@@ -2015,13 +2019,16 @@ pub fn board_health(board: Board, writers: u64 = 0, set_aside: Vec<SetAsideTask>
                     returned_without_resubmission.push(task.id.clone())
                     reasons.push("returned without resubmission")
                 }
-                if task.lane == "blocked" {
-                    blocked_tasks.push(task.id.clone())
-                    reasons.push("blocked")
-                }
-                if task.lane == "review" {
-                    outstanding_review.push(task.id.clone())
-                    reasons.push("awaiting review")
+                match task.lane {
+                    .Blocked => {
+                        blocked_tasks.push(task.id.clone())
+                        reasons.push("blocked")
+                    }
+                    .Review => {
+                        outstanding_review.push(task.id.clone())
+                        reasons.push("awaiting review")
+                    }
+                    .Working | .Ready | .Done | .Proposed | .Declined => ()
                 }
                 if !task.session.is_empty() && (session_counts.get(task.session) ?? 0) >= 2 {
                     shared_session_cards.push(task.id.clone())
@@ -2034,16 +2041,15 @@ pub fn board_health(board: Board, writers: u64 = 0, set_aside: Vec<SetAsideTask>
                 }
                 if !reasons.is_empty() {
                     claims_attention.push(ClaimAttention {
-                        id: task.id.clone(), lane: task.lane.clone(),
+                        id: task.id.clone(), lane: task.lane,
                         assignment: task.assignment,
                         has_handoff, reasons,
                     })
                 }
             }
-            "proposed" => pending_proposals.push(task.id.clone())
-            "done" => done += 1
-            "declined" => declined += 1
-            _ => ()
+            .Proposed => pending_proposals.push(task.id.clone())
+            .Done => done += 1
+            .Declined => declined += 1
         }
     }
     let blocked = blocked_tasks.len()

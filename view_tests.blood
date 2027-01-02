@@ -1,6 +1,6 @@
 namespace board
 
-priv fn view_example(move id: str, move lane: str) -> Task {
+priv fn view_example(move id: str, lane: Lane) -> Task {
     Task {
         id, lane, title: "Fold map", scope: "paper", session: "finch",
         assignment: 2, note: "", submission: "", landing: ""
@@ -31,10 +31,10 @@ test "snapshots group tasks and preserve ownership and evidence" {
     let board = Board {
         revision: 17
         tasks: [
-            Task { landing: "print-9", submission: "proof-8", ..view_example("D", "done") }
-            Task { note: "Missing ink", ..view_example("B", "blocked") }
-            Task { submission: "proof-5", ..view_example("C", "review") }
-            Task { session: "", assignment: 0, ..view_example("A", "ready") }
+            Task { landing: "print-9", submission: "proof-8", ..view_example("D", .Done) }
+            Task { note: "Missing ink", ..view_example("B", .Blocked) }
+            Task { submission: "proof-5", ..view_example("C", .Review) }
+            Task { session: "", assignment: 0, ..view_example("A", .Ready) }
         ]
     }
     for text in [render_html(board), render_markdown(board)] {
@@ -53,10 +53,10 @@ test "snapshots hide only submissions matching the task handoff" {
     let board = Board {
         revision: 16
         tasks: [
-            Task { handoff: "brief&review", submission: "brief&review", ..view_example("A", "review") }
-            Task { handoff: "brief<done>", submission: "brief<done>", landing: "print-1", ..view_example("B", "done") }
-            Task { handoff: "proof", submission: "proof&2", ..view_example("C", "review") }
-            Task { handoff: "proof", submission: "proof&3", landing: "print-2", ..view_example("D", "done") }
+            Task { handoff: "brief&review", submission: "brief&review", ..view_example("A", .Review) }
+            Task { handoff: "brief<done>", submission: "brief<done>", landing: "print-1", ..view_example("B", .Done) }
+            Task { handoff: "proof", submission: "proof&2", ..view_example("C", .Review) }
+            Task { handoff: "proof", submission: "proof&3", landing: "print-2", ..view_example("D", .Done) }
         ]
     }
     for text in [render_html(board), render_markdown(board)] {
@@ -70,7 +70,7 @@ test "snapshots hide only submissions matching the task handoff" {
 test "task text cannot insert tags or Markdown blocks and images" {
     let task = Task {
         title: "Café & <script>\r\n# Fake", scope: "![x](file)", note: "</p><img>",
-        ..view_example("E", "working")
+        ..view_example("E", .Working)
     }
     let board = Board { revision: 2, tasks: [task] }
     for text in [render_html(board), render_markdown(board)] {
@@ -85,7 +85,7 @@ test "task text cannot insert tags or Markdown blocks and images" {
 
 test "five landings fit on the board" {
     let tasks: Vec<Task> = []
-    for i in 0..5 { tasks.push(view_example("map-$i", "done")) }
+    for i in 0..5 { tasks.push(view_example("map-$i", .Done)) }
     let page = render_html(Board { revision: 20, tasks })
     assert page.contains("<details")
     assert page.contains("map-4")
@@ -93,18 +93,18 @@ test "five landings fit on the board" {
 }
 
 test "snapshots keep scope conflicts waiting until release" {
-    for lane in ["working", "blocked", "review", "done"] {
+    for lane in [Lane.Working, .Blocked, .Review, .Done] {
         let board = Board {
             revision: 7
             tasks: [
-                Task { scope: "parser", ..view_example("A", lane.clone()) }
-                Task { session: "", assignment: 0, ..view_example("B", "ready") }
-                Task { scope: "parser", session: "", assignment: 0, ..view_example("C", "ready") }
+                Task { scope: "parser", ..view_example("A", lane) }
+                Task { session: "", assignment: 0, ..view_example("B", .Ready) }
+                Task { scope: "parser", session: "", assignment: 0, ..view_example("C", .Ready) }
             ]
         }
         let page = render_html(board)
         let md = render_markdown(board)
-        if lane == "done" {
+        if lane == .Done {
             assert page.contains("Ready <span>2</span>")
             assert md.contains("## Ready (2)")
             assert page.contains("<small>C</small>")
@@ -130,11 +130,11 @@ test "supervision puts decisions first and counts only claimable work as ready" 
     let board = Board {
         revision: 10
         tasks: [
-            Task { note: "Need pigment", handoff: "hidden-draft", ..view_example("ink", "blocked") }
-            Task { submission: "proof-7", scope: "art", ..view_example("art", "review") }
+            Task { note: "Need pigment", handoff: "hidden-draft", ..view_example("ink", .Blocked) }
+            Task { submission: "proof-7", scope: "art", ..view_example("art", .Review) }
             Task { prerequisites: ["ink", "art"], session: "", assignment: 0, scope: "press",
-                   ..view_example("print", "ready") }
-            Task { scope: "box", session: "", assignment: 0, ..view_example("pack", "ready") }
+                   ..view_example("print", .Ready) }
+            Task { scope: "box", session: "", assignment: 0, ..view_example("pack", .Ready) }
         ]
     }
     let page = render_html(board)
@@ -165,7 +165,7 @@ test "without journal order the board shows a bounded sample in task order" {
     let tasks: Vec<Task> = []
     for i in 0..6 {
         tasks.push(Task { landing: "stamp-$i", submission: "draft-$i", handoff: "hidden-proof",
-                          ..view_example("map-$i", "done") })
+                          ..view_example("map-$i", .Done) })
     }
     let board = Board { revision: 30, tasks }
     let page = render_html(board)
@@ -186,7 +186,7 @@ test "without journal order the board shows a bounded sample in task order" {
 test "compatible choices warn when many ready cards share one scope" {
     let b = Board { revision: 0, tasks: [] }
     for i in 0..64 {
-        b.tasks.push(Task { session: "", assignment: 0, ..view_example("fold-$i", "ready") })
+        b.tasks.push(Task { session: "", assignment: 0, ..view_example("fold-$i", .Ready) })
     }
     let report = coordinator_summary(b)
     assert report.counts.ready == 64 && report.counts.compatible == 1
@@ -199,10 +199,10 @@ test "compatible choices warn when many ready cards share one scope" {
 
 test "compatible choices separate occupied scopes from dependencies and proposals" {
     let b = Board { revision: 5, tasks: [
-        view_example("fold", "working")
-        Task { scope: "paper/red", ..view_example("red", "ready") }
-        Task { scope: "binding", prerequisites: ["fold"], ..view_example("wait", "ready") }
-        view_example("same", "ready")
+        view_example("fold", .Working)
+        Task { scope: "paper/red", ..view_example("red", .Ready) }
+        Task { scope: "binding", prerequisites: ["fold"], ..view_example("wait", .Ready) }
+        view_example("same", .Ready)
     ] }
     let report = coordinator_summary(b)
     assert report.ready.is_empty() && report.counts.compatible == 0
@@ -213,8 +213,8 @@ test "compatible choices separate occupied scopes from dependencies and proposal
     assert report.alert.contains("No compatible")
     let page = render_html(b)
     assert page.contains("0 of 0</strong> can start together") && page.contains("Waiting on scope 2")
-    b.tasks.push(Task { scope: "ink", ..view_example("ink", "ready") })
-    b.tasks.push(Task { scope: "glue", ..view_example("glue", "ready") })
+    b.tasks.push(Task { scope: "ink", ..view_example("ink", .Ready) })
+    b.tasks.push(Task { scope: "glue", ..view_example("glue", .Ready) })
     let more = coordinator_summary(b)
     assert more.counts.compatible == 2 && more.alert.is_empty()
     assert render_html(b).contains("2 of 2</strong> can start together")
@@ -223,10 +223,10 @@ test "compatible choices separate occupied scopes from dependencies and proposal
 
 test "Sonar leads with compatible work and keeps context below the queue" {
     let board = Board { revision: 9, tasks: [
-        view_example("reef", "working")
-        Task { session: "", assignment: 0, scope: "paper/blue", ..view_example("blue", "ready") }
-        Task { session: "", assignment: 0, scope: "ink", ..view_example("gold", "ready") }
-        Task { session: "", assignment: 0, scope: "ink", ..view_example("ochre", "ready") }
+        view_example("reef", .Working)
+        Task { session: "", assignment: 0, scope: "paper/blue", ..view_example("blue", .Ready) }
+        Task { session: "", assignment: 0, scope: "ink", ..view_example("gold", .Ready) }
+        Task { session: "", assignment: 0, scope: "ink", ..view_example("ochre", .Ready) }
     ] }
     let page = snapshot_with_extras(board, true, [], "", "<section id='capabilities'></section>")
     assert page.contains("1 of 2</strong> can start together")
@@ -245,10 +245,10 @@ test "history links board and archive cards across page boundaries" {
     let board = Board { revision: 124, tasks: [] }
     let completed: Vec<u64> = []
     for i in 0..31 {
-        board.tasks.push(view_example("shell-$i", "done"))
+        board.tasks.push(view_example("shell-$i", .Done))
         completed.push(i)
     }
-    board.tasks.push(Task { origin: "shell-1", ..view_example("wave", "working") })
+    board.tasks.push(Task { origin: "shell-1", ..view_example("wave", .Working) })
     board.tasks[30].prerequisites = ["shell-0"]
     board.tasks[5].origin = "wave"
     let page = snapshot_with_extras(board, true, completed, "", "", true)
@@ -268,16 +268,16 @@ test "history links board and archive cards across page boundaries" {
 
 test "Sonar links real prerequisites and origins using snapshot positions" {
     let board = Board { revision: 7, tasks: [
-        view_example("reef", "review")
-        Task { prerequisites: ["reef"], scope: "bay", session: "", ..view_example("chart", "ready") }
-        Task { origin: "chart", ..view_example("echo", "proposed") }
+        view_example("reef", .Review)
+        Task { prerequisites: ["reef"], scope: "bay", session: "", ..view_example("chart", .Ready) }
+        Task { origin: "chart", ..view_example("echo", .Proposed) }
     ] }
     let page = render_html(board)
     assert page.contains("class='route'") && page.contains("class='contours'")
     assert page.contains("href='#task-0'>reef</a>") && page.contains("id='task-0'")
     assert page.contains("href='#task-1'>chart</a>") && page.contains("id='task-1'")
     assert !page.contains("conic-gradient") && !page.contains("border-radius")
-    let unlinked = render_html(Board { revision: 1, tasks: [view_example("reef", "working")] })
+    let unlinked = render_html(Board { revision: 1, tasks: [view_example("reef", .Working)] })
     assert !unlinked.contains("class='route'") && !unlinked.contains("href='#task-")
 }
 
@@ -285,12 +285,12 @@ test "HTML view shares health resume guidance when no compatible work exists" {
     let blocked_board = Board {
         revision: 11
         tasks: [
-            Task { submission: "proof-4", handoff: "private-brief", scope: "hull", ..view_example("hull-1", "review") }
-            Task { note: "Waiting on rivets", handoff: "private-brief-2", scope: "deck", ..view_example("deck-1", "blocked") }
-            Task { handoff: "private-brief-3", scope: "mast", ..view_example("mast-1", "working") }
-            Task { session: "", assignment: 0, scope: "hull", ..view_example("hull-2", "ready") }
-            Task { session: "", assignment: 0, scope: "sail", prerequisites: ["hull-1"], ..view_example("sail-1", "ready") }
-            Task { session: "", assignment: 0, scope: "keel", ..view_example("keel-1", "proposed") }
+            Task { submission: "proof-4", handoff: "private-brief", scope: "hull", ..view_example("hull-1", .Review) }
+            Task { note: "Waiting on rivets", handoff: "private-brief-2", scope: "deck", ..view_example("deck-1", .Blocked) }
+            Task { handoff: "private-brief-3", scope: "mast", ..view_example("mast-1", .Working) }
+            Task { session: "", assignment: 0, scope: "hull", ..view_example("hull-2", .Ready) }
+            Task { session: "", assignment: 0, scope: "sail", prerequisites: ["hull-1"], ..view_example("sail-1", .Ready) }
+            Task { session: "", assignment: 0, scope: "keel", ..view_example("keel-1", .Proposed) }
         ]
     }
     let expected = board_health(blocked_board).resume
@@ -315,7 +315,7 @@ test "HTML view shares health resume guidance when no compatible work exists" {
     let ready_board = Board {
         revision: 12
         tasks: [
-            Task { session: "", assignment: 0, scope: "oar", ..view_example("oar-1", "ready") }
+            Task { session: "", assignment: 0, scope: "oar", ..view_example("oar-1", .Ready) }
         ]
     }
     assert !render_html(ready_board).contains("class='resume'")
@@ -323,7 +323,7 @@ test "HTML view shares health resume guidance when no compatible work exists" {
     let complete_board = Board {
         revision: 13
         tasks: [
-            Task { landing: "stamp-1", ..view_example("oar-1", "done") }
+            Task { landing: "stamp-1", ..view_example("oar-1", .Done) }
         ]
     }
     let complete_page = render_html(complete_board)
@@ -336,4 +336,27 @@ test "HTML view shares health resume guidance when no compatible work exists" {
     assert empty_page.contains("Resume guidance <span>Empty</span>")
     assert empty_page.contains("No tasks yet. New tasks will appear in Ready.")
     assert empty_page.contains("Add or propose tasks to start.")
+}
+
+test "view groups map every closed lane exhaustively without losing waiting bucket" {
+    assert task_view_group(.Ready, false) == .Some(.Ready)
+    assert task_view_group(.Ready, true) == .Some(.Waiting)
+    assert task_view_group(.Working, false) == .Some(.Working)
+    assert task_view_group(.Blocked, false) == .Some(.Blocked)
+    assert task_view_group(.Review, false) == .Some(.Review)
+    assert task_view_group(.Proposed, false) == .Some(.Proposed)
+    assert task_view_group(.Done, false) == .Some(.Done)
+    assert task_view_group(.Declined, false).is_none()
+    for (group, slug, title) in [
+        (ViewGroup.Working, "working", "In progress"),
+        (ViewGroup.Blocked, "blocked", "Blocked"),
+        (ViewGroup.Review, "review", "Awaiting review"),
+        (ViewGroup.Ready, "ready", "Ready"),
+        (ViewGroup.Waiting, "waiting", "Waiting"),
+        (ViewGroup.Proposed, "proposed", "Proposals"),
+        (ViewGroup.Done, "done", "Done"),
+    ] {
+        assert view_group_slug(group) == slug
+        assert view_group_title(group) == title
+    }
 }

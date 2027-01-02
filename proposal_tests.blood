@@ -37,7 +37,7 @@ test "proposal promotion preserves eligibility and grants no assignment" {
     let p = Command { action: "propose-plan", ..planned("kite", ["string", "ink"], ["base"]) }
     b = accepted(b, p)
     let proposal = b.tasks[1].clone()
-    assert proposal.lane == "proposed" && proposal.assignment == 0 && proposal.session.is_empty()
+    assert proposal.lane == .Proposed && proposal.assignment == 0 && proposal.session.is_empty()
     let claim = request("claim", "kite", "owl", 0, "")
     assert refused(b, claim)
     assert decide_live(b, claim, .Some(b.revision)) is .Refused(_)
@@ -49,7 +49,7 @@ test "proposal promotion preserves eligibility and grants no assignment" {
     b = accepted(b, request("claim", "brush", "bee", 0, ""))
     let promote = request("promote", "kite", "", 0, "Use the new spool")
     b = accepted(b, promote)
-    assert b.tasks[1] == Task { lane: "ready", note: promote.value.clone(), ..proposal }
+    assert b.tasks[1] == Task { lane: .Ready, note: promote.value.clone(), ..proposal }
     assert refused(b, promote)
     assert refused(b, request("decline", "kite", "", 0, "Changed plan"))
     assert wait_reason(b, b.tasks[1]) == "waiting for prerequisite base; scope ink overlaps ink on working task brush"
@@ -85,7 +85,7 @@ test "proposal promotion preserves eligibility and grants no assignment" {
     let before_disc = b.clone()
     b = accepted(b, disc)
     let discovered = b.tasks[4].clone()
-    assert discovered.lane == "proposed" && discovered.origin == "kite" && discovered.prerequisites.is_empty()
+    assert discovered.lane == .Proposed && discovered.origin == "kite" && discovered.prerequisites.is_empty()
     assert !std.json.encode(b.tasks[0]).contains("\"origin\"")
     assert std.json.encode(discovered).contains("\"origin\":\"kite\"")
     assert record_change(before_disc, disc, b).origin == "kite"
@@ -116,7 +116,7 @@ test "proposal decisions reject invalid fields and cannot strand dependents" {
     let pending = accepted(empty, p)
     let decline = request("decline", "bell", "", 0, "Too loud")
     let closed = accepted(pending, decline)
-    assert closed.tasks[0].lane == "declined" && closed.tasks[0].note == "Too loud"
+    assert closed.tasks[0].lane == .Declined && closed.tasks[0].note == "Too loud"
     for b in [pending.clone(), closed.clone()] {
         assert refused(b, p) && refused(b, add_task("bell", "clay"))
         let child = planned("tower", ["tiles"], ["bell"])
@@ -200,7 +200,7 @@ test "proposal CLI guards revisions and reopens a mixed journal without rewritin
             let closed: Vec<u64> = []
             let saved = replay(root, mut closed)?
             assert closed == [2] && saved.revision == 5
-            assert saved.tasks[1].lane == "ready" && saved.tasks[1].note == "Need shade"
+            assert saved.tasks[1].lane == .Ready && saved.tasks[1].note == "Need shade"
             assert wait_reason(saved, saved.tasks[1]) == "waiting for prerequisite loom"
             assert std.sys.Fs.read_text(first)? == old
             assert !std.sys.Fs.exists(dir.join(".board-revision-1")?)?

@@ -91,7 +91,7 @@ test "parallel claims hold exact scopes through block and review" {
     assert refused(b, request("done", "a", "fox", 1, "landed"))
     b = accepted(b, request("submit", "a", "fox", 1, "final"))
     b = accepted(b, request("done", "a", "fox", 1, "landed"))
-    assert b.tasks[0].lane == "done"
+    assert b.tasks[0].lane == .Done
     assert b.tasks[0].submission == "final"
     assert b.tasks[0].landing == "landed"
     assert refused(b, request("replace", "a", "fox", 1, "owl"))
@@ -229,7 +229,7 @@ test "plans wait for every landing in claims and snapshots" {
     assert claimable(b, b.tasks[2])
     assert render_markdown(b).contains("## Ready (1)")
     b = accepted(b, claim)
-    assert b.tasks[2].lane == "working"
+    assert b.tasks[2].lane == .Working
 }
 
 test "advisory batch checks reservations and proposals without changing exact claims" {
@@ -570,7 +570,7 @@ test "recommend inspection distinguishes proposal constraints, active reservatio
     let .Some(report) = requested_recommendation(b, 1, ["tail"], ids) else { assert false; return }
     assert !std.json.encode(report).contains("private-")
     let rows = report.unblock_requirements
-    assert [r.lane.clone() for r in rows] == ["proposed", "working", "blocked", "review", "done", "declined"]
+    assert [r.lane for r in rows] == [Lane.Proposed, .Working, .Blocked, .Review, .Done, .Declined]
     assert rows[0].unfinished_prerequisites[0].colliding_held_scopes == ["ribbon"] && rows[0].other_scope_holders[0].holder == "string"
     assert rows[0].conflicting_picks[0].pick == "tail" && rows[0].next.contains("promote or decline")
     assert rows[1].next.contains("scope-check") && rows[2].next.contains("reopen")
@@ -850,7 +850,7 @@ test "held bottlenecks keep picks and count only compatible work behind one hold
     let rec = recommend_candidates(b, 3, [])
     assert rec.selected.is_empty() && rec.held_bottlenecks.len() == 2
     let hound = rec.held_bottlenecks[0]
-    assert hound.holder == "hound" && hound.lane == "working" && hound.colliding_held_scopes == ["hound"]
+    assert hound.holder == "hound" && hound.lane == .Working && hound.colliding_held_scopes == ["hound"]
     assert hound.unblocks_compatible == ["share", "tags"] && hound.frees_count == 1
     assert hound.next.contains("scope-check") && rec.held_bottlenecks[1].colliding_held_scopes == ["craft/docs/guide.md"]
     assert std.json.encode(board_health(b).held_bottlenecks) == std.json.encode(rec.held_bottlenecks)
@@ -983,7 +983,7 @@ test "scope check empty input returns within_scope with no conflicts" {
     // Legacy task with empty scopes vec also must not fall back to task.scope on empty paths.
     let legacy = Board { revision: 1, tasks: [
         Task { scope: "workshop/cut.blood", scopes: [], ..b.tasks[0].clone() },
-        Task { lane: "working", session: "jay", assignment: 1, ..b.tasks[1].clone() },
+        Task { lane: .Working, session: "jay", assignment: 1, ..b.tasks[1].clone() },
         b.tasks[2].clone()
     ] }
     for board in [b, legacy] {
@@ -1124,4 +1124,155 @@ test "scope-check CLI streams, prefix, deduplication, empty diff and rejections"
             assert std.sys.Stdio.Capture.stderr_text()?.contains("1 MiB")
         }
     }
+}
+
+test "closed lane enum centralizes textual adapters and rejects unknown JSON inputs" {
+    let cases = [
+        (Lane.Ready, "ready", false, false, true, true),
+        (Lane.Working, "working", true, false, true, true),
+        (Lane.Blocked, "blocked", true, false, true, true),
+        (Lane.Review, "review", true, false, true, true),
+        (Lane.Done, "done", false, true, false, true),
+        (Lane.Proposed, "proposed", false, false, false, false),
+        (Lane.Declined, "declined", false, true, false, false),
+    ]
+    for (lane, name, holds, closed, unfinished, prereq) in cases {
+        assert lane.to_str() == name
+        assert "$lane" == name
+        assert Lane.from_str(name) == .Some(lane)
+        assert lane_or(.Some(lane), "unknown") == name
+        assert lane.holds_scope() == holds
+        assert lane.is_closed() == closed
+        assert lane.is_unfinished() == unfinished
+        assert lane.can_be_prerequisite() == prereq
+        let encoded = std.json.encode(lane)
+        assert encoded == "\"$name\""
+        assert std.json.decode<Lane>(encoded)? == lane
+    }
+    assert lane_or(.None, "unknown") == "unknown"
+    assert lane_or(.None, "") == ""
+    assert lane_or(.None, "recommended") == "recommended"
+
+    for bad in ["", "Ready", "READY", "waiting", "unknown", "open", "working "] {
+        assert Lane.from_str(bad).is_none()
+        let decoded: Result<Lane, std.json.Bad> = try std.json.decode<Lane>(std.json.encode(bad))
+        assert decoded is .Err(err) && err.expected == "Lane" && err.found == .Str && err.at == 0
+    }
+    let spaced: Result<Lane, std.json.Bad> = try std.json.decode<Lane>("  \"bogus\"")
+    assert spaced is .Err(err) && err.at == 2 && err.found == .Str
+    for bad_json in ["null", "1", "true", "{\"ready\":{}}", "[]"] {
+        let decoded: Result<Lane, std.json.Bad> = try std.json.decode<Lane>(bad_json)
+        assert decoded.is_err()
+    }
+
+    let missing_lane = r#"{"id":"a","title":"Fold","scope":"paper","session":"","note":"","submission":"","landing":"","assignment":0}"#
+    let decoded_missing: Result<Task, std.json.Bad> = try std.json.decode<Task>(missing_lane)
+    assert decoded_missing is .Err(err) && err.found == .Missing && err.field == .Some("lane")
+
+    let invalid_lane = r#"{"id":"a","title":"Fold","scope":"paper","lane":"waiting","session":"","note":"","submission":"","landing":"","assignment":0}"#
+    let decoded_invalid: Result<Task, std.json.Bad> = try std.json.decode<Task>(invalid_lane)
+    assert decoded_invalid is .Err(err) && err.found == .Str && err.field == .Some("lane")
+}
+
+test "exhaustive lane transition table enforces every action and preserves unknown-action refusals" {
+    let lanes = [Lane.Ready, .Working, .Blocked, .Review, .Done, .Proposed, .Declined]
+    let actions = [
+        ("promote", TaskAction.Promote),
+        ("decline", TaskAction.Decline),
+        ("claim", TaskAction.Claim),
+        ("rescope", TaskAction.Rescope),
+        ("handoff", TaskAction.Handoff),
+        ("block", TaskAction.Block),
+        ("resume", TaskAction.Resume),
+        ("replace", TaskAction.Replace),
+        ("submit", TaskAction.Submit),
+        ("return", TaskAction.Return),
+        ("done", TaskAction.Done),
+    ]
+    for (name, action) in actions {
+        assert parse_task_action(name) == .Some(action)
+    }
+    for unknown in ["", "add", "propose", "discover", "question", "bogus", "Claim"] {
+        assert parse_task_action(unknown).is_none()
+    }
+
+    // Verify every (lane, action) cell of the closed transition matrix.
+    for lane in lanes {
+        assert transition_lane(lane, .Promote) == if lane == .Proposed {
+            .To(.Ready)
+        } else {
+            .Refused("only pending proposals can be promoted or declined")
+        }
+        assert transition_lane(lane, .Decline) == if lane == .Proposed {
+            .To(.Declined)
+        } else {
+            .Refused("only pending proposals can be promoted or declined")
+        }
+        assert transition_lane(lane, .Claim) == if lane == .Ready {
+            .To(.Working)
+        } else {
+            .Refused("only ready tasks can be claimed")
+        }
+        assert transition_lane(lane, .Rescope) == if lane.is_closed() {
+            .Refused("closed tasks cannot change scopes")
+        } else {
+            .To(lane)
+        }
+        assert transition_lane(lane, .Handoff) == if lane.holds_scope() {
+            .To(lane)
+        } else {
+            .Refused("task has no active assignment")
+        }
+        assert transition_lane(lane, .Replace) == if lane.holds_scope() {
+            .To(.Working)
+        } else {
+            .Refused("task has no active assignment")
+        }
+        assert transition_lane(lane, .Block) == if lane == .Working {
+            .To(.Blocked)
+        } else if lane.holds_scope() {
+            .Refused("only working tasks can be blocked")
+        } else {
+            .Refused("task has no active assignment")
+        }
+        assert transition_lane(lane, .Resume) == if lane == .Blocked {
+            .To(.Working)
+        } else if lane.holds_scope() {
+            .Refused("only blocked tasks can resume")
+        } else {
+            .Refused("task has no active assignment")
+        }
+        assert transition_lane(lane, .Submit) == if lane == .Working {
+            .To(.Review)
+        } else if lane.holds_scope() {
+            .Refused("only working tasks can be submitted")
+        } else {
+            .Refused("task has no active assignment")
+        }
+        assert transition_lane(lane, .Return) == if lane == .Review {
+            .To(.Working)
+        } else if lane.holds_scope() {
+            .Refused("only tasks in review can be returned")
+        } else {
+            .Refused("task has no active assignment")
+        }
+        assert transition_lane(lane, .Done) == if lane == .Review {
+            .To(.Done)
+        } else if lane.holds_scope() {
+            .Refused("only tasks in review can be completed")
+        } else {
+            .Refused("task has no active assignment")
+        }
+    }
+
+    // Unknown action refusal precedence stays identical on ready vs active tasks.
+    let ready = accepted(Board { revision: 0, tasks: [] }, add_task("loom", "cloth"))
+    assert decide(ready, request("bogus", "loom", "fox", 1, "")) is .Refused("task has no active assignment")
+    assert decide(ready, Command { scope: "extra", ..request("bogus", "loom", "fox", 1, "") }) is .Refused("only add, propose, discover and rescope accept a scope")
+    let working = accepted(ready, request("claim", "loom", "fox", 0, ""))
+    assert decide(working, request("bogus", "loom", "owl", 1, "")) is .Refused("session does not own this task")
+    assert decide(working, request("bogus", "loom", "fox", 2, "")) is .Refused("stale assignment number")
+    assert decide(working, request("bogus", "loom", "fox", 1, "")) is .Refused("unknown action")
+    let done = accepted(accepted(working, request("submit", "loom", "fox", 1, "draft")), request("done", "loom", "fox", 1, "landed"))
+    assert decide(done, Command { action: "rescope", scope: std.json.encode(Plan { scopes: ["silk"], prerequisites: [] }), ..request("rescope", "loom", "", 0, "") }) is .Refused("closed tasks cannot change scopes")
 }

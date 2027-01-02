@@ -494,11 +494,11 @@ priv fn list_tasks(b: Board, tag: str = "") -> str {
     for t in b.tasks {
         if !unfinished_work(t) || !matches_tag(t, tag) { continue }
         let waiting = wait_reason(b, t)
-        let status = if waiting.is_empty() { t.lane.clone() } else { "waiting" }
+        let status = if waiting.is_empty() { t.lane.to_str() } else { "waiting" }
         lines.push("${t.id}\t$status\t${t.scope}\t${t.title}")
         if !t.session.is_empty() { lines.push("\t${t.session} #${t.assignment}") }
         if !t.tags.is_empty() { lines.push("\t${std.text.join(t.tags, ", ")}") }
-        if !t.note.is_empty() && (t.lane == "blocked" || t.return_reason.is_empty()) { lines.push("\t${t.note}") }
+        if !t.note.is_empty() && (t.lane == .Blocked || t.return_reason.is_empty()) { lines.push("\t${t.note}") }
         if !t.return_reason.is_empty() { lines.push("\tReturned for changes · ${t.return_reason}\t${return_next(t)}") }
         if !waiting.is_empty() { lines.push("\t$waiting") }
         lines.push("\n")
@@ -901,7 +901,7 @@ priv fn run_cli(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys
     match cmd.action {
         "summary" => output(std.json.encode(coordinator_summary(b)))?
         "proposals" => output(std.json.encode(Board {
-            revision: b.revision, tasks: b.tasks.filter { t => t.lane == "proposed" && matches_tag(t, tag) }
+            revision: b.revision, tasks: b.tasks.filter { t => t.lane == .Proposed && matches_tag(t, tag) }
         }))?
         "list" => output(list_tasks(b, tag))?
         "json" => {
@@ -1348,7 +1348,7 @@ test "next ready and all live claims enforce parent child slash overlaps while p
             let .Applied(after) = decide(legacy, old_claim) else { assert false; return }
             assert save_board(root, legacy, old_claim, after)?
             let reopened = load_board(root)?
-            assert reopened.revision == 6 && reopened.tasks[1].lane == "working"
+            assert reopened.revision == 6 && reopened.tasks[1].lane == .Working
         }
     }
 }

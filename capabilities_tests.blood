@@ -98,7 +98,7 @@ test "capabilities CLI appends context to done cards without touching journal an
                 "--capability", "signals", "--evidence-level", "real-world",
                 "--limitation", "calm sea <only>"])? == 0
             let saved = std.json.decode<ContextSaved>(std.sys.Stdio.Capture.stdout_text()?)?
-            assert saved.revision == rev_before && saved.context_revision == 1 && saved.lane == "done"
+            assert saved.revision == rev_before && saved.context_revision == 1 && saved.lane == .Done
             assert saved.context_note.contains("journal revision is unchanged")
             assert saved.capability == "signals" && saved.evidence_level == "real-world"
             assert saved.evidence == ["commit-lamp", "patch-lamp"]
@@ -110,7 +110,7 @@ test "capabilities CLI appends context to done cards without touching journal an
             assert run_cli([root.clone(), "show", "lamp"])? == 0
             let shown_raw = std.sys.Stdio.Capture.stdout_text()?
             let shown = std.json.decode<ShownTask>(shown_raw)?
-            assert shown.id == "lamp" && shown.lane == "done" && shown.landing == "commit-lamp"
+            assert shown.id == "lamp" && shown.lane == .Done && shown.landing == "commit-lamp"
             assert shown.capability == "signals" && shown.evidence_level == "real-world"
             assert shown.evidence == ["commit-lamp", "patch-lamp"] && shown.limitation == "calm sea <only>"
             assert shown.context_updates == .Some(1) && shown.context_revision == .Some(1)

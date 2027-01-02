@@ -36,7 +36,7 @@ priv fn history_query(args: Vec<str>) -> Option<HistoryQuery> {
 @derive(std.Json)
 priv struct HistoryEntry {
     pub id: str
-    pub lane: str
+    pub lane: Lane
     @std.Json(omit_empty)
     pub reason: str = ""
     @std.Json(omit_empty)
@@ -86,7 +86,7 @@ priv fn history_page(board: Board, closed: Vec<u64>, query: HistoryQuery, intake
         let i = closed[closed.len() - 1 - offset]
         let t = board.tasks[i]
         if !query.tags.is_empty() && !query.tags.any({ tag => t.tags.contains(tag) }) { continue }
-        let reason = if t.lane == "declined" { t.note.clone() } else { "" }
+        let reason = if t.lane == .Declined { t.note.clone() } else { "" }
         if !query.search.is_empty() && !std.text.ascii_lower_str(t.id).contains(query.search)
             && !std.text.ascii_lower_str(t.title).contains(query.search)
             && !std.text.ascii_lower_str(t.scope).contains(query.search)
@@ -99,7 +99,7 @@ priv fn history_page(board: Board, closed: Vec<u64>, query: HistoryQuery, intake
         tasks.push(HistoryEntry {
             id: t.id.clone(), title: t.title.clone(), scope: t.scope.clone(),
             scopes: t.scopes.clone(), prerequisites: t.prerequisites.clone(),
-            origin: t.origin.clone(), lane: t.lane.clone(), reason, tags: t.tags.clone(),
+            origin: t.origin.clone(), lane: t.lane, reason, tags: t.tags.clone(),
             intake: task_intake(t, intakes),
             session: t.session.clone(), assignment: t.assignment,
             submission: if t.submission == t.handoff { "" } else { t.submission.clone() },

@@ -241,7 +241,7 @@ priv struct Idea {
 @derive(std.Json)
 priv struct PublicClaim {
     pub id: str
-    pub lane: str
+    pub lane: Lane
     pub assignment: u64
     pub has_handoff: bool
 }
@@ -279,7 +279,7 @@ priv struct PublicHealth {
 
 priv fn public_health(move report: Health) -> PublicHealth {
     let claims = [PublicClaim {
-        id: item.id.clone(), lane: item.lane.clone(),
+        id: item.id.clone(), lane: item.lane,
         assignment: item.assignment, has_handoff: item.has_handoff
     } for item in report.claims_needing_attention]
     PublicHealth {
@@ -375,7 +375,7 @@ priv fn planning_read(b: Board, action: str, args: std.json.DocNode, compact: bo
             let ideas: Vec<Idea> = []
             let tag = rpc_text(args, "tag")
             for task in b.tasks {
-                if task.lane == "proposed" && matches_tag(task, tag) {
+                if task.lane == .Proposed && matches_tag(task, tag) {
                     ideas.push(Idea { id: task.id.clone(), title: task.title.clone(),
                         scopes: task.scopes.clone(), prerequisites: task.prerequisites.clone(), origin: task.origin.clone(), tags: task.tags.clone() })
                 }
@@ -412,7 +412,7 @@ priv fn planning_read(b: Board, action: str, args: std.json.DocNode, compact: bo
 priv struct SavedDecision {
     pub revision: u64
     pub id: str
-    pub lane: str
+    pub lane: Lane
     pub assignment: u64
     pub warning: str
 }
@@ -515,7 +515,7 @@ priv fn board_call(server: BoardServer, tool: BoardTool, args: std.json.DocNode,
             }
             let task = after.tasks[task_index(after, cmd.id)]
             tool_result(std.json.encode(SavedDecision {
-                revision: after.revision, id: task.id.clone(), lane: task.lane.clone(),
+                revision: after.revision, id: task.id.clone(), lane: task.lane,
                 assignment: task.assignment, warning
             }))
         }

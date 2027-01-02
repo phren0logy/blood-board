@@ -180,7 +180,7 @@ pub fn record_change(before: Board, command: Command, after: Board, intake: str 
         }
     }
     let old = task_index(before, command.id)
-    let from_lane = if old < before.tasks.len() { before.tasks[old].lane.clone() } else { "" }
+    let from_lane = lane_or(if old < before.tasks.len() { .Some(before.tasks[old].lane) } else { .None }, "")
     let task = after.tasks[task_index(after, command.id)]
     let action = match command.action {
         "add-plan" => "add"
@@ -193,12 +193,12 @@ pub fn record_change(before: Board, command: Command, after: Board, intake: str 
         let created = creation_intake(command.action)
         if !created.is_empty() { created }
         else if !task.origin.is_empty() { "discover" }
-        else if from_lane == "proposed" { "propose" }
+        else if old < before.tasks.len() && before.tasks[old].lane == .Proposed { "propose" }
         else { "add" }
     }
     Change {
         revision: after.revision, id: task.id.clone(), action,
-        from_lane, lane: task.lane.clone(), session: task.session.clone(),
+        from_lane, lane: task.lane.to_str(), session: task.session.clone(),
         assignment: task.assignment, origin: task.origin.clone(),
         replaced_assignment: if command.action == "replace" { .Some(before.tasks[old].assignment) } else { .None },
         intake: resolved_intake,
@@ -309,7 +309,7 @@ pub struct AssignmentCheck {
     @std.Json(omit_empty)
     pub replaced_from_lane: str = ""
     pub current_assignment: u64
-    pub current_lane: str
+    pub current_lane: Lane
     @std.Json(omit_empty)
     pub expected_submission_match: Option<bool> = .None
     @std.Json(omit_empty)
@@ -319,7 +319,7 @@ pub struct AssignmentCheck {
 
 priv fn assignment_check(task: Task, history: Vec<AssignmentHistory>, n: u64, expect: Option<str>) -> AssignmentCheck {
     let check = AssignmentCheck {
-        id: task.id.clone(), assignment: n, current_assignment: task.assignment, current_lane: task.lane.clone()
+        id: task.id.clone(), assignment: n, current_assignment: task.assignment, current_lane: task.lane
     }
     if expect.is_some() {
         check.expected_submission_match = .Some(false)

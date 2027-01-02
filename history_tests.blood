@@ -57,7 +57,7 @@ test "history pages hundreds and searches before slicing" {
     for i in 0..201 {
         let title = if i % 2 == 0 { "Amber" } else { "Blue" }
         let tags: Vec<str> = if i % 2 == 0 { ["kit/amber", "team/wax"] } else { [] }
-        board.tasks.push(Task { title, tags, landing: "seal-$i", ..view_example("fold-$i", "done") })
+        board.tasks.push(Task { title, tags, landing: "seal-$i", ..view_example("fold-$i", .Done) })
         completed.push(i)
     }
     let page = view_snapshot(board, true, completed)
@@ -219,8 +219,8 @@ test "two repository tags follow one assignment without changing scope or legacy
             assert run_cli([root.clone(), "propose", "cap", "Cap shelf", "cap", "--tag", reader.clone()])? == 0
             assert run_cli([root.clone(), "decline", "cap", "Duplicate trim", "--if-revision", "9"])? == 0
             let full = load_history(root, HistoryQuery { page: 1, search: "" })?
-            assert full.total == 2 && full.tasks[0].lane == "declined" && full.tasks[0].reason == "Duplicate trim"
-            assert full.tasks[1].lane == "done" && full.tasks[1].tags == [reader.clone(), store.clone()]
+            assert full.total == 2 && full.tasks[0].lane == .Declined && full.tasks[0].reason == "Duplicate trim"
+            assert full.tasks[1].lane == .Done && full.tasks[1].tags == [reader.clone(), store.clone()]
             for tag in [reader.clone(), store.clone()] {
                 std.sys.Stdio.Capture.clear_stdout()
                 assert run_cli([root.clone(), "history", "--tag", tag.clone(), "--search", "LAND"])? == 0
@@ -251,7 +251,7 @@ test "history matches any repeated tag once, before totals and pages" {
             0 => ["kit/fern"], 1 => ["kit/moss"], 2 => ["kit/fern", "kit/moss"], _ => ["kit/reed"]
         }
         let title = if i < 8 { "Early" } else { "Later" }
-        board.tasks.push(Task { title, tags, ..view_example("leaf-$i", "done") })
+        board.tasks.push(Task { title, tags, ..view_example("leaf-$i", .Done) })
         completed.push(i)
     }
     let .Some(first_query) = history_query(["root", "history", "--tag", "kit/fern", "--tag", "kit/moss"]) else { assert false; return }

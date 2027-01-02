@@ -68,7 +68,7 @@ test "assignment recovery separates a returned submission from a later owner's l
             assert check.returns_count == 1 && check.last_return_revision == .Some(5)
             assert check.replaced_revision == .Some(7) && check.replaced_from_lane == "review"
             assert check.expected_submission_match == .Some(true) && check.expected_landing_match == .Some(false)
-            assert !check.landing_accepted && check.landed_revision.is_none() && check.current_assignment == 2 && check.current_lane == "done"
+            assert !check.landing_accepted && check.landed_revision.is_none() && check.current_assignment == 2 && check.current_lane == .Done
             std.sys.Stdio.Capture.clear_stdout()
             assert run_cli([root.clone(), "changes", "--since", "0", "--only", "kite", "--only", "kite", "--assignment", "1", "--expect", "patch-v2"])? == 0
             let delta = std.json.decode<Changes>(std.sys.Stdio.Capture.stdout_text()?)?

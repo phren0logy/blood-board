@@ -100,8 +100,8 @@ priv fn lead_reserve(b: Board, lead: Lead) -> Reserve {
     let waiting = batch.skipped.len()
     for task in b.tasks {
         if !lead.candidates.contains(task.id) { continue }
-        if task.lane != "ready" || lead.status == "held" {
-            let reason = if task.lane != "ready" { "lane ${task.lane}" } else { "lead held" }
+        if task.lane != .Ready || lead.status == "held" {
+            let reason = if task.lane != .Ready { "lane ${task.lane}" } else { "lead held" }
             batch.skipped.push(Attention { id: task.id.clone(), reason })
         }
     }
@@ -128,7 +128,7 @@ priv fn joint_candidates(b: Board, lead: Lead, mut blockers: Vec<Attention>) -> 
         let task = b.tasks[i]
         if !lead.candidates.contains(task.id) { continue }
         let holders: Vec<ScopeConflict> = []
-        let reason = if task.lane != "ready" { "lane ${task.lane}" } else { planning_wait(b, task, mut holders) }
+        let reason = if task.lane != .Ready { "lane ${task.lane}" } else { planning_wait(b, task, mut holders) }
         if reason.is_empty() { pool.push(i) }
         else { blockers.push(Attention { id: task.id.clone(), reason }) }
     }

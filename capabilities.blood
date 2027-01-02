@@ -63,7 +63,7 @@ priv struct CapabilityLaneCounts {
 priv struct CapabilityCard {
     pub id: str
     pub title: str
-    pub lane: str
+    pub lane: Lane
     pub evidence_level: str
     pub evidence: Vec<str> = []
     pub limitation: str = ""
@@ -97,7 +97,7 @@ priv struct ContextSaved {
     pub context_revision: u64
     pub context_note: str = "Saved to .board-context.jsonl; journal revision is unchanged."
     pub id: str
-    pub lane: str
+    pub lane: Lane
     pub capability: str
     pub evidence_level: str
     pub evidence: Vec<str>
@@ -109,7 +109,7 @@ priv struct ShownTask {
     pub id: str
     pub title: str
     pub scope: str
-    pub lane: str
+    pub lane: Lane
     @std.Json(omit_empty)
     pub claimable: Option<bool> = .None
     @std.Json(omit_empty)
@@ -306,14 +306,13 @@ priv fn build_capabilities(board: Board, contexts: Map<str, CardContext>, filter
         }
         groups[idx].lane_counts.total += 1
         match task.lane {
-            "ready" => groups[idx].lane_counts.ready += 1
-            "working" => groups[idx].lane_counts.working += 1
-            "blocked" => groups[idx].lane_counts.blocked += 1
-            "review" => groups[idx].lane_counts.review += 1
-            "done" => groups[idx].lane_counts.done += 1
-            "proposed" => groups[idx].lane_counts.proposed += 1
-            "declined" => groups[idx].lane_counts.declined += 1
-            _ => ()
+            .Ready => groups[idx].lane_counts.ready += 1
+            .Working => groups[idx].lane_counts.working += 1
+            .Blocked => groups[idx].lane_counts.blocked += 1
+            .Review => groups[idx].lane_counts.review += 1
+            .Done => groups[idx].lane_counts.done += 1
+            .Proposed => groups[idx].lane_counts.proposed += 1
+            .Declined => groups[idx].lane_counts.declined += 1
         }
         for item in ev {
             if !groups[idx].evidence.contains(item) { groups[idx].evidence.push(item.clone()) }
@@ -322,7 +321,7 @@ priv fn build_capabilities(board: Board, contexts: Map<str, CardContext>, filter
             groups[idx].limitations.push(ctx.limitation.clone())
         }
         groups[idx].cards.push(CapabilityCard {
-            id: task.id.clone(), title: task.title.clone(), lane: task.lane.clone(),
+            id: task.id.clone(), title: task.title.clone(), lane: task.lane,
             evidence_level: level, evidence: ev, limitation: ctx.limitation.clone()
         })
     }
@@ -344,7 +343,7 @@ priv fn visible_capabilities_html(board: Board, recent: Vec<u64>, contexts: Map<
     let visible = Board { revision: board.revision, tasks: [] }
     for i in 0..board.tasks.len() {
         let task = board.tasks[i]
-        if task.lane == "declined" || (task.lane == "done" && !recent.contains(i)) { continue }
+        if task.lane == .Declined || (task.lane == .Done && !recent.contains(i)) { continue }
         visible.tasks.push(task.clone())
     }
     render_capabilities_html(build_capabilities(visible, contexts))
@@ -400,7 +399,7 @@ priv fn render_capabilities_html(report: CapabilitiesReport) -> str {
 priv fn current_task(board: Board, task: Task, state: ContextState = ContextState {}) -> ShownTask {
     let shown = shown_task(task, state)
     let wait = claim_wait(board, task)
-    shown.claimable = .Some(task.lane == "ready" && wait.reasons.is_empty())
+    shown.claimable = .Some(task.lane == .Ready && wait.reasons.is_empty())
     shown.waiting_on = .Some(wait.reasons)
     shown.return_reason = task.return_reason.clone()
     shown
@@ -409,7 +408,7 @@ priv fn current_task(board: Board, task: Task, state: ContextState = ContextStat
 priv fn shown_task(task: Task, state: ContextState) -> ShownTask {
     let base = ShownTask {
         id: task.id.clone(), title: task.title.clone(), scope: task.scope.clone(),
-        lane: task.lane.clone(), session: task.session.clone(), note: task.note.clone(),
+        lane: task.lane, session: task.session.clone(), note: task.note.clone(),
         submission: task.submission.clone(), landing: task.landing.clone(),
         assignment: task.assignment, handoff: task.handoff.clone(),
         scopes: task.scopes.clone(), prerequisites: task.prerequisites.clone(),
@@ -548,7 +547,7 @@ priv fn capabilities_cli(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio
     if !warning.is_empty() { std.sys.Stdio.eprintln(warning) }
     output(std.json.encode(ContextSaved {
         revision: b.revision, context_revision: state.context_revision,
-        id: task.id.clone(), lane: task.lane.clone(),
+        id: task.id.clone(), lane: task.lane,
         capability: ctx.capability, evidence_level: effective_level(ctx),
         evidence: card_evidence(task, ctx), limitation: ctx.limitation
     }))?

@@ -57,10 +57,10 @@ test "attention links only explicit categories and follows the current return" {
 test "blocked groups use exact tags only and keep long lists collapsed" {
     let b = Board { revision: 7, tasks: [] }
     for i in 0..5 {
-        b.tasks.push(Task { note: "Decision needed", tags: ["attention/pause"], ..view_example("hold-$i", "blocked") })
+        b.tasks.push(Task { note: "Decision needed", tags: ["attention/pause"], ..view_example("hold-$i", .Blocked) })
     }
-    b.tasks.push(Task { tags: ["attention/decision"], ..view_example("choice", "blocked") })
-    b.tasks.push(Task { tags: ["attention/decision", "attention/pause"], ..view_example("unclear", "blocked") })
+    b.tasks.push(Task { tags: ["attention/decision"], ..view_example("choice", .Blocked) })
+    b.tasks.push(Task { tags: ["attention/decision", "attention/pause"], ..view_example("unclear", .Blocked) })
     let page = render_html(b)
     assert page.contains("Tagged decision (1)</strong> <a href='#task-5'>choice</a>")
     assert page.contains("Blocked (1)</strong> <a href='#task-6'>unclear</a>")

@@ -1,11 +1,209 @@
 namespace board;
 
+@derive(Copy, Eq)
+pub enum Lane {
+    Ready
+    Working
+    Blocked
+    Review
+    Done
+    Proposed
+    Declined
+}
+
+pub fn Lane.to_str(lane: Lane) -> str {
+    match lane {
+        .Ready => "ready"
+        .Working => "working"
+        .Blocked => "blocked"
+        .Review => "review"
+        .Done => "done"
+        .Proposed => "proposed"
+        .Declined => "declined"
+    }
+}
+
+pub fn Lane.from_str(text: str) -> Option<Lane> {
+    match text {
+        "ready" => .Some(.Ready)
+        "working" => .Some(.Working)
+        "blocked" => .Some(.Blocked)
+        "review" => .Some(.Review)
+        "done" => .Some(.Done)
+        "proposed" => .Some(.Proposed)
+        "declined" => .Some(.Declined)
+        _ => .None
+    }
+}
+
+pub fn Lane.holds_scope(lane: Lane) -> bool {
+    match lane {
+        .Working | .Blocked | .Review => true
+        .Ready | .Done | .Proposed | .Declined => false
+    }
+}
+
+pub fn Lane.is_closed(lane: Lane) -> bool {
+    match lane {
+        .Done | .Declined => true
+        .Ready | .Working | .Blocked | .Review | .Proposed => false
+    }
+}
+
+pub fn Lane.is_unfinished(lane: Lane) -> bool {
+    match lane {
+        .Ready | .Working | .Blocked | .Review => true
+        .Done | .Proposed | .Declined => false
+    }
+}
+
+pub fn Lane.can_be_prerequisite(lane: Lane) -> bool {
+    match lane {
+        .Ready | .Working | .Blocked | .Review | .Done => true
+        .Proposed | .Declined => false
+    }
+}
+
+impl std.Show for Lane {
+    fn show(lane: Lane, mut out: str) {
+        out.push(lane.to_str())
+    }
+}
+
+impl std.Json for Lane {
+    fn to_json(lane: Lane, mut out: [u8], mut at: u64) {
+        std.Json.to_json(lane.to_str(), mut out, mut at)
+    }
+
+    fn from_json(bytes: [u8], mut at: u64) -> Lane fails { std.json.Bad } {
+        std.Json.from_json_at(bytes, mut at, 0)?
+    }
+
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Lane fails { std.json.Bad } {
+        while at < bytes.len() && (bytes[at] == ' ' || bytes[at] == '\t' || bytes[at] == '\n' || bytes[at] == '\r') {
+            at += 1
+        }
+        let start = at
+        let text: str = std.Json.from_json_at(bytes, mut at, depth)?
+        let .Some(lane) = Lane.from_str(text) else {
+            fail std.json.Bad { at: start, field: .None, expected: "Lane", found: .Str }
+        }
+        lane
+    }
+
+    fn absent() -> Lane fails { std.json.Bad } {
+        fail std.json.Bad { at: 0, field: .None, expected: "Lane", found: .Missing }
+    }
+}
+
+priv fn lane_or(lane: Option<Lane>, fallback: str) -> str {
+    match lane {
+        .Some(value) => value.to_str()
+        .None => fallback.clone()
+    }
+}
+
+@derive(Copy, Eq)
+priv enum TaskAction {
+    Promote
+    Decline
+    Claim
+    Rescope
+    Handoff
+    Block
+    Resume
+    Replace
+    Submit
+    Return
+    Done
+}
+
+priv fn parse_task_action(action: str) -> Option<TaskAction> {
+    match action {
+        "promote" => .Some(.Promote)
+        "decline" => .Some(.Decline)
+        "claim" => .Some(.Claim)
+        "rescope" => .Some(.Rescope)
+        "handoff" => .Some(.Handoff)
+        "block" => .Some(.Block)
+        "resume" => .Some(.Resume)
+        "replace" => .Some(.Replace)
+        "submit" => .Some(.Submit)
+        "return" => .Some(.Return)
+        "done" => .Some(.Done)
+        _ => .None
+    }
+}
+
+@derive(Eq)
+priv enum LaneTransition {
+    To { lane: Lane }
+    Refused { reason: str }
+}
+
+priv fn transition_lane(lane: Lane, action: TaskAction) -> LaneTransition {
+    match action {
+        .Promote => match lane {
+            .Proposed => .To(.Ready)
+            .Ready | .Working | .Blocked | .Review | .Done | .Declined =>
+                .Refused("only pending proposals can be promoted or declined")
+        }
+        .Decline => match lane {
+            .Proposed => .To(.Declined)
+            .Ready | .Working | .Blocked | .Review | .Done | .Declined =>
+                .Refused("only pending proposals can be promoted or declined")
+        }
+        .Claim => match lane {
+            .Ready => .To(.Working)
+            .Working | .Blocked | .Review | .Done | .Proposed | .Declined =>
+                .Refused("only ready tasks can be claimed")
+        }
+        .Rescope => match lane {
+            .Ready | .Proposed | .Working | .Blocked | .Review => .To(lane)
+            .Done | .Declined => .Refused("closed tasks cannot change scopes")
+        }
+        .Handoff => match lane {
+            .Working | .Blocked | .Review => .To(lane)
+            .Ready | .Done | .Proposed | .Declined => .Refused("task has no active assignment")
+        }
+        .Replace => match lane {
+            .Working | .Blocked | .Review => .To(.Working)
+            .Ready | .Done | .Proposed | .Declined => .Refused("task has no active assignment")
+        }
+        .Block => match lane {
+            .Working => .To(.Blocked)
+            .Blocked | .Review => .Refused("only working tasks can be blocked")
+            .Ready | .Done | .Proposed | .Declined => .Refused("task has no active assignment")
+        }
+        .Resume => match lane {
+            .Blocked => .To(.Working)
+            .Working | .Review => .Refused("only blocked tasks can resume")
+            .Ready | .Done | .Proposed | .Declined => .Refused("task has no active assignment")
+        }
+        .Submit => match lane {
+            .Working => .To(.Review)
+            .Blocked | .Review => .Refused("only working tasks can be submitted")
+            .Ready | .Done | .Proposed | .Declined => .Refused("task has no active assignment")
+        }
+        .Return => match lane {
+            .Review => .To(.Working)
+            .Working | .Blocked => .Refused("only tasks in review can be returned")
+            .Ready | .Done | .Proposed | .Declined => .Refused("task has no active assignment")
+        }
+        .Done => match lane {
+            .Review => .To(.Done)
+            .Working | .Blocked => .Refused("only tasks in review can be completed")
+            .Ready | .Done | .Proposed | .Declined => .Refused("task has no active assignment")
+        }
+    }
+}
+
 @derive(Eq, std.Json)
 pub struct Task {
     pub id: str,
     pub title: str,
     pub scope: str,
-    pub lane: str,
+    pub lane: Lane,
     pub session: str,
     pub note: str,
     // Derived from accepted returns for this assignment. Block and resume
@@ -81,16 +279,18 @@ priv fn matches_tag(task: Task, tag: str) -> bool {
 }
 
 priv fn holds_scope(task: Task) -> bool {
-    task.lane == "working" || task.lane == "blocked" || task.lane == "review"
+    task.lane.holds_scope()
 }
 
 priv fn unfinished_work(task: Task) -> bool {
-    task.lane == "ready" || holds_scope(task)
+    task.lane.is_unfinished()
 }
 
 priv fn return_next(task: Task) -> str {
-    if task.lane == "blocked" { return "Wait for the blocker to clear, then resume, correct and resubmit." }
-    "Correct and resubmit for review."
+    match task.lane {
+        .Blocked => "Wait for the blocker to clear, then resume, correct and resubmit."
+        .Ready | .Working | .Review | .Done | .Proposed | .Declined => "Correct and resubmit for review."
+    }
 }
 
 priv fn proposal_decision(action: str) -> bool {
@@ -162,30 +362,43 @@ priv fn rescope(board: Board, mut task: Task, c: Command) -> str {
 }
 
 priv fn apply_to_task(board: Board, mut task: Task, c: Command) -> str {
-    if c.action == "rescope" {
-        if task.lane == "ready" || task.lane == "proposed" {
-            if !c.session.is_empty() || c.assignment != 0 || !c.value.is_empty() {
-                return "unclaimed tasks take no session, assignment or handoff"
+    let parsed = parse_task_action(c.action)
+    if parsed == .Some(.Rescope) {
+        match transition_lane(task.lane, .Rescope) {
+            .Refused { reason } => return reason
+            .To { lane } => match lane {
+                .Ready | .Proposed => {
+                    if !c.session.is_empty() || c.assignment != 0 || !c.value.is_empty() {
+                        return "unclaimed tasks take no session, assignment or handoff"
+                    }
+                    return rescope(board, mut task, c)
+                }
+                .Working | .Blocked | .Review => ()
+                .Done | .Declined => return "closed tasks cannot change scopes"
             }
-            return rescope(board, mut task, c)
         }
-        if !holds_scope(task) { return "closed tasks cannot change scopes" }
     } else if !c.scope.is_empty() { return "only add, propose, discover and rescope accept a scope" }
-    if proposal_decision(c.action) {
-        if task.lane != "proposed" { return "only pending proposals can be promoted or declined" }
+    if parsed is .Some(action) && (action == .Promote || action == .Decline) {
+        let next_lane = match transition_lane(task.lane, action) {
+            .To { lane } => lane
+            .Refused { reason } => return reason
+        }
         if !c.session.is_empty() || c.assignment != 0 { return "proposal decisions cannot assign work" }
         if c.value.trim_view().is_empty() { return "${c.action} requires a reason" }
-        task.lane = if c.action == "promote" { "ready" } else { "declined" }
+        task.lane = next_lane
         task.note = c.value.clone()
         return ""
     }
     if !valid_token(c.session) { return "session must be 1-64 ASCII letters, digits, dots, underscores or hyphens" }
-    if c.action == "claim" {
+    if parsed == .Some(.Claim) {
         if c.assignment != 0 || !c.value.is_empty() { return "claim takes only an ID and session" }
-        if task.lane != "ready" { return "only ready tasks can be claimed" }
+        let next_lane = match transition_lane(task.lane, .Claim) {
+            .To { lane } => lane
+            .Refused { reason } => return reason
+        }
         for id in task.prerequisites {
             let i = task_index(board, id)
-            if i == board.tasks.len() || board.tasks[i].lane != "done" {
+            if i == board.tasks.len() || board.tasks[i].lane != .Done {
                 return "waiting for prerequisite $id"
             }
         }
@@ -194,67 +407,72 @@ priv fn apply_to_task(board: Board, mut task: Task, c: Command) -> str {
                 return "scope already held by task ${other.id}"
             }
         }
-    } else {
-        if !holds_scope(task) { return "task has no active assignment" }
-        if task.session != c.session { return "session does not own this task" }
-        if c.assignment == 0 || task.assignment != c.assignment { return "stale assignment number" }
+        if task.assignment == std.u64.MAX { return "assignment number exhausted" }
+        task.session = c.session.clone()
+        task.assignment += 1
+        task.lane = next_lane
+        task.return_reason = ""
+        task.note = ""
+        task.submission = ""
+        task.landing = ""
+        task.handoff = ""
+        return ""
     }
+    if !holds_scope(task) { return "task has no active assignment" }
+    if task.session != c.session { return "session does not own this task" }
+    if c.assignment == 0 || task.assignment != c.assignment { return "stale assignment number" }
 
-    match c.action {
-        "claim" | "replace" => {
+    let .Some(action) = parsed else { return "unknown action" }
+    let next_lane = match transition_lane(task.lane, action) {
+        .To { lane } => lane
+        .Refused { reason } => return reason
+    }
+    match action {
+        .Replace => {
             if task.assignment == std.u64.MAX { return "assignment number exhausted" }
-            if c.action == "replace" {
-                if !valid_token(c.value) { return "invalid replacement session" }
-                if c.value == task.session { return "replacement requires a different session" }
-                task.session = c.value.clone()
-            } else {
-                task.session = c.session.clone()
-            }
+            if !valid_token(c.value) { return "invalid replacement session" }
+            if c.value == task.session { return "replacement requires a different session" }
+            task.session = c.value.clone()
             task.assignment += 1
-            task.lane = "working"
+            task.lane = next_lane
             task.return_reason = ""
             task.note = ""
             task.submission = ""
             task.landing = ""
             task.handoff = ""
         },
-        "handoff" => return set_handoff(mut task, c.value),
-        "rescope" => return rescope(board, mut task, c),
-        "block" => {
-            if task.lane != "working" { return "only working tasks can be blocked" }
+        .Handoff => return set_handoff(mut task, c.value),
+        .Rescope => return rescope(board, mut task, c),
+        .Block => {
             if c.value.trim_view().is_empty() { return "block requires a reason" }
-            task.lane = "blocked"
+            task.lane = next_lane
             task.note = c.value.clone()
         },
-        "resume" => {
-            if task.lane != "blocked" { return "only blocked tasks can resume" }
+        .Resume => {
             if !c.value.is_empty() { return "resume takes no value" }
-            task.lane = "working"
+            task.lane = next_lane
             task.note = ""
         },
-        "submit" => {
-            if task.lane != "working" { return "only working tasks can be submitted" }
+        .Submit => {
             if c.value.trim_view().is_empty() { return "submit requires a reference" }
-            task.lane = "review"
+            task.lane = next_lane
             task.return_reason = ""
             task.submission = c.value.clone()
             task.note = ""
         },
-        "return" => {
-            if task.lane != "review" { return "only tasks in review can be returned" }
+        .Return => {
             if c.value.trim_view().is_empty() { return "return requires a reason" }
-            task.lane = "working"
+            task.lane = next_lane
             task.return_reason = c.value.clone()
             task.note = c.value.clone()
             task.submission = ""
         },
-        "done" => {
-            if task.lane != "review" { return "only tasks in review can be completed" }
+        .Done => {
             if c.value.trim_view().is_empty() { return "done requires landing evidence" }
-            task.lane = "done"
+            task.lane = next_lane
             task.landing = c.value.clone()
         },
-        _ => return "unknown action",
+        .Promote | .Decline | .Claim => return "unknown action",
     }
     ""
 }
@@ -280,7 +498,7 @@ priv fn decide_live(board: Board, command: Command, expected: Option<u64>) -> De
     }
     if command.action == "claim" {
         let index = task_index(board, command.id)
-        if index < board.tasks.len() && board.tasks[index].lane == "ready" {
+        if index < board.tasks.len() && board.tasks[index].lane == .Ready {
             let wait = claim_wait(board, board.tasks[index])
             if !wait.reasons.is_empty() { return .Refused(std.text.join(wait.reasons, "; ")) }
         }
@@ -347,7 +565,7 @@ pub fn decide(board: Board, command: Command) -> Decision {
             let i = task_index(board, id)
             if i == board.tasks.len() { return .Refused("unknown prerequisite $id") }
             // A prerequisite must already be work. A decline can never strand a dependent.
-            if board.tasks[i].lane == "proposed" || board.tasks[i].lane == "declined" {
+            if !board.tasks[i].lane.can_be_prerequisite() {
                 return .Refused("pending or declined proposal $id cannot be a prerequisite")
             }
         }
@@ -355,7 +573,7 @@ pub fn decide(board: Board, command: Command) -> Decision {
             id: command.id.clone(), title: command.value.clone(), scope: std.text.join(plan.scopes, ", "),
             scopes: plan.scopes.clone(), prerequisites: plan.prerequisites.clone(),
             origin: plan.origin.clone(), tags: plan.tags.clone(),
-            lane: if proposing { "proposed" } else { "ready" },
+            lane: if proposing { .Proposed } else { .Ready },
             session: "", note: "", submission: "", landing: "", assignment: 0,
         })
     } else {
@@ -375,10 +593,10 @@ pub fn preview_claim(board: Board, task: Task) -> Decision {
 }
 
 pub fn wait_reason(board: Board, task: Task) -> str {
-    if task.lane != "ready" { return "" }
+    if task.lane != .Ready { return "" }
     let index = task_index(board, task.id)
     if index == board.tasks.len() { return "unknown task ID" }
     let target = board.tasks[index]
-    if target.lane != "ready" { return "only ready tasks can be claimed" }
+    if target.lane != .Ready { return "only ready tasks can be claimed" }
     std.text.join(claim_wait(board, target).reasons, "; ")
 }

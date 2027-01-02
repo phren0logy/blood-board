@@ -167,7 +167,7 @@ test "CLI and MCP report a possible compound scope before promotion" {
         assert result.field("content")?.index(0)?.field("text")?.as_str()? == cli
         let report = std.json.decode<ScopeCheck>(cli)?
         assert std.json.encode(result.field("structuredContent")?.decode<ScopeCheck>()?) == cli
-        assert report.within_scope && report.lane == "proposed" && report.revision == 2
+        assert report.within_scope && report.lane == .Proposed && report.revision == 2
         assert report.possible_compound_scopes == [display.clone()]
         assert report.declared_scopes == declared && report.recommended_scopes == declared
         assert report.next.contains("literal reservations") && report.next.contains("fresh ID")
@@ -187,7 +187,7 @@ test "CLI and MCP report a possible compound scope before promotion" {
         assert reopened.revision == 4
         assert reopened.tasks[1].scopes == declared && reopened.tasks[2].scopes == paths
         let .Some(closed) = scope_check(reopened, "bad_glaze", paths) else { assert false; return }
-        assert closed.lane == "declined" && closed.possible_compound_scopes == [display.clone()]
+        assert closed.lane == .Declined && closed.possible_compound_scopes == [display.clone()]
         assert closed.recommended_scopes == declared && !closed.next.contains("fresh ID")
         let .Some(clean) = scope_check(reopened, "glaze_v2", paths) else { assert false; return }
         assert clean.within_scope && clean.recommended_scopes == paths
@@ -465,7 +465,7 @@ test "MCP stale ownership revision and overlap refusals preserve private state" 
         assert health.field("claims_needing_attention")?.index(0)?.field("lane")?.as_str()? == "blocked"
         assert health.field("counts")?.field("blocked_scopes")?.as_u64()? == 1
         let hold = health.field("held_bottlenecks")?.index(0)?.decode<HeldBottleneck>()?
-        assert hold.holder == "ink" && hold.lane == "blocked" && hold.next.contains("reopen condition")
+        assert hold.holder == "ink" && hold.lane == .Blocked && hold.next.contains("reopen condition")
         assert hold.colliding_held_scopes == ["paint"] && hold.unblocks_compatible == ["red"]
         assert health.field("refill")?.field("shortfall")?.as_u64()? == 4
         assert replies[3].contains("overlaps")
@@ -881,7 +881,7 @@ test "health separates explicit assignments while preserving holds and private e
             assert selected.counts.total == 6 && selected.counts.working == 1
             assert selected.counts.set_aside_working == .Some(1) && selected.counts.remaining_working == .Some(0)
             assert selected.remaining_working == .Some([])
-            assert selected.set_aside == [SetAsideTask { id: "press", lane: "blocked" }, SetAsideTask { id: "schedule", lane: "working" }]
+            assert selected.set_aside == [SetAsideTask { id: "press", lane: .Blocked }, SetAsideTask { id: "schedule", lane: .Working }]
             assert selected.blocked_tasks == .Some(["press"]) && selected.outstanding_review == ["kiln"]
             assert selected.integration_candidates.len() == 1 && selected.integration_candidates[0].id == "tile"
             assert selected.integration_candidates[0].awaiting_review == ["kiln"]
@@ -990,7 +990,7 @@ test "CLI and MCP explain compound blockers privately and forecast only after th
             assert std.json.encode(report) == inspected.trim() && report.selected == ["oar", "sail"] && report.blocked.is_empty()
             assert report.unblock_requirements.len() == 1
             let detail = report.unblock_requirements[0]
-            assert detail.id == "glaze" && detail.lane == "ready"
+            assert detail.id == "glaze" && detail.lane == .Ready
             assert std.json.encode(detail.unfinished_prerequisites) == std.json.encode(row.unfinished_prerequisites)
             assert std.json.encode(detail.other_scope_holders) == std.json.encode(row.other_scope_holders)
             assert std.json.encode(detail.conflicting_picks) == r#"[{"pick":"oar","colliding_pick_scopes":["craft/shared.blood"]}]"#

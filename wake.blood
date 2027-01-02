@@ -90,7 +90,7 @@ priv fn wake_decide(prev: Board, now: Board, since: u64, only: Vec<str>, submit_
     let advisory_only: Vec<str> = []
     for item in health.handoff_check.items {
         if !only.is_empty() && !only.contains(item.id) { continue }
-        if item.lane == "blocked" || item.reasons.contains("shared_session") {
+        if item.lane == .Blocked || item.reasons.contains("shared_session") {
             if !advisory_only.contains(item.id) { advisory_only.push(item.id.clone()) }
         }
     }
