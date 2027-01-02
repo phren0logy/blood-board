@@ -91,8 +91,7 @@ priv struct Reserves {
     pub joint: Vec<JointReserve>
 }
 
-// Callers outside this file still pass an empty third argument here and to
-// reserves. It is ignored. Remove it together with those callers.
+// TEMP-MIGRATION 1ae4203 to sample-free reserve | owner: board integrator | drop with callers before merge, by 2027-01-02
 priv fn lead_reserve(b: Board, lead: Lead, _retired: Vec<str> = []) -> Reserve {
     // plan's empty filter means unrestricted. An empty lead has no choices.
     let batch = Batch { revision: b.revision }
@@ -259,6 +258,7 @@ priv fn joint_reserves(b: Board, leads: Vec<Lead>) -> Vec<JointReserve> {
     joint
 }
 
+// TEMP-MIGRATION 1ae4203 to sample-free reserve | owner: board integrator | drop with callers before merge, by 2027-01-02
 priv fn reserves(b: Board, leads: Vec<Lead>, _retired: Vec<str> = []) -> Reserves {
     let result = Reserves { revision: b.revision, joint: joint_reserves(b, leads) }
     for lead in leads {
