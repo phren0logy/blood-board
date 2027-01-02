@@ -78,7 +78,7 @@ test "selected details and waiting reasons agree across CLI and MCP" {
             assert run_cli([root.clone(), "propose", "leaf", "Fold leaf", "paper", "--scope", "edge"])? == 0
             assert run_cli([root.clone(), "promote", "leaf", "hidden-note", "--if-revision", "1"])? == 0
             assert run_cli([root.clone(), "add", "tip", "Hidden title", "tip", "--after", "leaf", "--tag", "kit"])? == 0
-            let plan = reserves(load_board(root)?, [Lead { name: "shop", status: "available", target: 1, candidates: ["leaf", "tip"] }], [])
+            let plan = reserves(load_board(root)?, [Lead { name: "shop", status: "available", target: 1, candidates: ["leaf", "tip"] }])
             assert plan.leads[0].selected_tasks[0].title == "Fold leaf" && plan.joint[0].selected_tasks[0].id == "leaf"
             assert plan.joint[0].two_batch is .Some(two) && two.selected_tasks[0].scopes == ["paper", "edge"]
             assert !std.json.encode(plan).contains("hidden-note")

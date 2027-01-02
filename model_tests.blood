@@ -803,7 +803,7 @@ test "planning reports every overlapping scope pair with the blocker" {
     let batch = plan_candidates(b, 2, [])
     assert batch.selected == ["kiln"] && batch.skipped[0].reason == pairs
     assert board_health(b).conflicting_choices[0].reason == pairs.replace("on planned task", "on recommended task")
-    let reserved = lead_reserve(b, Lead { name: "clay", target: 2, status: "available", candidates: ["kiln", "glaze"] }, [])
+    let reserved = lead_reserve(b, Lead { name: "clay", target: 2, status: "available", candidates: ["kiln", "glaze"] })
     assert reserved.selected == ["kiln"] && reserved.blockers[0].reason == pairs
 }
 
