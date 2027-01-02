@@ -93,9 +93,9 @@ Check [reader compatibility](docs/proposals.md#journal-compatibility) before rec
 | --- | --- |
 | Plan, recommend, claim, hand off, check `summary`/`health`/`changes`, or search `history` | [Coordinator workflow](docs/workflow.md) |
 | Record ideas with `propose` or `discover --from`, promote or decline, and check journal compatibility | [Proposals and discovery](docs/proposals.md) |
-| Plan across multiple leads and check optional trial-based estimates | [Reserve by lead](docs/reserve.md) |
+| Plan across multiple leads | [Reserve by lead](docs/reserve.md) |
 | Enable automatic HTML snapshots, group cards by optional capability/evidence level, verify receipts, recover from interrupted writes, and protect privacy | [Views and journal recovery](docs/views-and-recovery.md) |
-| Record optional local activity timelines and assignment trial forecasts/outcomes | [Activity and assignment trials](docs/activity-and-trials.md) |
+| Record optional local activity timelines, or read trial records from an earlier version | [Activity](docs/activity.md) |
 | Expose one existing board over local stdio MCP (read-only by default; `--write` for a trusted coordinator on Linux) | [Local MCP tools](MCP.md) |
 | Review the internal contract, file format, cutover plan, and parallel agent exercise | [Design and recovery](DESIGN.md) · [Parallel exercise](PARALLEL.md) |
 

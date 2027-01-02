@@ -45,7 +45,7 @@ full `structuredContent`. Writes and errors always retain their text.
 | `board_health` | Optional positive integer `writers`, optional nonempty array `set_aside` of existing task IDs, optional pair `as_of` (UTC `YYYY-MM-DDTHH:MM:SSZ`) and positive integer `stale_after_seconds` | Availability, blockers, distinct session counts (`sessions`), `handoff_check` diagnostics, `resume` guidance, proposals, reviews and assignment IDs. Session names, aliases, handoff references, blocker notes and board paths are omitted |
 | `board_changes` | Nonnegative integer `since`, optional nonempty array `only` of existing IDs, optional positive integer `assignment` requiring `only`, optional string `expect` requiring `assignment` | Ordered transitions after `since`, current `revision` and, when requested, full-journal `assignment_checks` |
 | `board_proposals` | Optional exact, case-sensitive `tag` | Pending IDs, titles, scopes, prerequisites, tags and any `origin` in creation order |
-| `board_reserve` | Nonempty array `leads` of `{name, target, status, candidates}` (`status` is `available` or `held`, `candidates` may be empty) | Independent lead plans, cross-lead `competition`, one disjoint `joint` allocation and per-lead `two_batch` shortfall (`shared`, `waiting`, `held`) at one revision; held leads select nothing; no sample or trial inputs |
+| `board_reserve` | Nonempty array `leads` of `{name, target, status, candidates}` (`status` is `available` or `held`, `candidates` may be empty) | Independent lead plans, cross-lead `competition`, one disjoint `joint` allocation and per-lead `two_batch` shortfall (`shared`, `waiting`, `held`) at one revision; held leads select nothing |
 | `board_wake` | Nonnegative integer `since`, optional nonempty array `only` of IDs | Dry-run launcher wake check (`status`: `wake` or `quiet`, `next_cursor`, `wakes` with `id`, `role`, `reason`, `dedupe_key`, `revision_guard`). Quiet when repeated with acknowledged cursor; `since: 0` catches open reviews on restart; never triggers reassignment |
 
 For a short overview call `board_capabilities` with `{"limit":3}`. The
@@ -168,8 +168,7 @@ No forecast releases a reservation. Preserve intentional holds until their
 reopen condition clears. For working or review tasks use `board_scope_check`
 with actual paths before any `board_rescope` on an upgraded board, then replan.
 
-`board_reserve` follows [reserve rules](docs/reserve.md) without sample or trial
-inputs and never reads trial files (optional `trial-*` commands are CLI-only).
+`board_reserve` follows the [reserve rules](docs/reserve.md).
 Health reports worker capacity and agent liveness as unknown.
 
 Start `board_changes` with `{"since":0}` for the full history. Pass the returned
@@ -279,8 +278,8 @@ hard links and durable sync. Use this version for both CLI and MCP writes. A
 nonblocking exclusive directory lock covers final journal recheck, publication,
 receipt, optional activity capture and automatic view refresh; a busy writer
 fails without retry, and the exclusive hard link still decides the journal
-winner. Reads take no lock. Serialize manual administration, `enable-view`,
-trial and activity commands separately. Older binaries, manual edits and
+winner. Reads take no lock. Serialize manual administration, `enable-view`
+and activity commands separately. Older binaries, manual edits and
 synchronized folders do not share these guarantees.
 
 Tool failures keep the text explanation and set `isError` to true.

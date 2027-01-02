@@ -5,7 +5,6 @@ priv struct Lead {
     target: u64
     status: str
     candidates: Vec<str> = []
-    samples: Vec<str> = []
 }
 
 priv fn reserve_query(args: Vec<str>) -> Option<Vec<Lead>> {
@@ -28,8 +27,6 @@ priv fn reserve_query(args: Vec<str>) -> Option<Vec<Lead>> {
             let id = args[i + 1]
             if args[i] == "--only" && !empty {
                 if !lead.candidates.contains(id) { lead.candidates.push(id.clone()) }
-            } else if args[i] == "--sample" {
-                if !lead.samples.contains(id) { lead.samples.push(id.clone()) }
             } else { return .None }
             i += 2
         }
@@ -38,45 +35,6 @@ priv fn reserve_query(args: Vec<str>) -> Option<Vec<Lead>> {
     }
     if leads.is_empty() { return .None }
     .Some(leads)
-}
-
-@derive(std.Json)
-priv struct Estimate {
-    pub status: str = "unknown"
-    pub requested: u64
-    pub measured: u64 = 0
-    pub elapsed_seconds: u64 = 0
-    pub coverage_seconds: Option<f64> = .None
-    pub refill_tasks_per_hour: Option<f64> = .None
-}
-
-// Only the final assignment on a completed task landed.
-priv fn estimate(b: Board, lead: Lead, rows: Vec<Trial>, count: u64) -> Estimate {
-    let result = Estimate { requested: lead.samples.len() }
-    let cohorts: Set<str> = Set.new()
-    for t in rows {
-        if !lead.samples.contains(t.id) { continue }
-        let index = task_index(b, t.id)
-        if index == b.tasks.len() || b.tasks[index].lane != "done" ||
-            b.tasks[index].assignment != t.assignment { continue }
-        let .Some(o) = t.finish else { continue }
-        let seconds = std.num.parse_u64(o.elapsed_s) ?? 0
-        if seconds == 0 || o.failed != "no" { continue }
-        let c = t.cohort.clone()
-        let fields: Vec<str> = [c.component, c.kind, c.pred, c.size, c.risk, c.arm, c.model, c.effort]
-        if fields.contains("unknown") || fields.contains("other") { continue }
-        let _ = cohorts.insert(std.json.encode(t.cohort))
-        result.measured += 1
-        result.elapsed_seconds += seconds
-    }
-    if result.measured >= 3 && result.measured == result.requested && cohorts.len() == 1 &&
-        lead.status == "available" && count > 0 {
-        let mean = result.elapsed_seconds.to_f64() / result.measured.to_f64()
-        result.status = "serial estimate"
-        result.coverage_seconds = .Some(mean * count.to_f64())
-        result.refill_tasks_per_hour = .Some(3600.0 / mean)
-    }
-    result
 }
 
 @derive(std.Json)
@@ -89,7 +47,6 @@ priv struct Reserve {
     pub blockers: Vec<Attention>
     pub shortfall: u64
     pub next: str
-    pub estimate: Estimate
 }
 
 @derive(std.Json)
@@ -134,7 +91,8 @@ priv struct Reserves {
     pub joint: Vec<JointReserve>
 }
 
-priv fn lead_reserve(b: Board, lead: Lead, rows: Vec<Trial>) -> Reserve {
+// TEMP-MIGRATION 1ae4203 to sample-free reserve | owner: board integrator | drop with callers before merge, by 2027-01-02
+priv fn lead_reserve(b: Board, lead: Lead, _retired: Vec<str> = []) -> Reserve {
     // plan's empty filter means unrestricted. An empty lead has no choices.
     let batch = Batch { revision: b.revision }
     if !lead.candidates.is_empty() && lead.status == "available" {
@@ -154,9 +112,8 @@ priv fn lead_reserve(b: Board, lead: Lead, rows: Vec<Trial>) -> Reserve {
         else if shortfall == 0 { "target met" }
         else if waiting == 0 { "supply more candidates" }
         else { "clear blocker for ${batch.skipped[0].id}: ${batch.skipped[0].reason}, then replan or supply more candidates" }
-    let forecast = estimate(b, lead, rows, n)
     Reserve { lead: lead.name.clone(), status: lead.status.clone(), target: lead.target,
-        selected: batch.selected, selected_tasks: batch.selected_tasks, blockers: batch.skipped, shortfall, next, estimate: forecast }
+        selected: batch.selected, selected_tasks: batch.selected_tasks, blockers: batch.skipped, shortfall, next }
 }
 
 priv fn reserve_conflict(task: Task, other: Task) -> str {
@@ -301,10 +258,11 @@ priv fn joint_reserves(b: Board, leads: Vec<Lead>) -> Vec<JointReserve> {
     joint
 }
 
-priv fn reserves(b: Board, leads: Vec<Lead>, rows: Vec<Trial>) -> Reserves {
+// TEMP-MIGRATION 1ae4203 to sample-free reserve | owner: board integrator | drop with callers before merge, by 2027-01-02
+priv fn reserves(b: Board, leads: Vec<Lead>, _retired: Vec<str> = []) -> Reserves {
     let result = Reserves { revision: b.revision, joint: joint_reserves(b, leads) }
     for lead in leads {
-        let current = lead_reserve(b, lead, rows)
+        let current = lead_reserve(b, lead)
         for prior in result.leads {
             for id in prior.selected {
                 let a = b.tasks[task_index(b, id)]
@@ -329,27 +287,17 @@ priv fn unknown_reserve_task(b: Board, leads: Vec<Lead>) -> Option<Attention> {
                 return .Some(Attention { id: id.clone(), reason: lead.name.clone() })
             }
         }
-        for id in lead.samples {
-            if task_index(b, id) == b.tasks.len() {
-                return .Some(Attention { id: id.clone(), reason: lead.name.clone() })
-            }
-        }
     }
     .None
 }
 
 priv fn reserve_cli(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
     let .Some(leads) = reserve_query(args) else {
-        return reject("Invalid reserve arguments", "Repeat --lead NAME TARGET available|held (--empty or repeated --only ID) [--sample ID]...")
+        return reject("Invalid reserve arguments", "Repeat --lead NAME TARGET available|held (--empty or repeated --only ID)")
     }
     let b = load_board(args[0])?
     if unknown_reserve_task(b, leads) is .Some(missing) {
         return unknown_task("Unknown task ID: ${missing.id} for ${missing.reason}")
     }
-    let samples = false
-    for lead in leads {
-        if !lead.samples.is_empty() { samples = true }
-    }
-    let rows = if samples { read_trials(std.path.join(args[0], TRIAL_FILE))? } else { [] }
-    output(std.json.encode(reserves(b, leads, rows)))?
+    output(std.json.encode(reserves(b, leads)))?
 }

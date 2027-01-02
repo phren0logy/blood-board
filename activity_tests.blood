@@ -188,3 +188,59 @@ $prefix
     assert right.median_seconds.is_none() && right.p90_seconds.is_none()
     assert right.first_utc == "2030-01-01T00:00:02Z" && right.working_seconds == 1
 }
+
+test "activity stops recording blocks and still reads them in existing logs" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let root = dir.join("sail")?
+        provide { std.sys.Stdio.Capture } {
+            assert run_cli([root.clone(), "enable-activity"])? == 0
+            assert run_cli([root.clone(), "add", "oar", "Carve", "wood"])? == 0
+            assert run_cli([root.clone(), "claim", "oar", "fox"])? == 0
+            assert run_cli([root.clone(), "block", "oar", "fox", "1", "glue"])? == 0
+            assert run_cli([root.clone(), "resume", "oar", "fox", "1"])? == 0
+            assert run_cli([root.clone(), "submit", "oar", "fox", "1", "draft"])? == 0
+        }
+        let log = std.sys.Fs.read_text(std.path.join(root, ACTIVITY_FILE))?
+        assert log.contains("\t@\toar\tsubmit") && !log.contains("block")
+        let old = summarize_activity("2030-01-01T00:00:00Z\t@\toar\tblock\n2030-01-01T00:00:09Z\t@\toar\tsubmit\n")
+        assert old.skipped_rows == 0 && old.elapsed_seconds == 9
+    }
+}
+
+test "a leftover trial file stays untouched and retired trial commands save nothing" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let root = dir.join("sail")?
+        let path = std.path.join(root, ".board-trials-v1.json")
+        let saved = "[{\"id\":\"oar\",\"assignment\":1,\"utc\":\"2030-01-01T00:00:00Z\"}]\n"
+        provide { std.sys.Stdio.Capture } {
+            assert run_cli([root.clone(), "add", "oar", "Carve", "wood"])? == 0
+            assert run_cli([root.clone(), "add", "rope", "Twist", "hemp"])? == 0
+            std.sys.write_text(path, saved)?
+            assert run_cli([root.clone(), "claim", "oar", "fox"])? == 0
+            let before = load_board(root)?
+            let retired: Vec<Vec<str>> = [
+                ["trial-start", "oar", "fox", "1", "utc=2030-01-01T00:00:00Z"],
+                ["trial-end", "oar", "fox", "1", "failed=yes"],
+                ["trial-fixes", "oar", "fox", "1", "1"],
+                ["trial-report"],
+                ["reserve", "--lead", "sun", "1", "available", "--only", "rope", "--sample", "oar"],
+            ]
+            for args in retired {
+                let command: Vec<str> = [root.clone()]
+                for arg in args { command.push(arg.clone()) }
+                assert run_cli(command)? == 1
+            }
+            assert load_board(root)? == before
+            assert run_cli([root.clone(), "submit", "oar", "fox", "1", "draft"])? == 0
+            assert run_cli([root.clone(), "done", "oar", "fox", "1", "checked"])? == 0
+            assert run_cli([root.clone(), "enable-view"])? == 0
+            assert run_cli([root.clone(), "reserve", "--lead", "sun", "1", "available", "--only", "rope"])? == 0
+            assert load_board(root)?.revision == before.revision + 2
+        }
+        assert std.sys.Fs.read_text(path)? == saved
+    }
+}

@@ -573,8 +573,8 @@ test "MCP reserve reports conflicts and one disjoint joint allocation while excl
             assert run_cli([root.clone(), "add", "wax", "Wax", "seal"])? == 0
             assert run_cli([root.clone(), "add", "red", "Red", "seal/red"])? == 0
         }
-        // A damaged trial file must never be read by read-only MCP reserve.
-        std.sys.write_text(dir.join(TRIAL_FILE)?, "damaged-trial-data")?
+        // A leftover file from an earlier version must never be read or changed.
+        std.sys.write_text(dir.join(".board-trials-v1.json")?, "damaged-trial-data")?
         let before = load_board(root)?
         let valid = r#"{"leads":[{"name":"sun","target":2,"status":"available","candidates":["ink","wax","wax"]},{"name":"moon","target":1,"status":"available","candidates":["red"]},{"name":"shade","target":1,"status":"held","candidates":["ink","wax"]},{"name":"mist","target":1,"status":"available","candidates":["bark"]}]}"#
         let input = call_frame("reserve", valid)
@@ -593,6 +593,7 @@ test "MCP reserve reports conflicts and one disjoint joint allocation while excl
         for secret in ["hidden-brief", "hidden-reason", "fox", "damaged-trial-data", root.clone()] {
             assert !replies[0].contains(secret)
         }
+        assert std.sys.Fs.read_text(dir.join(".board-trials-v1.json")?)? == "damaged-trial-data"
         let result = std.json.Cursor.new(replies[0]).field("result")?
         assert !result.field("isError")?.as_bool()?
         let expected = reserves(before, [
@@ -600,7 +601,7 @@ test "MCP reserve reports conflicts and one disjoint joint allocation while excl
             Lead { name: "moon", target: 1, status: "available", candidates: ["red"] },
             Lead { name: "shade", target: 1, status: "held", candidates: ["ink", "wax"] },
             Lead { name: "mist", target: 1, status: "available", candidates: ["bark"] }
-        ], [])
+        ])
         let got = result.field("structuredContent")?.decode<Reserves>()?
         let text = std.json.decode<Reserves>(result.field("content")?.index(0)?.field("text")?.as_str()?)?
         assert std.json.encode(got) == std.json.encode(expected)
@@ -1387,7 +1388,6 @@ test "shared CLI, guide, and MCP metadata stay concise and free of drift" {
         "add", "propose", "discover", "promote", "decline", "claim", "rescope",
         "handoff", "block", "resume", "replace", "submit", "return", "done",
         "html", "markdown", "enable-view", "enable-activity", "observe", "activity",
-        "trial-start", "trial-end", "trial-fixes", "trial-report",
     ]
     let cmds = cli_commands()
     assert cmds.len() == expected_actions.len()
@@ -1397,7 +1397,6 @@ test "shared CLI, guide, and MCP metadata stay concise and free of drift" {
     assert help_lines >= 75 && help_lines <= 95
     assert !help.contains("See MCP.md") && help.contains("bboard guide mcp")
     assert help.contains("./guide") && help.contains("bboard guide list") && help.contains("bboard guide <topic>")
-    assert help.contains(TRIAL_MODELS) && help.contains(TRIAL_EFFORTS)
     assert help.contains("--inspect ID") && help.contains("conflicting_picks")
     for cmd in cmds {
         assert seen_actions.insert(cmd.action.clone())
@@ -1406,7 +1405,7 @@ test "shared CLI, guide, and MCP metadata stay concise and free of drift" {
     }
     for action in expected_actions { assert seen_actions.contains(action) }
 
-    let expected_topics: Vec<str> = ["workflow", "scopes", "recovery", "trials", "mcp"]
+    let expected_topics: Vec<str> = ["workflow", "scopes", "recovery", "mcp"]
     let topics = guide_topics()
     assert topics.len() == expected_topics.len()
     let seen_topics: Set<str> = Set.new()
@@ -1424,10 +1423,6 @@ test "shared CLI, guide, and MCP metadata stay concise and free of drift" {
     assert scopes_guide.contains("--stdin-nul") && scopes_guide.contains("UPGRADE EVERY READER")
     let .Some(recovery_guide) = guide_topic_text("recovery") else { assert false; return }
     assert recovery_guide.contains("watch --state") && recovery_guide.contains("--rebind")
-    let .Some(trials_guide) = guide_topic_text("trials") else { assert false; return }
-    for shared in [COMPONENTS, TRIAL_KINDS, TRIAL_GRADES, TRIAL_SIZES, TRIAL_ARMS, TRIAL_MODELS, TRIAL_EFFORTS, TRIAL_RISKS, TRIAL_REASONS, TRIAL_INDICATORS] {
-        assert trials_guide.contains(shared)
-    }
     let .Some(mcp_guide) = guide_topic_text("mcp") else { assert false; return }
     for shared in [LEGACY, MODERN, VERSION_KEY, CAPS_KEY] { assert mcp_guide.contains(shared) }
 

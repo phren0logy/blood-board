@@ -12,7 +12,7 @@ test "held overlap reasons include unfinished prerequisites across planning repo
     b = accepted(b, planned("note", ["guide.md", "notes/index"], ["ink"]))
     let pairs = "scope guide.md overlaps guide.md on blocked task oak; scope wood/sign overlaps wood on blocked task oak; scope paint overlaps paint/red on review task ink"
     let lead = Lead { name: "shop", status: "available", target: 1, candidates: ["sign", "note"] }
-    let r = reserves(b, [lead.clone()], [])
+    let r = reserves(b, [lead.clone()])
     assert r.leads[0].blockers[0].reason == pairs && r.joint[0].blockers[0].reason == pairs
     let compound = "waiting for prerequisite ink; scope guide.md overlaps guide.md on blocked task oak"
     assert r.leads[0].blockers[1].reason == compound && r.joint[0].blockers[1].reason == compound
@@ -42,7 +42,7 @@ test "reserve independent choices include explicit empty and shared alternatives
         assert false
         return
     }
-    let r = reserves(b, leads, [])
+    let r = reserves(b, leads)
     assert r.revision == 8 && r.leads.len() == 5
     assert r.leads[0].selected == ["ink", "wax"] && r.leads[0].shortfall == 0
     assert r.leads[0].blockers[0].reason == "lane proposed"
@@ -54,7 +54,6 @@ test "reserve independent choices include explicit empty and shared alternatives
     assert r.leads[4].selected.is_empty() && r.leads[4].next == "clear lead hold"
     assert r.competition.len() == 2 && r.competition[0].reason.contains("paint/red")
     assert r.competition[1].id == "wax" && r.competition[1].reason == "same task"
-    assert r.leads[0].estimate.status == "unknown"
     assert r.joint.len() == 5 && r.joint[0].selected == ["ink", "wax"]
     assert r.joint[0].shortfall == 0 && r.joint[0].blockers[0].reason == "lane proposed"
     assert r.joint[1].shortfall == 2 && r.joint[1].selected.is_empty()
@@ -106,34 +105,8 @@ test "reserve requires explicit lists and unique valid leads" {
     assert reserve_query(["dir", "reserve", "--lead", "a", "1", "available", "--empty", "--only", "ink"]).is_none()
     assert reserve_query(["dir", "reserve", "--lead", "a", "1", "available", "--empty",
         "--lead", "a", "2", "held", "--empty"]).is_none()
-}
-
-test "reserve serial estimate needs complete comparable landed measurements" {
-    let b = Board { revision: 0, tasks: [] }
-    let lead = Lead { name: "a", target: 2, status: "available", samples: ["one", "two", "three"] }
-    let rows: Vec<Trial> = []
-    for id in lead.samples {
-        b = accepted(b, add_task(id, id))
-        b = accepted(b, request("claim", id, "jay", 0, ""))
-        b = accepted(b, request("submit", id, "jay", 1, "patch"))
-        b = accepted(b, request("done", id, "jay", 1, "landed"))
-        let t = sample_launch(id, "2030-01-01T00:00:00Z")
-        t.finish = .Some(sample_outcome())
-        rows.push(t)
-    }
-    let r = estimate(b, lead, rows, 2)
-    assert r.measured == 3 && r.elapsed_seconds == 270
-    assert (r.coverage_seconds ?? 0.0) == 180.0 && (r.refill_tasks_per_hour ?? 0.0) == 40.0
-    assert estimate(b, lead, rows.slice(0, 2), 2).coverage_seconds.is_none()
-    assert estimate(b, Lead { samples: ["one", "two"], ..lead.clone() }, rows, 2).status == "unknown"
-    rows[0].cohort.size = "L"
-    assert estimate(b, lead, rows, 2).status == "unknown"
-    rows[0].cohort.size = "S"
-    rows[0].assignment = 2
-    assert estimate(b, lead, rows, 2).measured == 2
-    rows[0].assignment = 1
-    rows[0].finish = .None
-    assert estimate(b, lead, rows, 2).status == "unknown"
+    assert reserve_query(["dir", "reserve", "--lead", "a", "1", "available", "--only", "ink"]).is_some()
+    assert reserve_query(["dir", "reserve", "--lead", "a", "1", "available", "--only", "ink", "--sample", "wax"]).is_none()
 }
 
 test "reserve CLI rejects unknown IDs even on held and empty lists without creating a board" {
@@ -143,7 +116,6 @@ test "reserve CLI rejects unknown IDs even on held and empty lists without creat
         let root = dir.join("garden")?
         provide { std.sys.Stdio.Capture } {
             assert run_cli([root.clone(), "reserve", "--lead", "a", "1", "held", "--only", "missing"])? == 1
-            assert run_cli([root.clone(), "reserve", "--lead", "a", "1", "available", "--empty", "--sample", "missing"])? == 1
             assert run_cli([root.clone(), "reserve", "--lead", "a", "1", "available", "--empty"])? == 0
             assert !std.sys.Fs.exists(root)?
         }
@@ -165,7 +137,7 @@ test "reserve two_batch warns before zero and distinguishes shared waiting and h
         Lead { name: "moon", target: 1, status: "available", candidates: ["wax"] },
         Lead { name: "rain", target: 1, status: "available", candidates: ["bark", "leaf"] },
         Lead { name: "shade", target: 1, status: "held", candidates: ["ink", "wax"] }
-    ], [])
+    ])
     // Batch 1 is full for sun and moon, yet two_batch flags both as low before zero.
     assert r.joint[0].shortfall == 0 && r.joint[1].shortfall == 0
     let .Some(sun) = r.joint[0].two_batch else { assert false; return }
@@ -187,7 +159,7 @@ test "reserve two_batch warns before zero and distinguishes shared waiting and h
         Lead { name: "sun", target: 1, status: "available", candidates: ["ink", "wax", "clay"] },
         Lead { name: "moon", target: 1, status: "available", candidates: ["wax"] },
         Lead { name: "big", target: std.u64.MAX, status: "available", candidates: [] }
-    ], [])
+    ])
     let .Some(sun_full) = full.joint[0].two_batch else { assert false; return }
     assert sun_full.status == "ready" && sun_full.selected == ["ink", "clay"] && sun_full.shortfall == 0
     assert full.joint[1].selected == ["wax"]
