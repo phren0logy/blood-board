@@ -440,6 +440,17 @@ priv fn board_call(server: BoardServer, tool: BoardTool, args: std.json.DocNode,
         if delta.revision == 0 { return tool_failure("missing_journal", "stop", "Existing journal required. Stop and check the board directory.") }
         return tool_result(public_changes(delta), compact)
     }
+    if tool.action == "wake" {
+        let history = replay_wake(server.root, rpc_number(args, "since"))?
+        if history.now.revision == 0 { return tool_failure("missing_journal", "stop", "Existing journal required. Stop and check the board directory.") }
+        let result = wake_report(history, rpc_strings(args, "only")) catch {
+            std.NotFound {} => return tool_failure("unknown_task", "check_ids", "Unknown task ID in only. Check IDs with board_summary.")
+        }
+        let .Some(report) = result else {
+            return tool_failure("future_revision", "read_summary", "Revision ahead of board. Check board_summary for the current revision.")
+        }
+        return tool_result(std.json.encode(report), compact)
+    }
     let closed: Vec<u64> = []
     let b = replay(server.root, mut closed)?
     if b.revision == 0 { return tool_failure("missing_journal", "stop", "Existing journal required. Stop and check the board directory.") }
@@ -449,18 +460,6 @@ priv fn board_call(server: BoardServer, tool: BoardTool, args: std.json.DocNode,
         let query = HistoryQuery { page: std.num.max(1, rpc_number(args, "page")), tags,
             search: std.text.ascii_lower_str(rpc_text(args, "search")) }
         return tool_result(std.json.encode(decision_page(b, tool.action == "decision_history", query)), compact)
-    }
-    if tool.action == "wake" {
-        let only = rpc_strings(args, "only")
-        for id in only {
-            if task_index(b, id) == b.tasks.len() {
-                return tool_failure("unknown_task", "check_ids", "Unknown task ID in only. Check IDs with board_summary.")
-            }
-        }
-        let .Some(report) = load_wake(server.root, rpc_number(args, "since"), only)? else {
-            return tool_failure("future_revision", "read_summary", "Revision ahead of board. Check board_summary for the current revision.")
-        }
-        return tool_result(std.json.encode(report), compact)
     }
     if tool.action == "health" {
         let .Some(set_aside) = resolve_set_aside(b, rpc_strings(args, "set_aside")) else {

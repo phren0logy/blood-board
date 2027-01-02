@@ -1,5 +1,28 @@
 namespace board
 
+test "context refresh uses the verified append for both the receipt and the page" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let root = dir.join("garden")?
+        let page = dir.join("garden/bboard.html")?
+        provide { std.sys.Stdio.Capture } {
+            assert run_cli([root.clone(), "add", "seed", "Sow", "soil"])? == 0
+            assert run_cli([root.clone(), "context", "seed", "--capability", "sprout"])? == 0
+            assert !std.sys.Fs.exists(page)?
+            assert run_cli([root.clone(), "enable-view"])? == 0
+        }
+        provide { std.sys.Stdio.Capture, BoardReads } {
+            assert run_cli([root.clone(), "context", "seed", "--evidence", "two leaves"])? == 0
+            let saved = std.json.decode<ContextSaved>(std.sys.Stdio.Capture.stdout_text()?)?
+            assert saved.context_revision == 2 && saved.capability == "sprout" && saved.evidence == ["two leaves"]
+            assert std.sys.Stdio.Capture.stderr_text()?.lines() == ["decision-1.md", CONTEXT_FILE, CONTEXT_FILE]
+        }
+        let html = std.sys.Fs.read_text(page)?
+        assert html.contains("two leaves") && html == "${journal_html(root, load_board(root)?, [], true)}\n"
+    }
+}
+
 test "capabilities group cards reuse existing evidence keep historical unknowns and never auto-complete" {
     let b = Board { revision: 0, tasks: [] }
     b = accepted(b, add_task("knot", "rope"))
@@ -109,6 +132,14 @@ test "capabilities CLI appends context to done cards without touching journal an
             assert html.contains("real-world") && html.contains("commit-lamp")
             assert html.contains("calm sea &lt;only&gt;") && !html.contains("calm sea <only>")
             assert html.contains("1 cards have no capability context")
+
+            // A context save must still repair missing linked history.
+            let history = std.path.join(root, history_file(1))
+            let original = std.sys.Fs.read_text(history)?
+            std.sys.Fs.remove(history)?
+            assert run_cli([root.clone(), "context", "bell", "--capability", "chimes"])? == 0
+            assert std.sys.Fs.exists(history)? && std.sys.Fs.read_text(history)? == original
+            assert std.sys.Fs.read_text(page)?.contains("chimes")
 
             // Invalid context arguments give actionable validation errors without echoing raw input.
             std.sys.Stdio.Capture.clear_stderr()

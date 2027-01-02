@@ -1,5 +1,78 @@
 namespace board
 
+// Capture actual file reads independently of the watch poll counters.
+priv layer BoardReads: std.sys.Fs needs { std.sys.Fs, std.sys.Stdio } {
+    fn open(path: str, how: std.sys.OpenHow) -> std.os.Fd fails { std.sys.IoError } {
+        if how is .ReadNonBlockNoFollow {
+            let name = std.path.file_name_in(std.path.host_flavor(), path) ?? ""
+            if name.starts_with("decision-") || name == CONTEXT_FILE { std.sys.Stdio.eprintln(name) }
+        }
+        std.sys.Fs.open(path, how)?
+    }
+    ..
+}
+
+test "wake and initial watch read each decision once and agree on scoped signals" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let root = dir.join("lanterns")?
+        let state = dir.join("seen")?
+        provide { std.sys.Stdio.Capture } {
+            assert run_cli([root.clone(), "add", "wick", "Trim", "thread"])? == 0
+            assert run_cli([root.clone(), "add", "globe", "Polish", "glass"])? == 0
+            assert run_cli([root.clone(), "claim", "wick", "finch"])? == 0
+            assert run_cli([root.clone(), "submit", "wick", "finch", "1", "cut"])? == 0
+        }
+        let .Some(identity) = std.sys.Fs.lstat(root)?.file_id() else { fail std.Malformed { at: 0 } }
+        let server = BoardServer { root: root.clone(), identity, tools: board_tools(false) }
+        let expected = ["decision-1.md", "decision-2.md", "decision-3.md", "decision-4.md"]
+        provide { std.sys.Stdio.Capture, BoardReads } {
+            assert run_cli([root.clone(), "wake", "--since", "0", "--only", "wick", "--only", "globe"])? == 0
+            let cli = std.json.decode<WakeReport>(std.sys.Stdio.Capture.stdout_text()?)?
+            assert cli.wakes.len() == 2
+            assert std.sys.Stdio.Capture.stderr_text()?.lines() == expected
+            std.sys.Stdio.Capture.clear_stdout()
+            std.sys.Stdio.Capture.clear_stderr()
+            std.sys.Stdio.Capture.feed_text(call_frame("wake", r#"{"since":0,"only":["wick","globe"]}"#))
+            assert mcp_serve(server)? == 0
+            let reply = std.sys.Stdio.Capture.stdout_text()?
+            assert std.json.Cursor.new(reply).field("result")?.field("structuredContent")?.decode<WakeReport>()? == cli
+            assert std.sys.Stdio.Capture.stderr_text()?.lines() == expected
+            std.sys.Stdio.Capture.clear_stdout()
+            std.sys.Stdio.Capture.clear_stderr()
+            assert run_cli([root.clone(), "watch", "--only", "wick", "--only", "globe", "--state", state.clone(), "--once"])? == 0
+            let watch = std.json.decode<WatchReport>(std.sys.Stdio.Capture.stdout_text()?)?
+            assert watch.wakes == cli.wakes && watch.revision == cli.revision && watch.advisory_only == cli.advisory_only
+            assert std.sys.Stdio.Capture.stderr_text()?.lines() == expected
+            assert !std.sys.Fs.exists(state)?
+        }
+    }
+}
+
+test "wake checks for a saved MCP journal before task IDs and for task IDs before the cursor" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let root = dir.path()
+        let .Some(identity) = std.sys.Fs.lstat(root)?.file_id() else { fail std.Malformed { at: 0 } }
+        let server = BoardServer { root: root.clone(), identity, tools: board_tools(false) }
+        let frame = call_frame("wake", r#"{"since":9,"only":["absent"]}"#)
+        provide { std.sys.Stdio.Capture } {
+            std.sys.Stdio.Capture.feed_text(frame)
+            assert mcp_serve(server)? == 0
+            assert std.sys.Stdio.Capture.stdout_text()?.contains("missing_journal")
+            assert run_cli([root.clone(), "add", "bud", "Prune", "branch"])? == 0
+            assert run_cli([root.clone(), "wake", "--since", "9", "--only", "absent"])? == 1
+            assert std.sys.Stdio.Capture.stderr_text()?.contains("unknown_task")
+            std.sys.Stdio.Capture.clear_stderr()
+            assert run_cli([root.clone(), "wake", "--since", "9", "--only", "bud"])? == 1
+            assert std.sys.Stdio.Capture.stderr_text()?.contains("Revision ahead of board")
+        }
+        assert exchange(root, frame)?[0].contains("unknown_task")
+    }
+}
+
 test "wake detects missed completion and unhandled review, stays quiet after ack, and guards restart" {
     provide { std.sys.Host } {
         let dir = std.r#test.TempDir.new()?
